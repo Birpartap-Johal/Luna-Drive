@@ -18,14 +18,14 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.expanduser("~/workspace/your_files/luna-drive")
 W, H, APP_H = 1280, 800, 660          # app area above factory NaviBar
-FPS, DUR = 30, 5600                   # WelcomeAnim DUR 5150 + landed hold
+FPS, DUR = 30, 5650                   # WelcomeAnim DUR 5200 + landed hold
 
 # WelcomeAnim phase boundaries (ms) — keep in sync with WelcomeAnim.java
 LOGO_IN_END, SHINE_START, SHINE_END = 400, 300, 1200
 LOGO_OUT_START, LOGO_OUT_END = 1250, 1700
 CAR_IN_START, CAR_IN_END = 1400, 2350
-GLIDE_START, GLIDE_END = 2650, 4400
-REFL_START, REFL_END = 4450, 5100
+GLIDE_START, GLIDE_END = 2650, 4450
+REFL_START, REFL_END = 4500, 5150
 
 
 def load_asset(name):
@@ -143,21 +143,21 @@ def main():
                 (int(box[0]), int(box[1])))
         frames.append(frame.convert("RGB"))
 
-    tmp = "/tmp/luna-preview6"
+    tmp = "/tmp/luna-preview7"
     os.makedirs(tmp, exist_ok=True)
     for i, f in enumerate(frames):
         f.save(f"{tmp}/f{i:04d}.png")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", str(FPS),
                     "-i", f"{tmp}/f%04d.png", "-c:v", "libx264",
                     "-pix_fmt", "yuv420p", "-crf", "18",
-                    os.path.join(OUT, "v1.2.1-anim-preview6.mp4")], check=True)
-    for name, ms in [("v1.2.1-anim6-1-logo.png", 800),
-                     ("v1.2.1-anim6-2-centre.png", 2400),
-                     ("v1.2.1-anim6-3-glide.png", 3500),
-                     ("v1.2.1-anim6-4-landed.png", 5400)]:
+                    os.path.join(OUT, "v1.2.2-anim-preview7.mp4")], check=True)
+    for name, ms in [("v1.2.2-anim7-1-logo.png", 800),
+                     ("v1.2.2-anim7-2-centre.png", 2400),
+                     ("v1.2.2-anim7-3-glide.png", 3500),
+                     ("v1.2.2-anim7-4-landed.png", 5400)]:
         frames[min(len(frames) - 1, round(ms / 1000 * FPS))].save(
             os.path.join(OUT, name))
-    print(f"{len(frames)} frames -> v1.2.1-anim-preview6.mp4 + 4 stills")
+    print(f"{len(frames)} frames -> v1.2.2-anim-preview7.mp4 + 4 stills")
 
 
 if __name__ == "__main__":

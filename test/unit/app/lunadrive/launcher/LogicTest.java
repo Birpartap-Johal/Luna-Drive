@@ -260,4 +260,38 @@ public class LogicTest {
         for (int i = 0; i < 80; i++) many.add(1_700_000_000_000L + i * 3600000L, 1_700_000_000_000L + i * 3600000L + 1800000L, 5);
         assertEquals(Logic.DriveHistory.MAX, many.size());
     }
+
+    @Test public void animClockSlowsThroughStallsInsteadOfSkippingGlide() {
+        Logic.AnimClock c = new Logic.AnimClock();
+        assertEquals(0, c.frame(1000));            // first drawn frame
+        assertEquals(33, c.frame(1033));           // normal 30fps
+        // Main thread stalls 3s mid-glide (MediaPlayer/rebuild on the
+        // unit): animation advances one capped frame, not 3s, so the
+        // glide phase (2650-4450) can never be jumped over.
+        assertEquals(33 + Logic.AnimClock.MAX_FRAME_MS, c.frame(4033));
+        assertEquals(1, c.stalls);
+        assertEquals(3000, c.maxDelta);
+        // Steady frames then walk through the whole glide.
+        long now = 4033;
+        while (c.time() < 4450) { now += 33; c.frame(now); }
+        assertTrue(c.time() >= 4450 && c.time() < 4450 + 33);
+    }
+
+    @Test public void shineOnlyWhereBadgeIsOpaque() {
+        assertEquals(0, Logic.shineAlpha(0, 255));      // no box around logo
+        assertEquals(0, Logic.shineAlpha(0, 128));
+        assertEquals(255, Logic.shineAlpha(255, 255));
+        assertEquals(128, Logic.shineAlpha(255, 128));
+        assertEquals(64, Logic.shineAlpha(128, 128));
+    }
+
+    @Test public void coverHeldOnlyWhenAnimationMayBeDue() {
+        assertTrue(Logic.holdCover(true, false, true, false, false));
+        assertTrue(Logic.holdCover(true, false, false, true, false));
+        assertTrue(Logic.holdCover(true, false, false, false, true));
+        // Quick return, screen on throughout: no dark delay.
+        assertFalse(Logic.holdCover(true, false, false, false, false));
+        assertFalse(Logic.holdCover(false, false, true, true, true));
+        assertFalse(Logic.holdCover(true, true, true, true, true));
+    }
 }

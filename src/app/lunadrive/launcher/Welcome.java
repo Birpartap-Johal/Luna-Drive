@@ -93,6 +93,10 @@ final class Welcome {
         pendingAnimAt = -1;
         return had;
     }
+    /** A recorded screen-off is waiting: the next resume/screen-on
+        will greet, so HomeActivity holds its dark cover (no home
+        flash before the animation, Johal v1.2.1). */
+    static boolean armed(Context c) { return Store.prefs(c).getLong(ARMED, 0) != 0; }
     private Welcome() {}
 
     static File file(Context c) { return new File(c.getFilesDir(), "welcome"); }
@@ -333,7 +337,13 @@ final class Welcome {
         Diag.log("Welcome greeting: " + why);
         if (pref(c, "welcome anim")) {
             requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
-            if (animListener != null) new Handler(Looper.getMainLooper()).post(animListener);
+            // Synchronous on the main thread: posting let the home
+            // screen draw for a frame before the animation attached
+            // (the brief home flash Johal saw on v1.2.1).
+            if (animListener != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) animListener.run();
+                else new Handler(Looper.getMainLooper()).post(animListener);
+            }
             else Diag.log("Welcome: animation pending (no home screen yet)");
         }
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
@@ -351,6 +361,15 @@ final class Welcome {
         fades out. Each part has its own Settings toggle. The voice is the
         bundled recording unless Johal picked his own file / TTS / off. */
     static void play(Context c, Runnable failed) {
+        // MediaPlayer.create() prepares synchronously and can block
+        // for seconds on the Topway unit; on the main thread that
+        // stalled the welcome animation mid-glide (v1.2.1: car
+        // centre, then home, no slide). Prepare/play off-main;
+        // completion callbacks land on the main looper.
+        new Thread(() -> playInner(c, failed), "welcome-audio").start();
+    }
+
+    private static void playInner(Context c, Runnable failed) {
         migrateIntroSound(c);
         AudioManager am = c.getSystemService(AudioManager.class);
         AudioAttributes a = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
@@ -364,7 +383,7 @@ final class Welcome {
                 bed[0] = MediaPlayer.create(c, R.raw.music_bed);
                 if (bed[0] != null) { bed[0].setVolume(0f, 0f); bed[0].start(); fade(bed[0], 0f, 0.45f, 900); }
             }
-            main.postDelayed(() -> playVoice(c, a, am, f, failed, () -> {
+            main.postDelayed(() -> playVoiceOffMain(c, a, am, f, failed, () -> {
                 if (bed[0] != null) { fade(bed[0], 0.45f, 0f, 1200); main.postDelayed(() -> { try { bed[0].release(); } catch (RuntimeException ignored) {} }, 1300); }
                 else am.abandonAudioFocusRequest(f);
             }), music ? 700 : 0);
@@ -392,6 +411,11 @@ final class Welcome {
             }
         };
         main.post(step);
+    }
+
+    private static void playVoiceOffMain(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
+        if (choice(c) == SPOKEN) { playVoice(c, a, am, f, failed, done); return; } // TTS stays on main.
+        new Thread(() -> playVoice(c, a, am, f, failed, done), "welcome-voice").start();
     }
 
     private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {

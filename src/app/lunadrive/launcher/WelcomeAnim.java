@@ -5,13 +5,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -29,9 +29,15 @@ import android.view.View;
     fades in only after the car has landed at home, ending on the
     same layers/box the home panel draws, so there is no pop.
     Tap skips; reverse camera / pause wins via HomeActivity.
-    Frame budget: hardware layer, every bitmap/shader pre-rendered in
-    onSizeChanged, zero allocations in onDraw, vsync-driven
-    postInvalidateOnAnimation — one scaled drawBitmap per element. */
+    Frame budget: hardware layer, every bitmap pre-rendered in
+    onSizeChanged, zero allocations in onDraw, Choreographer-driven.
+    v1.2.2 hardware fixes (Johal's Topway unit): the shine is
+    pre-rendered into alpha-masked frames on a software canvas —
+    hardware saveLayer + DST_IN left a shining rectangle around
+    the logo on vendor firmware; and the timeline is a frame-driven
+    Logic.AnimClock capped per frame, so a main-thread stall
+    (MediaPlayer prepare, dashboard rebuild) slows the animation
+    instead of wall-clock-jumping past the glide. */
 final class WelcomeAnim extends View {
     // Phase boundaries in ms from first draw. No dark hold.
     static final long LOGO_IN_END = 400;     // S fades in at once
@@ -43,29 +49,37 @@ final class WelcomeAnim extends View {
                                              // chime starts here (Welcome)
     static final long CAR_IN_END = 2350;
     static final long GLIDE_START = 2650;    // centre -> home, one motion
-    static final long GLIDE_END = 4400;      // landed in home position
-    static final long REFL_START = 4450;     // reflection fades in only
-    static final long REFL_END = 5100;       // after landing, at home
-    static final long DUR = 5150;
+    static final long GLIDE_END = 4450;      // 1.8s glide, generous on weak units      // landed in home position
+    static final long REFL_START = 4500;     // reflection fades in only
+    static final long REFL_END = 5150;       // after landing, at home
+    static final long DUR = 5200;
 
     private final Bitmap car;
     private final RectF homeBox;
     private final Runnable done;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF centreBox = new RectF();
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
-    private final Matrix shineMatrix = new Matrix();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
-    private Bitmap maskS;     // same size, alpha mask for the shine
-    private LinearGradient shineShader;
-    private float shineBandW;
-    /** Clock starts at first draw, not construction (v1.0.3 fix). */
-    private long start = -1;
+    /** Shine pre-rendered masked to the badge alpha, frame by frame,
+        on a software canvas (see class comment): only the logo
+        shines, never a rectangle around it. */
+    private Bitmap[] shineFrames;
+    private static final int SHINE_FRAMES = 28;
+    /** Frame-driven clock: starts at first draw, capped per frame. */
+    private final Logic.AnimClock clock = new Logic.AnimClock();
     private boolean finished;
+    private boolean driving;
+    private final long[] phaseAt = {-1, -1, -1, -1}; // logo, car, glide, landed (wall ms from first frame)
+    private long firstFrameWall = -1;
+    private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
+        if (finished || !driving) return;
+        invalidate();
+        Choreographer.getInstance().postFrameCallback(this.frameCb);
+    };
 
     WelcomeAnim(Context c, Bitmap car, RectF homeBox, Runnable done) {
         super(c);
@@ -74,17 +88,38 @@ final class WelcomeAnim extends View {
         this.done = done;
         setClickable(true);
         setLayerType(LAYER_TYPE_HARDWARE, null);
-        maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (!finished && !driving) {
+            driving = true;
+            Choreographer.getInstance().postFrameCallback(frameCb);
+        }
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        driving = false;
+        Choreographer.getInstance().removeFrameCallback(frameCb);
+        super.onDetachedFromWindow();
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) { finish(); return true; }
 
-    long shownMs() { return start < 0 ? 0 : SystemClock.elapsedRealtime() - start; }
+    long shownMs() { return clock.time(); }
     boolean isFinished() { return finished; }
 
     void finish() {
         if (finished) return;
         finished = true;
+        driving = false;
+        Choreographer.getInstance().removeFrameCallback(frameCb);
+        // One summary line only: Diag.log commits prefs synchronously,
+        // so logging per phase would itself stall the animation.
+        Diag.log("WelcomeAnim done t=" + clock.time() + " frames=" + clock.frames
+                + " stalls=" + clock.stalls + " maxDelta=" + clock.maxDelta
+                + " phases(logo,car,glide,landed)=" + phaseAt[0] + "," + phaseAt[1]
+                + "," + phaseAt[2] + "," + phaseAt[3]);
         if (done != null) done.run();
     }
 
@@ -126,22 +161,42 @@ final class WelcomeAnim extends View {
             int lw = Math.max(2, Math.round(logoBox.width()));
             int lh = Math.max(2, Math.round(logoBox.height()));
             chromeS = Bitmap.createScaledBitmap(badge, lw, lh, true);
-            maskS = chromeS;
-            shineBandW = logoBox.width() * 0.30f;
-            shineShader = new LinearGradient(-shineBandW, 0, shineBandW, 0,
-                    new int[] {0x00FFFFFF, 0xE6FFFFFF, 0x00FFFFFF},
-                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
-            shinePaint.setShader(shineShader);
+            // Pre-render the shine masked to the badge alpha on a
+            // SOFTWARE canvas, where PorterDuff DST_IN is exact.
+            // Hardware saveLayer+DST_IN on the Topway firmware left
+            // the whole logo-box rectangle shining (Johal, v1.2.1).
+            shineFrames = new Bitmap[SHINE_FRAMES];
+            float bandW = lw * 0.30f;
+            Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint mask = new Paint(Paint.FILTER_BITMAP_FLAG);
+            mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+            for (int i = 0; i < SHINE_FRAMES; i++) {
+                float sweep = (i + 0.5f) / SHINE_FRAMES;
+                float bandX = lerp(-lw * 0.25f, lw * 1.25f, sweep);
+                Bitmap f = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888);
+                Canvas fc = new Canvas(f);
+                band.setShader(new LinearGradient(bandX - bandW, 0, bandX + bandW, 0,
+                        new int[] {0x00FFFFFF, 0xE6FFFFFF, 0x00FFFFFF},
+                        new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+                fc.drawRect(0, 0, lw, lh, band);
+                fc.drawBitmap(chromeS, 0, 0, mask);
+                shineFrames[i] = f;
+            }
         }
     }
 
     @Override protected void onDraw(Canvas c) {
         if (finished) return;
-        if (start < 0) start = SystemClock.elapsedRealtime();
-        long t = SystemClock.elapsedRealtime() - start;
-        if (t >= DUR) { finish(); return; }
         int W = getWidth(), H = getHeight();
-        if (W <= 0 || H <= 0) { postInvalidateOnAnimation(); return; }
+        if (W <= 0 || H <= 0) return;
+        long wall = SystemClock.elapsedRealtime();
+        if (firstFrameWall < 0) firstFrameWall = wall;
+        long t = clock.frame(wall);
+        if (phaseAt[0] < 0) phaseAt[0] = wall - firstFrameWall;
+        if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
+        if (phaseAt[2] < 0 && t >= GLIDE_START) phaseAt[2] = wall - firstFrameWall;
+        if (phaseAt[3] < 0 && t >= GLIDE_END) phaseAt[3] = wall - firstFrameWall;
+        if (t >= DUR) { finish(); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
         // Dark ground lifts during the glide so the real dashboard
@@ -160,16 +215,10 @@ final class WelcomeAnim extends View {
             bmpPaint.setAlpha(Math.round(255 * logoAlpha));
             c.drawBitmap(chromeS, null, logoBox, bmpPaint);
             float sweep = seg(t, SHINE_START, SHINE_END);
-            if (sweep > 0 && sweep < 1) {
-                float bandX = lerp(logoBox.left - logoBox.width() * 0.25f,
-                        logoBox.right + logoBox.width() * 0.25f, sweep);
-                shineMatrix.setTranslate(bandX, 0);
-                shineShader.setLocalMatrix(shineMatrix);
+            if (sweep > 0 && sweep < 1 && shineFrames != null) {
+                int fi = Math.min(SHINE_FRAMES - 1, (int) (sweep * SHINE_FRAMES));
                 shinePaint.setAlpha(Math.round(255 * logoAlpha));
-                int layer = c.saveLayer(logoBox, null);
-                c.drawRect(logoBox, shinePaint);
-                c.drawBitmap(maskS, null, logoBox, maskPaint);
-                c.restoreToCount(layer);
+                c.drawBitmap(shineFrames[fi], null, logoBox, shinePaint);
             }
             bmpPaint.setAlpha(255);
         }
@@ -191,6 +240,5 @@ final class WelcomeAnim extends View {
             float reflAlpha = ease(seg(t, REFL_START, REFL_END));
             HeroArt.draw(c, car, box, carAlpha, reflAlpha);
         }
-        postInvalidateOnAnimation();
     }
 }

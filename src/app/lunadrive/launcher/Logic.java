@@ -444,6 +444,55 @@ final class Logic {
         return s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
     }
 
+    // ---- Welcome animation timing (v1.2.2 hardware fixes) ----
+    /** Frame-driven animation clock. Johal's Topway unit stalled the
+        main thread mid-animation (MediaPlayer prepare, dashboard
+        rebuild on insets change) and the old wall-clock timeline
+        jumped straight past the glide: car centre, then home, no
+        slide. This clock only advances by the time between actual
+        drawn frames, capped per frame, so a stall SLOWS the
+        animation instead of skipping phases. */
+    static final class AnimClock {
+        static final long MAX_FRAME_MS = 64;
+        private long t;
+        private long lastFrame = -1;
+        int frames;
+        int stalls;
+        long maxDelta;
+        /** Call once per drawn frame with a monotonic timestamp;
+            returns animation time in ms. First frame is t=0. */
+        long frame(long nowMs) {
+            frames++;
+            if (lastFrame < 0) { lastFrame = nowMs; return t; }
+            long delta = Math.max(0, nowMs - lastFrame);
+            lastFrame = nowMs;
+            if (delta > maxDelta) maxDelta = delta;
+            if (delta > 100) stalls++;
+            t += Math.min(delta, MAX_FRAME_MS);
+            return t;
+        }
+        long time() { return t; }
+    }
+
+    /** Shine strength at a pixel: the band only ever shines where
+        the badge itself is opaque. Zero badge alpha = zero shine,
+        so no rectangle can show around the logo (Johal: "only the
+        logo to shine"). */
+    static int shineAlpha(int badgeAlpha, int bandAlpha) {
+        return Math.max(0, Math.min(255, badgeAlpha)) * Math.max(0, Math.min(255, bandAlpha)) / 255;
+    }
+
+    /** Dark cover over the home screen while the welcome-animation
+        decision is pending, so the first frame on cold start/wake
+        is never the dashboard flashing before the animation
+        (Johal, v1.2.1). Held only when an animation may be due;
+        a quick return with the screen on throughout uncovers at
+        once, with no dark delay. */
+    static boolean holdCover(boolean animOn, boolean muted, boolean pendingAnim,
+                             boolean armedScreenOff, boolean coldBootDue) {
+        return animOn && !muted && (pendingAnim || armedScreenOff || coldBootDue);
+    }
+
     /** Whole amounts. Lakh and crore grouping for rupees, thousands for the rest. */
     static String money(String sign, double v) {
         int step = sign.equals("₹") ? 2 : 3;

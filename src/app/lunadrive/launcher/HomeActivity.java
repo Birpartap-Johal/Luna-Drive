@@ -75,6 +75,14 @@ public class HomeActivity extends Activity {
     private View aqiStripe, wxPanel, weatherTile, muteTile;
     private FrameLayout sheet;
     private WelcomeAnim welcomeAnim;
+    /** Opaque dark cover held while the welcome-animation decision
+        is pending, so the first frame on cold start/wake is never
+        the home screen flashing before the animation (Johal,
+        v1.2.1). Removed synchronously when the animation attaches
+        or the decision is "no animation" — a quick return with the
+        screen on throughout never sees it. */
+    private View cover;
+    private boolean coverHeld;
     private android.graphics.Bitmap hero;
     private android.graphics.Bitmap ownCar;
     private long ownCarStamp = -1;
@@ -111,6 +119,11 @@ public class HomeActivity extends Activity {
         Auto.listen(this);
         frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
+        cover = new View(this);
+        cover.setBackgroundColor(0xFF0A0D16); // WelcomeAnim ground
+        coverHeld = true;
+        frame.addView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Newer Android draws apps behind its own bars; keep clear of them.
         frame.setOnApplyWindowInsetsListener((v, i) -> {
             // Top status bar hidden fullscreen (Johal, 30 Dec 2026); the
@@ -141,6 +154,22 @@ public class HomeActivity extends Activity {
         else if ("Settings".equals(open)) openSettings();
         else if (Auto.NAME.equals(open)) openAuto();
         maybeShowPendingAnim();
+        if (welcomeAnim == null && !Welcome.hasPendingAnim()) removeCover();
+    }
+
+    private void holdCover() {
+        if (frame == null || cover == null) return;
+        coverHeld = true;
+        if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
+        frame.addView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (welcomeAnim != null) welcomeAnim.bringToFront();
+    }
+
+    private void removeCover() {
+        coverHeld = false;
+        if (cover != null && cover.getParent() != null)
+            ((ViewGroup) cover.getParent()).removeView(cover);
     }
 
     /** Hide the top Android status bar (Johal, 30 Dec 2026); a swipe
@@ -219,6 +248,7 @@ public class HomeActivity extends Activity {
         if (!Welcome.pref(this, "welcome anim") || frame == null) return;
         if (!visible || root == null || frame.getWidth() <= 0) {
             if (!Welcome.hasPendingAnim()) Welcome.requestAnim();
+            holdCover(); // Dark until the animation can attach: no home flash.
             main.postDelayed(this::maybeShowPendingAnim, 150);
             return;
         }
@@ -229,6 +259,7 @@ public class HomeActivity extends Activity {
         welcomeAnim = new WelcomeAnim(this, carBitmap(), carHomeBox(), this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
+        removeCover(); // Animation ground is opaque; cover has done its job.
     }
 
     private void maybeShowPendingAnim() {
@@ -243,6 +274,7 @@ public class HomeActivity extends Activity {
     private void hideWelcomeAnim() {
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
+        removeCover();
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
     }
 
@@ -350,7 +382,11 @@ public class HomeActivity extends Activity {
         if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
         main.removeCallbacks(everySecond);
         main.post(everySecond);
-        main.post(this::maybeShowPendingAnim);
+        // Synchronous, before first draw after resume: attach the
+        // animation now or uncover now. Posting this let the home
+        // screen flash for a frame first (Johal, v1.2.1).
+        maybeShowPendingAnim();
+        if (welcomeAnim == null && !Welcome.hasPendingAnim()) removeCover();
     }
 
     @Override protected void onPause() {
@@ -360,6 +396,16 @@ public class HomeActivity extends Activity {
         if (welcomeAnim != null && !welcomeAnim.isFinished() && welcomeAnim.shownMs() < 700)
             Welcome.requestAnim();
         hideWelcomeAnim();
+        // Cover up before we leave: if the screen goes off, the wake
+        // frame is dark, never the home screen flashing before the
+        // animation. Removed synchronously on resume if no
+        // animation is due, so app-switch returns see no delay.
+        // Always when animation is on: the screen-off arm may not be
+        // recorded yet at pause time, and guessing wrong is exactly
+        // the home flash. Resume decides synchronously.
+        if (Logic.holdCover(Welcome.pref(this, "welcome anim"),
+                Store.prefs(this).getBoolean("muted", false),
+                true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
         DriveService.onChange = Auto.onChange = null;
         main.removeCallbacks(everySecond);
@@ -668,6 +714,11 @@ public class HomeActivity extends Activity {
 
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (coverHeld && cover != null) {
+            if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
+            frame.addView(cover, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         if (welcomeAnim != null) {
             // A rebuild mid-animation (layout/insets change on cold
             // start, theme, resume) must not detach the animation or
