@@ -453,7 +453,10 @@ final class Logic {
         drawn frames, capped per frame, so a stall SLOWS the
         animation instead of skipping phases. */
     static final class AnimClock {
-        static final long MAX_FRAME_MS = 64;
+        // 48ms cap (v1.2.3): even at a few fps on the vendor GPU the
+        // 1.8s glide renders as many small visible steps in slow
+        // motion, never a jump. Johal: glide started, then home.
+        static final long MAX_FRAME_MS = 48;
         private long t;
         private long lastFrame = -1;
         int frames;
@@ -491,6 +494,66 @@ final class Logic {
     static boolean holdCover(boolean animOn, boolean muted, boolean pendingAnim,
                              boolean armedScreenOff, boolean coldBootDue) {
         return animOn && !muted && (pendingAnim || armedScreenOff || coldBootDue);
+    }
+
+    // ---- Studio-floor grounding (v1.2.3, mockup B) ----
+    /** Tyre contact points of the bundled Swift cutout, as fractions
+        of the car box (x of width, y of height). The car sits in
+        perspective, so the ground line slopes UP from the front tyre
+        to the rear tyre; the old horizontal reflection strip ignored
+        that line and the car looked like it was gliding (Johal,
+        30 Dec 2026). Shadow, contact patches and the sheared
+        reflection all anchor to these two points. */
+    static final double FRONT_TYRE_X = 0.637, FRONT_TYRE_Y = 0.982;
+    static final double REAR_TYRE_X = 0.936, REAR_TYRE_Y = 0.678;
+
+    /** Ground-line height (fraction of box height) at xFrac of box
+        width: level under the front of the car, then rising along
+        the tyre line to the rear wheel, level again behind it. */
+    static double groundY(double xFrac) {
+        if (xFrac <= FRONT_TYRE_X) return FRONT_TYRE_Y;
+        if (xFrac >= REAR_TYRE_X) return REAR_TYRE_Y;
+        double k = (xFrac - FRONT_TYRE_X) / (REAR_TYRE_X - FRONT_TYRE_X);
+        return FRONT_TYRE_Y + k * (REAR_TYRE_Y - FRONT_TYRE_Y);
+    }
+
+    /** Shear for the floor reflection (dy per dx, in pixels for a
+        box of aspect w/h): the mirror is squashed by REFL_SQUASH and
+        sheared so both tyre contact points reflect onto themselves
+        on the diagonal ground line instead of a horizontal strip. */
+    static final double REFL_SQUASH = 0.38;
+    static double reflectionShear(double aspect) {
+        double dy = REAR_TYRE_Y - FRONT_TYRE_Y;
+        double dx = REAR_TYRE_X - FRONT_TYRE_X;
+        // y' = -squash*y + shear*x + c, with both contacts fixed:
+        // shear (in y-fractions per x-fraction) = dy*(1+squash)/dx,
+        // converted to pixels by dividing by the box aspect.
+        return dy * (1 + REFL_SQUASH) / dx / aspect;
+    }
+
+    /** Floor/shadow/reflection strength while the speedometer takes
+        over (shown 0 = standing car, 1 = speed): the floor belongs
+        to the standing state only, so it is gone well before the
+        dots arrive — moving state has no floor. */
+    static float groundAlpha(float shown) {
+        return Math.max(0f, Math.min(1f, 1f - shown * 2.8f));
+    }
+
+    /** Floor sheen colour from the theme accent: NaviBar blue gets
+        its teal (blend of the bar gradient end toward the lit-dot
+        cyan), Classic gets its own accent (golden dark, olive
+        light) — never teal on the golden Classic. Pure ARGB math
+        so it is unit-testable. */
+    static int floorColour(int gradB, int lit, int accent) {
+        if (gradB != 0) return blend(gradB, lit, 0.38f);
+        return blend(accent, 0xFF000000, 0.35f);
+    }
+
+    static int blend(int a, int b, float k) {
+        int r = Math.round(((a >> 16) & 0xFF) * (1 - k) + ((b >> 16) & 0xFF) * k);
+        int g = Math.round(((a >> 8) & 0xFF) * (1 - k) + ((b >> 8) & 0xFF) * k);
+        int bl = Math.round((a & 0xFF) * (1 - k) + (b & 0xFF) * k);
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
     }
 
     /** Whole amounts. Lakh and crore grouping for rupees, thousands for the rest. */

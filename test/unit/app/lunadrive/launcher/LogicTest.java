@@ -285,6 +285,39 @@ public class LogicTest {
         assertEquals(64, Logic.shineAlpha(128, 128));
     }
 
+    @Test public void groundLineFollowsTyreLine() {
+        // Level under the front, rising to the rear tyre, level behind.
+        assertEquals(Logic.FRONT_TYRE_Y, Logic.groundY(0), 0.001);
+        assertEquals(Logic.FRONT_TYRE_Y, Logic.groundY(Logic.FRONT_TYRE_X), 0.001);
+        assertEquals(Logic.REAR_TYRE_Y, Logic.groundY(Logic.REAR_TYRE_X), 0.001);
+        assertEquals(Logic.REAR_TYRE_Y, Logic.groundY(1), 0.001);
+        double mid = Logic.groundY((Logic.FRONT_TYRE_X + Logic.REAR_TYRE_X) / 2);
+        assertTrue(mid < Logic.FRONT_TYRE_Y && mid > Logic.REAR_TYRE_Y);
+        // Shear is negative (ground rises to the right) and stronger
+        // for wider boxes.
+        assertTrue(Logic.reflectionShear(1.54) < 0);
+        assertTrue(Math.abs(Logic.reflectionShear(2.0)) < Math.abs(Logic.reflectionShear(1.0)));
+    }
+
+    @Test public void floorGoneInMovingState() {
+        assertEquals(1f, Logic.groundAlpha(0f), 0.001);
+        assertEquals(0f, Logic.groundAlpha(0.5f), 0.001);
+        assertEquals(0f, Logic.groundAlpha(1f), 0.001);
+    }
+
+    @Test public void floorColourPerTheme() {
+        // NaviBar: teal family (green/blue above red).
+        int navy = Logic.floorColour(0xFF16454A, 0xFF2FE6D8, 0xFFFFFFFF);
+        assertTrue(((navy >> 8) & 0xFF) > ((navy >> 16) & 0xFF));
+        assertTrue((navy & 0xFF) > ((navy >> 16) & 0xFF));
+        // Classic golden: warm, red above blue — never teal.
+        int gold = Logic.floorColour(0, 0xFFE23642, 0xFFD6BC80);
+        assertTrue(((gold >> 16) & 0xFF) > (gold & 0xFF));
+        // Classic white/olive: muted, not saturated teal.
+        int olive = Logic.floorColour(0, 0xFF5F5F2E, 0xFF55562A);
+        assertTrue(((olive >> 16) & 0xFF) >= (olive & 0xFF));
+    }
+
     @Test public void coverHeldOnlyWhenAnimationMayBeDue() {
         assertTrue(Logic.holdCover(true, false, true, false, false));
         assertTrue(Logic.holdCover(true, false, false, true, false));

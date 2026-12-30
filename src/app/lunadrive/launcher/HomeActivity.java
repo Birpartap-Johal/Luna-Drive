@@ -75,6 +75,12 @@ public class HomeActivity extends Activity {
     private View aqiStripe, wxPanel, weatherTile, muteTile;
     private FrameLayout sheet;
     private WelcomeAnim welcomeAnim;
+    /** When the activity paused mid-animation (v1.2.3 glide fix):
+        a transient pause (vendor overlay, reverse-camera check,
+        system dialog) must not kill the glide and dump Johal on the
+        home screen — the animation is kept and resumed, its frame
+        clock caps the gap so it continues where it left off. */
+    private long animPausedAt;
     /** Opaque dark cover held while the welcome-animation decision
         is pending, so the first frame on cold start/wake is never
         the home screen flashing before the animation (Johal,
@@ -253,10 +259,13 @@ public class HomeActivity extends Activity {
             return;
         }
         Welcome.consumePendingAnim();
+        if (welcomeAnim != null) welcomeAnim.finish("replaced");
         hideWelcomeAnim();
         closeSheet();
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
-        welcomeAnim = new WelcomeAnim(this, carBitmap(), carHomeBox(), this::hideWelcomeAnim);
+        Palette pal = p != null ? p : new Palette(wantLight(), Store.prefs(this).getInt("theme", 1));
+        welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
+                pal.floorColour(), pal.floorMode(), carHomeBox(), this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
         removeCover(); // Animation ground is opaque; cover has done its job.
@@ -269,6 +278,10 @@ public class HomeActivity extends Activity {
             return;
         }
         showWelcomeAnim();
+    }
+
+    private boolean animRunning() {
+        return welcomeAnim != null && !welcomeAnim.isFinished();
     }
 
     private void hideWelcomeAnim() {
@@ -293,7 +306,7 @@ public class HomeActivity extends Activity {
         float aspect = car == null ? 416f / 270f : car.getWidth() / (float) car.getHeight();
         float cw = Math.min(416, 276 * aspect), ch = cw / aspect;
         float x = frame.getPaddingLeft() + px(a[0] + gx + (220 - cw / 2) * g);
-        float y = frame.getPaddingTop() + px(a[1] + top + (196 - ch / 2) * g);
+        float y = frame.getPaddingTop() + px(a[1] + top + (200 - ch / 2) * g); // 200: car lowered 4px onto its floor (v1.2.3)
         return new android.graphics.RectF(x, y, x + px(cw * g), y + px(ch * g));
     }
 
@@ -352,6 +365,14 @@ public class HomeActivity extends Activity {
         return hero;
     }
 
+    /** True when the bundled Swift cutout is the car picture (its
+        floor anchors to the diagonal tyre line); Johal's own
+        picture gets the generic contact shadow instead. */
+    private boolean bundledCar() {
+        android.graphics.Bitmap car = carBitmap();
+        return hero != null && car == hero;
+    }
+
     private Typeface font(String file, String otherwise) {
         try { return Typeface.createFromAsset(getAssets(), file); } catch (RuntimeException e) { return Typeface.create(otherwise, otherwise.endsWith("condensed") ? Typeface.BOLD : Typeface.NORMAL); }
     }
@@ -364,7 +385,7 @@ public class HomeActivity extends Activity {
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
         DriveService.start(this);
-        DriveService.onChange = this::showCar;
+        DriveService.onChange = () -> { if (!animRunning()) showCar(); };
         media.start();
         boolean had = fuelLog;
         fuelLog = Fuel.installed(this);
@@ -385,17 +406,44 @@ public class HomeActivity extends Activity {
         // Synchronous, before first draw after resume: attach the
         // animation now or uncover now. Posting this let the home
         // screen flash for a frame first (Johal, v1.2.1).
+        if (welcomeAnim != null && !welcomeAnim.isFinished()) {
+            // Kept across a transient pause (v1.2.3 glide fix): the
+            // frame clock caps the paused gap, so the glide resumes
+            // where it left off instead of dumping Johal home. A
+            // long absence ends it quietly; a fresh greeting, if
+            // pending, starts a new one below.
+            if (animPausedAt > 0 && SystemClock.elapsedRealtime() - animPausedAt > 45000)
+                welcomeAnim.finish("pause-expired");
+            else {
+                removeCover(); // Animation ground covers; a cover left
+                               // under it would block the dashboard fade
+                               // and then vanish = sudden home screen.
+                if (gauge != null) gauge.hideCar(true);
+                welcomeAnim.bringToFront();
+                welcomeAnim.invalidate();
+            }
+            animPausedAt = 0;
+        }
         maybeShowPendingAnim();
         if (welcomeAnim == null && !Welcome.hasPendingAnim()) removeCover();
     }
 
     @Override protected void onPause() {
         visible = false;
-        // Reverse camera / anything else wins instantly. A transient
-        // pause before the animation was seen re-arms it (v1.0.3 fix).
-        if (welcomeAnim != null && !welcomeAnim.isFinished() && welcomeAnim.shownMs() < 700)
-            Welcome.requestAnim();
-        hideWelcomeAnim();
+        // Reverse camera / anything else wins instantly while paused
+        // (it covers us), but the animation is KEPT, not killed
+        // (v1.2.3 glide fix): v1.2.2 removed it on any pause, so a
+        // transient vendor overlay/dialog mid-glide dumped Johal
+        // straight onto the home screen — glide starts, then home.
+        // On resume it continues from the same frame (clock caps
+        // the gap), or expires quietly after a long absence. A
+        // pause before it was seen still re-arms a fresh greeting.
+        if (welcomeAnim != null && !welcomeAnim.isFinished()) {
+            if (welcomeAnim.shownMs() < 700) {
+                Welcome.requestAnim();
+                welcomeAnim.finish("pause-early");
+            } else animPausedAt = SystemClock.elapsedRealtime();
+        }
         // Cover up before we leave: if the screen goes off, the wake
         // frame is dark, never the home screen flashing before the
         // animation. Removed synchronously on resume if no
@@ -403,7 +451,7 @@ public class HomeActivity extends Activity {
         // Always when animation is on: the screen-off arm may not be
         // recorded yet at pause time, and guessing wrong is exactly
         // the home flash. Resume decides synchronously.
-        if (Logic.holdCover(Welcome.pref(this, "welcome anim"),
+        if (!animRunning() && Logic.holdCover(Welcome.pref(this, "welcome anim"),
                 Store.prefs(this).getBoolean("muted", false),
                 true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
@@ -445,6 +493,9 @@ public class HomeActivity extends Activity {
             if (!visible) return;
             main.postDelayed(this, 1000 - SystemClock.elapsedRealtime() % 1000);
             if (root == null) return;
+            if (animRunning()) return; // Dashboard redraws under the fading
+                                       // ground stall the glide on the vendor
+                                       // GPU; updates resume when it lands.
             if (p.gradA == 0 && wantLight() != p.light) rebuild(); // NaviBar blue is always dark; without this guard it rebuilt every second.
             showCar();
             if (Install.percent >= 0 || Auto.NAME.equals(sheetName) || "Settings".equals(sheetName)) showAuto();
@@ -608,7 +659,7 @@ public class HomeActivity extends Activity {
         FrameLayout car = panel(Logic.CAR);
         float g = Math.min(1.7f, Math.min(w / 440f, (h - 258) / 370f));
         int gw = Math.round(440 * g), gh = Math.round(370 * g), base = h - 128, up = Math.round(338 * g), top = Math.max(0, (base - up - 134) / 2);
-        gauge = put(car, new Gauge(this, p, figures, bold, CarArt.chosen(this), g * grid.scale, carBitmap()), (w - gw) / 2, top, gw, gh);
+        gauge = put(car, new Gauge(this, p, figures, bold, CarArt.chosen(this), g * grid.scale, carBitmap(), bundledCar()), (w - gw) / 2, top, gw, gh);
         if (welcomeAnim != null) gauge.hideCar(true);
         FrameLayout gaugeButton = button(car, "Choose your car", 0, 0, w, top + up, this::openCar);
         // No RPM/OBD in Luna Drive until Johal has a dongle.

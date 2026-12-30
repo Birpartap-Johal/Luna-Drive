@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Render the Luna Drive welcome-animation preview from the same
 assets/timings/geometry as WelcomeAnim.java + HeroArt.java.
+v1.2.3: studio-floor grounding (mockup B) in all three Light modes
+(navy/dark/white), floor fades in only after landing.
 
 Critical (Johal, 30 Dec 2026): the dashboard layer must NOT contain
 the standing car. In the app Gauge.hideCar(true) hides it while the
@@ -67,25 +69,92 @@ def with_alpha(im, alpha):
     return out
 
 
-def reflection_layer(car, box):
-    """HeroArt reflection: shadow pool + squashed mirror, full length."""
+# HeroArt grounding (v1.2.3 mockup B): tyre contacts as fractions
+FRONT = (0.637, 0.982)
+REAR = (0.936, 0.678)
+SQUASH = 0.38
+# mode -> (floor colour, sheen scale, shadow scale, shadow rgb, refl alpha)
+def blend(a, b, k):
+    return tuple(round(a[i] * (1 - k) + b[i] * k) for i in range(3))
+MODES = {
+    "navy":  (blend((0x16, 0x45, 0x4A), (0x2F, 0xE6, 0xD8), 0.38), 1.0, 1.0, (0, 0, 0), 40),
+    "dark":  (blend((0xD6, 0xBC, 0x80), (0, 0, 0), 0.35), 0.62, 1.28, (0, 0, 0), 34),
+    "white": (blend((0x55, 0x56, 0x2A), (0, 0, 0), 0.35), 0.52, 0.58, (0x43, 0x48, 0x3F), 22),
+}
+
+
+def pool(layer, cx, cy, rx, ry, rgb, alpha):
+    """Radial-gradient ellipse pool, same stops as HeroArt.pool."""
+    w, h = layer.size
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
+    prof = np.where(r < 0.62, 1 - 0.45 * (r / 0.62),
+                    np.maximum(0, 0.55 * (1 - (r - 0.62) / 0.38)))
+    a = np.array(layer).astype(np.float32)
+    src_a = (prof * alpha / 255.0)[..., None]
+    a[..., :3] = np.array(rgb, np.float32) * src_a + a[..., :3] * (1 - src_a)
+    a[..., 3] = np.maximum(a[..., 3], prof * alpha)
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8), "RGBA")
+
+
+def ground_layer(car, box, mode="navy"):
+    """HeroArt floor: horizon glow, sheen, perspective shadow,
+    sheared reflection, tyre contact patches. Back to front."""
+    colour, sheen_k, shadow_k, shadow_rgb, refl_a = MODES[mode]
     w = int(box[2] - box[0]); h = int(box[3] - box[1])
     comp_h = int(h * 1.14)
     layer = Image.new("RGBA", (w, comp_h), (0, 0, 0, 0))
-    floor_y = h * 0.985
-    shadow = Image.new("RGBA", (w, comp_h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(shadow)
-    rx, ry = w * 0.49, h * 0.075
-    d.ellipse([w / 2 - rx, floor_y - ry, w / 2 + rx, floor_y + ry], fill=(0, 0, 0, 150))
-    layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(w * 0.03)))
-    refl_h = max(2, int(h * 0.14))
-    mirror = car.resize((w, h)).transpose(Image.FLIP_TOP_BOTTOM)
-    mirror = mirror.crop((0, h - int(h * 0.38), w, h)).resize((w, refl_h))
-    fade = np.linspace(0.9, 0.0, refl_h)[:, None]
-    ma = np.array(mirror).astype(np.float32)
-    ma[:, :, 3] *= fade * (84 / 255)
-    layer.alpha_composite(Image.fromarray(ma.astype(np.uint8)), (0, int(floor_y)))
+    fx, fy = FRONT[0] * w, FRONT[1] * h
+    rx2, ry2 = REAR[0] * w, REAR[1] * h
+    layer = pool(layer, w * 0.56, h * 0.88, w * 0.58, h * 0.14, colour, 42 * sheen_k)
+    layer = pool(layer, w * 0.48, h * 0.97, w * 0.54, h * 0.17, colour, 66 * sheen_k)
+    layer = pool(layer, w * 0.52, h * 0.995, w * 0.36, h * 0.10, colour, 58 * sheen_k)
+    # perspective shadow along tyre line (rotated pool approximated
+    # by two pools) + main pool
+    layer = pool(layer, (fx + rx2) / 2 - w * 0.10, (fy + ry2) / 2 + h * 0.015,
+                 w * 0.46, h * 0.10, shadow_rgb, min(240, 118 * shadow_k))
+    layer = pool(layer, w * 0.46, h * 0.975, w * 0.50, h * 0.082,
+                 shadow_rgb, min(240, 132 * shadow_k))
+    # sheared reflection
+    shear = (REAR[1] - FRONT[1]) * (1 + SQUASH) / (REAR[0] - FRONT[0]) / (w / h)
+    car_r = car.resize((w, h), Image.LANCZOS)
+    refl = car_r.transform((w, comp_h), Image.AFFINE,
+                           (1, 0, 0, shear / SQUASH, -1 / SQUASH,
+                            (fy + SQUASH * fy - shear * fx) / SQUASH),
+                           resample=Image.BILINEAR)
+    ra = np.array(refl).astype(np.float32)
+    fade = np.clip(1 - (np.arange(comp_h) - h * 0.74) / (comp_h - h * 0.74), 0, 1)
+    ra[..., 3] *= fade[:, None] * (refl_a / 255.0)
+    ra[:int(h * 0.60), :, 3] = 0
+    layer.alpha_composite(Image.fromarray(ra.astype(np.uint8), "RGBA"))
+    # contact patches
+    layer = pool(layer, fx, fy + h * 0.006, w * 0.088, h * 0.030,
+                 shadow_rgb, min(240, 205 * shadow_k))
+    layer = pool(layer, rx2, ry2 + h * 0.006, w * 0.058, h * 0.024,
+                 shadow_rgb, min(240, 195 * shadow_k))
     return layer
+
+
+def mode_dashboard(mode):
+    """Dashboard base per Light mode. Navy is the real render; dark
+    and white are graded from it (grounding layer is exact, panel
+    colours approximate) with the factory NaviBar kept as-is."""
+    dash = dashboard_no_car()
+    if mode == "navy":
+        return dash
+    arr = np.array(dash.convert("RGB")).astype(np.float32)
+    if mode == "dark":
+        grey = arr.mean(axis=2, keepdims=True)
+        arr = (arr * 0.35 + grey * 0.25) * 0.55
+        arr[..., 0] *= 1.12; arr[..., 2] *= 0.82
+    else:  # white
+        arr = 255 - arr
+        arr = arr * 0.82 + np.array([230, 232, 226]) * 0.18
+        grey = arr.mean(axis=2, keepdims=True)
+        arr = arr * 0.72 + grey * 0.28
+    out = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).convert("RGBA")
+    out.alpha_composite(dash.crop((0, APP_H, W, H)), (0, APP_H))  # factory bar
+    return out
 
 
 def main():
@@ -94,7 +163,7 @@ def main():
     dash = dashboard_no_car()
     aspect = car.width / car.height
     centre = fit(W / 2, APP_H / 2 - APP_H * 0.03, W * 0.62, APP_H * 0.80, aspect)
-    home = fit(236, 235, 416, 276, aspect)   # Gauge standing box
+    home = fit(236, 239, 416, 276, aspect)   # Gauge standing box, car lowered 4px onto floor
     logo_box = fit(W / 2, APP_H / 2, APP_H * 0.46, APP_H * 0.46,
                    logo.width / logo.height)
     logo_img = logo.resize((int(logo_box[2] - logo_box[0]),
@@ -136,28 +205,45 @@ def main():
             refl_a = ease(seg(t, REFL_START, REFL_END))
             if refl_a > 0.01:
                 frame.alpha_composite(
-                    with_alpha(reflection_layer(car, box), car_a * refl_a),
+                    with_alpha(ground_layer(car, box), car_a * refl_a),
                     (int(box[0]), int(box[1])))
             frame.alpha_composite(
                 with_alpha(car.resize((bw, bh), Image.LANCZOS), car_a),
                 (int(box[0]), int(box[1])))
         frames.append(frame.convert("RGB"))
 
-    tmp = "/tmp/luna-preview7"
+    tmp = "/tmp/luna-preview8"
     os.makedirs(tmp, exist_ok=True)
     for i, f in enumerate(frames):
         f.save(f"{tmp}/f{i:04d}.png")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", str(FPS),
                     "-i", f"{tmp}/f%04d.png", "-c:v", "libx264",
                     "-pix_fmt", "yuv420p", "-crf", "18",
-                    os.path.join(OUT, "v1.2.2-anim-preview7.mp4")], check=True)
-    for name, ms in [("v1.2.2-anim7-1-logo.png", 800),
-                     ("v1.2.2-anim7-2-centre.png", 2400),
-                     ("v1.2.2-anim7-3-glide.png", 3500),
-                     ("v1.2.2-anim7-4-landed.png", 5400)]:
+                    os.path.join(OUT, "v1.2.3-anim-preview8.mp4")], check=True)
+    for name, ms in [("v1.2.3-anim8-1-logo.png", 800),
+                     ("v1.2.3-anim8-2-centre.png", 2400),
+                     ("v1.2.3-anim8-3-glide.png", 3500),
+                     ("v1.2.3-anim8-4-landed.png", 5400)]:
         frames[min(len(frames) - 1, round(ms / 1000 * FPS))].save(
             os.path.join(OUT, name))
-    print(f"{len(frames)} frames -> v1.2.2-anim-preview7.mp4 + 4 stills")
+    print(f"{len(frames)} frames -> v1.2.3-anim-preview8.mp4 + 4 stills")
+    # Landed still per Light mode + side-by-side vs mockup B + tyre zooms
+    for mode in ("navy", "dark", "white"):
+        still = mode_dashboard(mode)
+        still.alpha_composite(ground_layer(car, home, mode),
+                              (int(home[0]), int(home[1])))
+        bw, bh = int(home[2] - home[0]), int(home[3] - home[1])
+        still.alpha_composite(car.resize((bw, bh), Image.LANCZOS),
+                              (int(home[0]), int(home[1])))
+        still.convert("RGB").save(os.path.join(OUT, f"ground-{mode}.png"))
+        still.crop((180, 240, 460, 420)).resize((840, 540), Image.LANCZOS).save(
+            os.path.join(OUT, f"ground-{mode}-tyre-zoom.png"))
+    mock = Image.open(os.path.join(OUT, "ground-b-floor.png")).convert("RGB")
+    landed = Image.open(os.path.join(OUT, "ground-navy.png")).convert("RGB")
+    side = Image.new("RGB", (W, H * 2 + 8), (255, 255, 255))
+    side.paste(mock, (0, 0)); side.paste(landed, (0, H + 8))
+    side.save(os.path.join(OUT, "v1.2.3-landed-vs-mockup-b.png"))
+    print("ground-navy/dark/white + tyre zooms + side-by-side")
 
 
 if __name__ == "__main__":

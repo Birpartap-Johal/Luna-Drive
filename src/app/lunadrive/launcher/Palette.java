@@ -54,4 +54,16 @@ final class Palette {
     }
 
     int lowDots() { return light ? 0xFFB56A10 : warn; }
+
+    /** Studio-floor sheen under the standing car (v1.2.3): NaviBar
+        teal from the bar gradient, Classic from its own accent —
+        golden dark / olive light, never teal on Classic. */
+    int floorColour() { return Logic.floorColour(gradB, lit, accent); }
+
+    /** Which grounding profile (HeroArt MODE_*): the Light button
+        cycles NaviBar blue -> Classic dark -> Classic white, and
+        the floor/shadow/reflection strengths differ per mode. */
+    int floorMode() {
+        return gradA != 0 ? HeroArt.MODE_NAVY : light ? HeroArt.MODE_WHITE : HeroArt.MODE_DARK;
+    }
 }

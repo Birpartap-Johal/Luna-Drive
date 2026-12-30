@@ -23,7 +23,11 @@ final class Gauge extends View {
         with its aspect kept — HomeActivity.carHomeBox mirrors this so
         the welcome glide lands exactly here. */
     private final Bitmap hero;
+    /** Bundled Swift cutout (diagonal tyre-line floor) vs Johal's own
+        picture (generic contact shadow). */
+    private final boolean bundled;
     private final RectF heroBox = new RectF();
+    private final RectF floorBox = new RectF();
     private final float scale;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path hole = new Path();
@@ -46,13 +50,14 @@ final class Gauge extends View {
     }
     private ValueAnimator slide;
 
-    Gauge(Context c, Palette p, Typeface figures, Typeface words, CarArt car, float scale, Bitmap hero) {
+    Gauge(Context c, Palette p, Typeface figures, Typeface words, CarArt car, float scale, Bitmap hero, boolean bundled) {
         super(c);
         this.p = p;
         this.figures = figures;
         this.words = words;
         this.car = car;
         this.hero = hero;
+        this.bundled = bundled;
         this.scale = scale;
         hole.addCircle(CX, CY, 149, Path.Direction.CW);
     }
@@ -130,12 +135,21 @@ final class Gauge extends View {
         if (shown < 1 && !hideCar) {
             float alpha = Math.max(0, 1 - shown * 1.4f);
             if (hero != null) {
-                // Big standing car, shrinking/sliding up as speed takes over.
+                // Big standing car on its studio floor (mockup B;
+                // lowered 4px so the tyres sit on the contact
+                // patches), shrinking/sliding up as speed takes over.
+                // The floor stays planted at the standing box and
+                // fades out fast — moving state has no floor.
                 float aspect = hero.getWidth() / (float) hero.getHeight();
-                float w = Math.min(416, 276 * aspect) * (1 - 0.36f * shown), h = w / aspect;
-                float cx = CX, cy = 196 - 46 * shown;
+                float sw = Math.min(416, 276 * aspect), sh = sw / aspect;
+                floorBox.set(CX - sw / 2, 200 - sh / 2, CX + sw / 2, 200 + sh / 2);
+                float ground = Logic.groundAlpha(shown);
+                if (ground > 0.01f)
+                    HeroArt.drawFloor(c, hero, floorBox, alpha * ground, bundled, p.floorColour(), p.floorMode());
+                float w = sw * (1 - 0.36f * shown), h = w / aspect;
+                float cx = CX, cy = 200 - 46 * shown;
                 heroBox.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
-                HeroArt.draw(c, hero, heroBox, alpha);
+                HeroArt.drawCar(c, hero, heroBox, alpha, bundled, p.floorColour(), p.floorMode());
             } else {
                 c.save();
                 c.clipPath(hole);

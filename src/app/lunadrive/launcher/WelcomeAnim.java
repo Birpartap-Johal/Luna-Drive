@@ -55,6 +55,9 @@ final class WelcomeAnim extends View {
     static final long DUR = 5200;
 
     private final Bitmap car;
+    private final boolean bundled;
+    private final int floorColour;
+    private final int floorMode;
     private final RectF homeBox;
     private final Runnable done;
     private final Paint groundPaint = new Paint();
@@ -64,6 +67,7 @@ final class WelcomeAnim extends View {
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
+    private Bitmap groundBmp; // pre-rendered dark ground (no per-frame gradient shader)
     /** Shine pre-rendered masked to the badge alpha, frame by frame,
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
@@ -74,6 +78,9 @@ final class WelcomeAnim extends View {
     private boolean finished;
     private boolean driving;
     private final long[] phaseAt = {-1, -1, -1, -1}; // logo, car, glide, landed (wall ms from first frame)
+    private int glideFrames;      // drawn frames inside the glide phase
+    private long maxGlideStep;    // largest anim-time step during glide
+    private long lastT = -1;
     private long firstFrameWall = -1;
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         if (finished || !driving) return;
@@ -81,13 +88,20 @@ final class WelcomeAnim extends View {
         Choreographer.getInstance().postFrameCallback(this.frameCb);
     };
 
-    WelcomeAnim(Context c, Bitmap car, RectF homeBox, Runnable done) {
+    WelcomeAnim(Context c, Bitmap car, boolean bundled, int floorColour, int floorMode,
+                RectF homeBox, Runnable done) {
         super(c);
         this.car = car;
+        this.bundled = bundled;
+        this.floorColour = floorColour;
+        this.floorMode = floorMode;
         this.homeBox = homeBox;
         this.done = done;
         setClickable(true);
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        // No full-screen hardware layer: it forced a second
+        // full-screen render+composite every frame on the vendor
+        // GPU. Everything drawn here is a pre-rendered bitmap, so
+        // the window's own hardware canvas is the cheap path.
     }
 
     @Override protected void onAttachedToWindow() {
@@ -104,19 +118,35 @@ final class WelcomeAnim extends View {
         super.onDetachedFromWindow();
     }
 
-    @Override public boolean onTouchEvent(MotionEvent e) { finish(); return true; }
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        // Deliberate tap skips. Ignore the wake touch itself and any
+        // phantom event in the first moments (screen-on touch noise
+        // on head units must not kill the glide before it starts).
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && clock.time() > 600)
+            finish("tap");
+        return true;
+    }
 
     long shownMs() { return clock.time(); }
     boolean isFinished() { return finished; }
 
-    void finish() {
+    void finish() { finish("complete"); }
+
+    /** Every exit path names itself in the Diag line (v1.2.3): Johal
+        reported the glide starting then suddenly home on v1.2.2, so
+        the next test must show whether it completed, was tapped,
+        paused out, or replaced — plus how many frames the glide
+        actually rendered and its largest time step. */
+    void finish(String reason) {
         if (finished) return;
         finished = true;
         driving = false;
         Choreographer.getInstance().removeFrameCallback(frameCb);
         // One summary line only: Diag.log commits prefs synchronously,
         // so logging per phase would itself stall the animation.
-        Diag.log("WelcomeAnim done t=" + clock.time() + " frames=" + clock.frames
+        Diag.log("WelcomeAnim done reason=" + reason + " t=" + clock.time()
+                + " frames=" + clock.frames + " glideFrames=" + glideFrames
+                + " maxGlideStep=" + maxGlideStep
                 + " stalls=" + clock.stalls + " maxDelta=" + clock.maxDelta
                 + " phases(logo,car,glide,landed)=" + phaseAt[0] + "," + phaseAt[1]
                 + "," + phaseAt[2] + "," + phaseAt[3]);
@@ -143,12 +173,15 @@ final class WelcomeAnim extends View {
         if (W <= 0 || H <= 0) return;
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
                 new int[] {0xFF10131F, 0xFF0A0D16}, null, Shader.TileMode.CLAMP));
+        groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
+        groundPaint.setShader(null);
         if (car != null) {
             fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
                     car.getWidth() / (float) car.getHeight());
             // Pre-render the car composite at centre size: the glide and
             // the home panel then reuse it, never re-rendering mid-frame.
-            HeroArt.prewarm(car, Math.round(centreBox.width()));
+            HeroArt.prewarm(car, Math.round(centreBox.width()), bundled, floorColour, floorMode);
         }
         // Factory chrome Suzuki S, segmented from Johal steering-wheel
         // photo (silhouette + bevel facets baked into the asset);
@@ -196,15 +229,21 @@ final class WelcomeAnim extends View {
         if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
         if (phaseAt[2] < 0 && t >= GLIDE_START) phaseAt[2] = wall - firstFrameWall;
         if (phaseAt[3] < 0 && t >= GLIDE_END) phaseAt[3] = wall - firstFrameWall;
-        if (t >= DUR) { finish(); return; }
+        if (t >= GLIDE_START && t <= GLIDE_END) {
+            glideFrames++;
+            if (lastT >= GLIDE_START) maxGlideStep = Math.max(maxGlideStep, t - lastT);
+        }
+        lastT = t;
+        if (t >= DUR) { finish("complete"); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
         // Dark ground lifts during the glide so the real dashboard
         // fades in around the car; fully gone on the end frame.
         int groundAlpha = Math.round(255 * (1 - glide));
-        if (groundAlpha > 0) {
-            groundPaint.setAlpha(groundAlpha);
-            c.drawRect(0, 0, W, H, groundPaint);
+        if (groundAlpha > 0 && groundBmp != null) {
+            bmpPaint.setAlpha(groundAlpha);
+            c.drawBitmap(groundBmp, 0, 0, bmpPaint);
+            bmpPaint.setAlpha(255);
         }
 
         // Suzuki S: fades in immediately, shine L -> R, fades out as
@@ -235,10 +274,11 @@ final class WelcomeAnim extends View {
                         lerp(centreBox.right, homeBox.right, glide),
                         lerp(centreBox.bottom, homeBox.bottom, glide));
             }
-            // Car picture only until landed; reflection ramps in
-            // after arrival at home (never slides with the car).
-            float reflAlpha = ease(seg(t, REFL_START, REFL_END));
-            HeroArt.draw(c, car, box, carAlpha, reflAlpha);
+            // Car picture only until landed; floor+shadow+reflection
+            // ramp in together after arrival at home (never slide
+            // with the car — Johal's rule).
+            float floorAlpha = ease(seg(t, REFL_START, REFL_END));
+            HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
         }
     }
 }

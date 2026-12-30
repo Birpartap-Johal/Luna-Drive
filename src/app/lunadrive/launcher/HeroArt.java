@@ -3,6 +3,7 @@ package app.lunadrive.launcher;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -12,38 +13,53 @@ import android.graphics.Shader;
 
 /** The car picture (Johal's Swift cutout, or his own picture) as two
     pre-rendered layers of identical geometry: the plain car, and the
-    floor shadow + reflection strip beneath it. Johal, 30 Dec 2026:
-    during the welcome animation there is just the car picture — the
-    reflection must not slide with it; it fades in only once the car
-    has landed in its home position on the left. So WelcomeAnim draws
-    the plain layer through fade-in/hold/glide, then ramps the
-    reflection layer in after landing; the standing home panel draws
-    both at full strength. Same box, same pixels for the car itself,
-    so landing never pops. Pre-rendered once: per-frame work is one
-    or two hardware-scaled drawBitmaps, no allocations in the frame
-    loop (the old per-frame reflection layer made v1.2.0 choppy).
-    Layers are box.width() wide and box.height() * COMP_H tall: the
-    car occupies the top box, shadow/reflection spill below. */
+    studio floor beneath it (v1.2.3, grounding mockup B, Johal's pick
+    30 Dec 2026). The car sits in perspective, so its ground line
+    slopes up from the front tyre to the rear tyre; the old
+    horizontal shadow/reflection strip ignored that line and the car
+    looked like it was gliding/floating. The floor layer now anchors
+    to the diagonal tyre line (Logic.FRONT_TYRE / REAR_TYRE):
+    soft horizon glow + theme-coloured floor sheen, perspective
+    shadow pool, dark contact patches directly under both tyres, and
+    a sheared, squashed reflection whose tyre contacts reflect onto
+    themselves. Johal's earlier rule still holds: during the welcome
+    animation there is just the car picture — no floor/shadow
+    sliding with it; floor+shadow+reflection fade in together only
+    after landing. Standing home draws both layers at full strength;
+    moving state draws no floor (Gauge fades it out first). Own
+    picture gets a generic soft contact shadow + floor sheen under
+    its bottom edge, reasonable for any aspect.
+    Both layers are pre-rendered once on a software canvas (the
+    Topway firmware lesson: no saveLayer/DST_IN in the frame loop);
+    per-frame work is one or two scaled drawBitmaps, zero
+    allocations. Layers are box.width() wide and box.height() *
+    COMP_H tall: the car occupies the top box, floor spills below. */
 final class HeroArt {
     private HeroArt() {}
 
     static final float COMP_H = 1.14f;
 
     private static Bitmap cachedPlain;
-    private static Bitmap cachedRefl;
+    private static Bitmap cachedFloor;
     private static Bitmap cachedFor;
     private static int cachedW;
+    private static int cachedFloorColour;
+    private static boolean cachedBundled;
+    private static int cachedMode;
     private static final Paint PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final RectF DST = new RectF();
 
     /** Render (or reuse) both layers at at least widthPx wide. Call
         before the animation starts so the first frame never pays. */
-    static void prewarm(Bitmap car, int widthPx) { layers(car, widthPx); }
+    static void prewarm(Bitmap car, int widthPx, boolean bundled, int floorColour, int mode) {
+        layers(car, widthPx, bundled, floorColour, mode);
+    }
 
-    private static void layers(Bitmap car, int widthPx) {
+    private static void layers(Bitmap car, int widthPx, boolean bundled, int floorColour, int mode) {
         if (car == null) return;
         int w = Math.max(2, widthPx);
-        if (cachedPlain != null && cachedFor == car && cachedW >= w) return;
+        if (cachedPlain != null && cachedFor == car && cachedW >= w
+                && cachedBundled == bundled && cachedFloorColour == floorColour && cachedMode == mode) return;
         int h = Math.max(2, Math.round(w * car.getHeight() / (float) car.getWidth()));
         int compH = Math.round(h * COMP_H);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -52,67 +68,199 @@ final class HeroArt {
         Bitmap plain = Bitmap.createBitmap(w, compH, Bitmap.Config.ARGB_8888);
         new Canvas(plain).drawBitmap(car, null, new RectF(0, 0, w, h), paint);
 
-        // Reflection layer: soft floor shadow (one long pool under the
-        // whole car, front bumper to rear wheel, no ring) plus the
-        // full-length floor reflection. The mirror is squashed toward
-        // the floor (x0.38) so the rear wheel — higher in the picture
-        // than the front — still lands inside the strip instead of
-        // being clipped away. Even fade.
-        Bitmap reflBmp = Bitmap.createBitmap(w, compH, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(reflBmp);
-        float cx = w / 2f, floorY = h * 0.985f, rx = w * 0.49f, ry = h * 0.075f;
-        paint.setShader(new RadialGradient(cx, floorY, rx,
-                new int[] {0xA6000000, 0x59000000, 0x00000000},
-                new float[] {0f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+        Bitmap floor = Bitmap.createBitmap(w, compH, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(floor);
+        if (bundled) bundledFloor(c, car, w, h, floorColour, mode, paint);
+        else genericFloor(c, car, w, h, floorColour, mode, paint);
+
+        cachedPlain = plain;
+        cachedFloor = floor;
+        cachedFor = car;
+        cachedW = w;
+        cachedBundled = bundled;
+        cachedFloorColour = floorColour;
+        cachedMode = mode;
+    }
+
+
+    // Light-button modes (Johal, 30 Dec 2026): grounding must look
+    // right in all three. Navy = mockup B as approved; dark Classic
+    // = deep shadow, restrained golden glow; white Classic = soft
+    // grey shadow (never a black blob), subtle sheen, faint
+    // reflection. Mode values come from Palette.floorMode().
+    static final int MODE_NAVY = 0, MODE_DARK = 1, MODE_WHITE = 2;
+    private static int sheen(int mode, int navy) {
+        return mode == MODE_WHITE ? navy * 52 / 100 : mode == MODE_DARK ? navy * 62 / 100 : navy;
+    }
+    private static int shadow(int mode, int navy) {
+        return mode == MODE_WHITE ? navy * 58 / 100 : mode == MODE_DARK ? Math.min(240, navy * 128 / 100) : navy;
+    }
+    private static int shadowColour(int mode) {
+        return mode == MODE_WHITE ? 0xFF43483F : 0xFF000000;
+    }
+    private static int reflAlpha(int mode) {
+        return mode == MODE_WHITE ? 22 : mode == MODE_DARK ? 34 : 40;
+    }
+
+    /** Soft elliptical radial pool centred (cx,cy), radii (rx,ry),
+        colour with centre alpha fading to nothing at the edge. */
+    private static void pool(Canvas c, Paint paint, float cx, float cy,
+                             float rx, float ry, int colour, int alpha) {
+        int rgb = colour & 0x00FFFFFF;
+        paint.setShader(new RadialGradient(cx, cy, rx,
+                new int[] {(alpha << 24) | rgb,
+                           ((alpha * 55 / 100) << 24) | rgb,
+                           rgb},
+                new float[] {0f, 0.62f, 1f}, Shader.TileMode.CLAMP));
         c.save();
-        c.scale(1f, ry / rx, cx, floorY);
-        c.drawCircle(cx, floorY, rx, paint);
+        c.scale(1f, ry / rx, cx, cy);
+        c.drawCircle(cx, cy, rx, paint);
         c.restore();
         paint.setShader(null);
-        float reflH = h * 0.14f;
-        RectF refl = new RectF(0, floorY, w, floorY + reflH);
-        int layer = c.saveLayer(refl, null);
+    }
+
+    /** Mockup B for the bundled Swift: horizon glow along the
+        diagonal, floor sheen pool, perspective shadow, tyre contact
+        patches, sheared reflection. Drawn back to front. */
+    private static void bundledFloor(Canvas c, Bitmap car, int w, int h,
+                                     int floorColour, int mode, Paint paint) {
+        float fx = (float) Logic.FRONT_TYRE_X * w, fy = (float) Logic.FRONT_TYRE_Y * h;
+        float rx2 = (float) Logic.REAR_TYRE_X * w, ry2 = (float) Logic.REAR_TYRE_Y * h;
+
+        // Horizon glow: soft elongated pool rising toward the rear
+        // wheel, theme-coloured, no hard line or band edge.
+        pool(c, paint, w * 0.56f, h * 0.88f, w * 0.58f, h * 0.14f,
+                floorColour, sheen(mode, 42));
+
+        // Floor sheen: broad pool under the car plus a brighter core
+        // under the front/centre, like a studio floor catching light.
+        pool(c, paint, w * 0.48f, h * 0.97f, w * 0.54f, h * 0.17f, floorColour, sheen(mode, 66));
+        pool(c, paint, w * 0.52f, h * 0.995f, w * 0.36f, h * 0.10f, floorColour, sheen(mode, 58));
+
+        // Perspective shadow: elongated pool along the tyre line
+        // (front bumper to rear wheel) plus the main pool under the
+        // body. Rotated ellipse for the diagonal stretch.
+        float ang = (float) Math.toDegrees(Math.atan2(ry2 - fy, rx2 - fx));
         c.save();
-        c.clipRect(refl);
-        c.scale(1f, -0.38f, 0, floorY);
-        paint.setAlpha(84);
+        c.rotate(ang, (fx + rx2) / 2f, (fy + ry2) / 2f);
+        pool(c, paint, (fx + rx2) / 2f - w * 0.10f, (fy + ry2) / 2f + h * 0.015f,
+                w * 0.46f, h * 0.075f, shadowColour(mode), shadow(mode, 118));
+        c.restore();
+        pool(c, paint, w * 0.46f, h * 0.975f, w * 0.50f, h * 0.082f, shadowColour(mode), shadow(mode, 132));
+
+        // Sheared reflection: mirror squashed toward the floor and
+        // sheared so both tyre contacts reflect onto themselves on
+        // the diagonal ground line. Subtle, fading downward.
+        reflection(c, car, w, h, paint, true, mode);
+
+        // Contact patches last, darkest, directly under both tyres:
+        // this is what makes the tyres visibly touch the ground.
+        pool(c, paint, fx, fy + h * 0.006f, w * 0.088f, h * 0.030f, shadowColour(mode), shadow(mode, 205));
+        pool(c, paint, rx2, ry2 + h * 0.006f, w * 0.058f, h * 0.024f, shadowColour(mode), shadow(mode, 195));
+    }
+
+    /** Generic grounding for Johal's own picture: floor sheen,
+        soft contact shadow under the bottom edge, plain squashed
+        reflection. No assumed tyre positions. */
+    private static void genericFloor(Canvas c, Bitmap car, int w, int h,
+                                     int floorColour, int mode, Paint paint) {
+        pool(c, paint, w * 0.5f, h * 0.99f, w * 0.54f, h * 0.15f, floorColour, sheen(mode, 60));
+        pool(c, paint, w * 0.5f, h * 1.0f, w * 0.38f, h * 0.09f, floorColour, sheen(mode, 50));
+        reflection(c, car, w, h, paint, false, mode);
+        pool(c, paint, w * 0.5f, h * 0.99f, w * 0.47f, h * 0.058f, shadowColour(mode), shadow(mode, 175));
+        pool(c, paint, w * 0.5f, h * 0.995f, w * 0.34f, h * 0.036f, shadowColour(mode), shadow(mode, 150));
+    }
+
+    /** Squashed mirror reflection, pre-rendered on this software
+        canvas (saveLayer + DST_IN fade is exact here; it never runs
+        in the frame loop). Bundled: sheared to the tyre line.
+        Generic: straight mirror under the bottom edge. */
+    private static void reflection(Canvas c, Bitmap car, int w, int h,
+                                   Paint paint, boolean sheared, int mode) {
+        float top = sheared ? h * 0.60f : h * 0.985f;
+        RectF strip = new RectF(0, top, w, h * COMP_H);
+        int layer = c.saveLayer(strip, null);
+        c.save();
+        c.clipRect(strip);
+        Matrix m = new Matrix();
+        if (sheared) {
+            float fx = (float) Logic.FRONT_TYRE_X * w, fy = (float) Logic.FRONT_TYRE_Y * h;
+            float shear = (float) Logic.reflectionShear(w / (float) h);
+            // y' = -squash*y + shear*(x-fx) + (fy + squash*fy):
+            // front tyre contact maps onto itself; shear chosen so
+            // the rear contact does too.
+            m.setValues(new float[] {
+                    1f, 0f, 0f,
+                    shear, (float) -Logic.REFL_SQUASH,
+                    fy + (float) Logic.REFL_SQUASH * fy - shear * fx,
+                    0f, 0f, 1f});
+        } else {
+            m.setValues(new float[] {
+                    1f, 0f, 0f,
+                    0f, -0.32f, h * 0.985f + 0.32f * h * 0.985f,
+                    0f, 0f, 1f});
+        }
+        c.concat(m);
+        paint.setAlpha(reflAlpha(mode));
         c.drawBitmap(car, null, new RectF(0, 0, w, h), paint);
         c.restore();
         paint.setAlpha(255);
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-        paint.setShader(new LinearGradient(0, floorY, 0, floorY + reflH,
+        float fadeTop = sheared ? h * 0.74f : h * 0.985f;
+        paint.setShader(new LinearGradient(0, fadeTop, 0, h * COMP_H,
                 new int[] {0xE6FFFFFF, 0x66FFFFFF, 0x00FFFFFF},
                 new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-        c.drawRect(refl, paint);
+        c.drawRect(strip, paint);
         paint.setShader(null);
         paint.setXfermode(null);
         c.restoreToCount(layer);
-
-        cachedPlain = plain;
-        cachedRefl = reflBmp;
-        cachedFor = car;
-        cachedW = w;
     }
 
-    /** Draw the car in box with its reflection at full strength
-        (standing home panel). */
-    static void draw(Canvas c, Bitmap car, RectF box, float alpha) {
-        draw(c, car, box, alpha, 1f);
-    }
-
-    /** Draw the car in box; reflAlpha 0 = car picture only (welcome
-        animation until landing), 1 = reflection fully in. */
-    static void draw(Canvas c, Bitmap car, RectF box, float alpha, float reflAlpha) {
-        if (car == null || box.width() <= 0 || box.height() <= 0 || alpha <= 0.01f) return;
-        layers(car, Math.round(box.width()));
-        if (cachedPlain == null) return;
+    private static void dst(RectF box) {
         DST.set(box.left, box.top, box.right, box.top + box.height() * COMP_H);
-        if (reflAlpha > 0.01f && cachedRefl != null) {
-            PAINT.setAlpha(Math.round(255 * Math.min(1f, alpha * reflAlpha)));
-            c.drawBitmap(cachedRefl, null, DST, PAINT);
+    }
+
+    /** Draw car + floor at full strength (standing home panel). */
+    static void draw(Canvas c, Bitmap car, RectF box, float alpha,
+                     boolean bundled, int floorColour, int mode) {
+        draw(c, car, box, alpha, 1f, bundled, floorColour, mode);
+    }
+
+    /** Draw the car in box; floorAlpha 0 = car picture only (welcome
+        animation centre/glide, Johal's rule), 1 = floor fully in
+        after landing / standing. */
+    static void draw(Canvas c, Bitmap car, RectF box, float alpha, float floorAlpha,
+                     boolean bundled, int floorColour, int mode) {
+        if (car == null || box.width() <= 0 || box.height() <= 0 || alpha <= 0.01f) return;
+        layers(car, Math.round(box.width()), bundled, floorColour, mode);
+        if (cachedPlain == null) return;
+        dst(box);
+        if (floorAlpha > 0.01f && cachedFloor != null) {
+            PAINT.setAlpha(Math.round(255 * Math.min(1f, alpha * floorAlpha)));
+            c.drawBitmap(cachedFloor, null, DST, PAINT);
         }
         PAINT.setAlpha(Math.round(255 * Math.min(1f, alpha)));
         c.drawBitmap(cachedPlain, null, DST, PAINT);
         PAINT.setAlpha(255);
+    }
+
+    /** Floor layer only, at its standing box: Gauge keeps the floor
+        planted while the car shrinks/slides away into the speed, and
+        fades it out fast so the moving state has no floor. */
+    static void drawFloor(Canvas c, Bitmap car, RectF box, float alpha,
+                          boolean bundled, int floorColour, int mode) {
+        if (car == null || box.width() <= 0 || alpha <= 0.01f) return;
+        layers(car, Math.round(box.width()), bundled, floorColour, mode);
+        if (cachedFloor == null) return;
+        dst(box);
+        PAINT.setAlpha(Math.round(255 * Math.min(1f, alpha)));
+        c.drawBitmap(cachedFloor, null, DST, PAINT);
+        PAINT.setAlpha(255);
+    }
+
+    /** Car picture only (Gauge transition; floor drawn separately). */
+    static void drawCar(Canvas c, Bitmap car, RectF box, float alpha,
+                        boolean bundled, int floorColour, int mode) {
+        draw(c, car, box, alpha, 0f, bundled, floorColour, mode);
     }
 }
