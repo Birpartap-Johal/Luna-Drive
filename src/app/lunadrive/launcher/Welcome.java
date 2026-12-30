@@ -59,7 +59,46 @@ final class Welcome {
     private static long lastScreenOn = -1;
     /** HomeActivity registers this to show the welcome animation. */
     static Runnable animListener;
-    static boolean pref(Context c, String k) { return Store.prefs(c).getBoolean(k, true); }
+    /** Chime/music default OFF from v1.0.3: Johal disliked the intro sound
+        and will pick a replacement background music later. Voice and
+        animation still default on. */
+    static boolean pref(Context c, String k) {
+        boolean dflt = !("welcome chime".equals(k) || "welcome music".equals(k));
+        return Store.prefs(c).getBoolean(k, dflt);
+    }
+
+    /** One-time v1.0.3 migration: installs that already stored chime/music
+        as on get them switched off once. The flag means a later deliberate
+        re-enable in Settings is never overridden. */
+    static void migrateIntroSound(Context c) {
+        if (Store.prefs(c).getBoolean("intro sound off v103", false)) return;
+        Store.prefs(c).edit().putBoolean("welcome chime", false)
+                .putBoolean("welcome music", false)
+                .putBoolean("intro sound off v103", true).apply();
+        Diag.log("Welcome: intro chime/music off (v1.0.3, awaiting Johal's replacement music)");
+    }
+
+    /** Pending welcome animation (elapsedRealtime of the greeting, -1 =
+        none). v1.0.3 fix: the greeting can fire before HomeActivity exists
+        (boot receiver), before it is resumed, or before first layout —
+        previously the animation was silently dropped or wiped by the
+        first build(), so Johal only ever saw a static picture. Now the
+        greeting records a pending animation and HomeActivity consumes it
+        once resumed AND laid out. Expires so a stale greeting never
+        animates minutes later mid-drive. */
+    private static long pendingAnimAt = -1;
+    private static final long ANIM_EXPIRY = 20000;
+    static void requestAnim() { pendingAnimAt = SystemClock.elapsedRealtime(); }
+    static boolean hasPendingAnim() {
+        if (pendingAnimAt < 0) return false;
+        if (SystemClock.elapsedRealtime() - pendingAnimAt > ANIM_EXPIRY) { pendingAnimAt = -1; return false; }
+        return true;
+    }
+    static boolean consumePendingAnim() {
+        boolean had = hasPendingAnim();
+        pendingAnimAt = -1;
+        return had;
+    }
     private Welcome() {}
 
     static File file(Context c) { return new File(c.getFilesDir(), "welcome"); }
@@ -99,6 +138,7 @@ final class Welcome {
     static void maybe(Context c) {
         Context app = c.getApplicationContext();
         Diag.init(app);
+        migrateIntroSound(app);
         watch(app); // Re-register if the process/activity was recreated.
         // Clear v5 trigger state so it can never fire under the new rules.
         Store.prefs(app).edit().remove("screen off").remove("paused at")
@@ -297,7 +337,11 @@ final class Welcome {
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
         Diag.log("Welcome greeting: " + why);
-        if (animListener != null) new Handler(Looper.getMainLooper()).post(animListener);
+        if (pref(c, "welcome anim")) {
+            requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
+            if (animListener != null) new Handler(Looper.getMainLooper()).post(animListener);
+            else Diag.log("Welcome: animation pending (no home screen yet)");
+        }
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             PowerManager pm = c.getSystemService(PowerManager.class);
             if (pm != null && !pm.isInteractive())
@@ -313,6 +357,7 @@ final class Welcome {
         fades out. Each part has its own Settings toggle. The voice is the
         bundled recording unless Johal picked his own file / TTS / off. */
     static void play(Context c, Runnable failed) {
+        migrateIntroSound(c);
         AudioManager am = c.getSystemService(AudioManager.class);
         AudioAttributes a = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
         AudioFocusRequest f = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(a).build();

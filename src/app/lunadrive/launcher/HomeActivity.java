@@ -139,6 +139,7 @@ public class HomeActivity extends Activity {
         else if ("All apps".equals(open)) openApps();
         else if ("Settings".equals(open)) openSettings();
         else if (Auto.NAME.equals(open)) openAuto();
+        maybeShowPendingAnim();
     }
 
     private Typeface font(String file, String otherwise) {
@@ -170,11 +171,17 @@ public class HomeActivity extends Activity {
         if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
         main.removeCallbacks(everySecond);
         main.post(everySecond);
+        main.post(this::maybeShowPendingAnim); // Greeting may have fired before we were ready.
     }
 
     @Override protected void onPause() {
         visible = false;
-        hideWelcomeAnim(); // Reverse camera / anything else wins instantly.
+        // Reverse camera / anything else wins instantly while paused. But a
+        // transient pause in the wake sequence (animation unseen or barely
+        // started) re-arms it for the resume instead of eating it (v1.0.3).
+        if (welcomeAnim != null && !welcomeAnim.isFinished() && welcomeAnim.shownMs() < 700)
+            Welcome.requestAnim();
+        hideWelcomeAnim();
         Welcome.paused(this);
         DriveService.onChange = Auto.onChange = null;
         main.removeCallbacks(everySecond);
@@ -188,6 +195,7 @@ public class HomeActivity extends Activity {
         if (muted) muted(false);
         getSystemService(AudioManager.class).abandonAudioFocus(focus);
         Auto.stop(this);
+        Welcome.animListener = null; // A pending animation survives for the next instance.
         // Welcome's screen receiver stays registered for the life of the process,
         // so a wake is still seen if this activity was torn down in the meantime.
         background.shutdown();
@@ -362,11 +370,32 @@ public class HomeActivity extends Activity {
         if ("Settings".equals(open)) openSettings(); else if ("All apps".equals(open)) openApps(); else if (Auto.NAME.equals(open)) openAuto();
     }
 
+    /** Greeting/preview wants the animation. If the screen is not ready
+        (not resumed, or first layout/build still pending) it stays pending
+        and maybeShowPendingAnim() shows it the moment we are ready —
+        instead of being wiped by build()'s removeAllViews (v1.0.3 fix for
+        "animation never plays, just a solid picture"). */
     private void showWelcomeAnim() {
         if (!Welcome.pref(this, "welcome anim") || frame == null) return;
+        if (!visible || root == null || frame.getWidth() <= 0) {
+            if (!Welcome.hasPendingAnim()) Welcome.requestAnim(); // Don't refresh the expiry.
+            main.postDelayed(this::maybeShowPendingAnim, 150);
+            return;
+        }
+        Welcome.consumePendingAnim();
         hideWelcomeAnim();
         welcomeAnim = new WelcomeAnim(this, this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        welcomeAnim.bringToFront();
+    }
+
+    private void maybeShowPendingAnim() {
+        if (!Welcome.hasPendingAnim() || welcomeAnim != null) return;
+        if (!visible || root == null || frame == null || frame.getWidth() <= 0) {
+            main.postDelayed(this::maybeShowPendingAnim, 150); // Bounded by the pending expiry.
+            return;
+        }
+        showWelcomeAnim();
     }
 
     private void hideWelcomeAnim() {
@@ -435,11 +464,16 @@ public class HomeActivity extends Activity {
 
         // Centre: transparent hero Swift, large, sitting on the glowing
         // ring drawn by BgView — no card, exactly like the mockup.
-        int carW = heroW, carH = Math.round(carW * 801f / 1280f);
-        if (carH > heroH + 90) { carH = heroH + 90; carW = Math.round(carH * 1280f / 801f); }
         ImageView hero = new ImageView(this);
         hero.setScaleType(ImageView.ScaleType.FIT_CENTER);
         hero.setImageResource(R.drawable.hero_cutout);
+        // True aspect from the image itself (v1.0.3: the old cutout was
+        // stretched and the hardcoded 1280x801 box matched the stretch).
+        android.graphics.drawable.Drawable hd = hero.getDrawable();
+        float carAspect = hd != null && hd.getIntrinsicWidth() > 0
+                ? hd.getIntrinsicHeight() / (float) hd.getIntrinsicWidth() : 0.62f;
+        int carW = Math.round(heroW * 0.98f), carH = Math.round(carW * carAspect);
+        if (carH > heroH) { carH = heroH; carW = Math.round(carH / carAspect); }
         put(root, hero, heroX + (heroW - carW) / 2, bottom - carH + 8, carW, carH);
         gauge = null;
 
@@ -491,6 +525,11 @@ public class HomeActivity extends Activity {
 
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // A rebuild must never wipe a showing welcome animation (v1.0.3).
+        if (welcomeAnim != null) {
+            frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            welcomeAnim.bringToFront();
+        }
         showCar();
         showWeather();
         showMedia();
@@ -755,7 +794,11 @@ public class HomeActivity extends Activity {
             }
             long dur = d == null ? 0 : d.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION);
             PlaybackState ps = m.getPlaybackState();
-            long pos = ps == null ? 0 : ps.getPosition();
+            long pos = ps == null ? 0 : Math.max(0, ps.getPosition());
+            // Topway Bluetooth session can report position/duration swapped
+            // (Johal's photo: "3:25 / 0:03", bar full). A real position can
+            // never exceed the duration, so swap them back when it does.
+            if (dur > 0 && pos > dur) { long tmp = pos; pos = dur; dur = tmp; }
             songShare = dur > 0 ? (float) Math.max(0, Math.min(1, pos / (double) dur)) : 0;
             if (songTime != null) set(songTime, dur > 0 ? Logic.timer(pos) + "  /  " + Logic.timer(dur) : "");
             if (songBar != null) songBar.invalidate();
@@ -1106,7 +1149,7 @@ public class HomeActivity extends Activity {
     private int settingY;
 
     private void togglePref(String k) {
-        Store.prefs(this).edit().putBoolean(k, !Store.prefs(this).getBoolean(k, true)).apply();
+        Store.prefs(this).edit().putBoolean(k, !Welcome.pref(this, k)).apply();
     }
 
     private void openSettings() {
@@ -1171,7 +1214,7 @@ public class HomeActivity extends Activity {
         setting(list, "Welcome animation", "Badge, SWIFT, your car slides in", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> { togglePref("welcome anim"); openSettings(); });
         setting(list, "Welcome chime", "Plays alone, before the music", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> { togglePref("welcome chime"); openSettings(); });
         setting(list, "Welcome music", "Background music under the voice", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> { togglePref("welcome music"); openSettings(); });
-        setting(list, "Preview welcome", "Animation, chime, music and voice", "Play", () -> { closeSheet(); showWelcomeAnim(); Welcome.play(getApplicationContext(), () -> say("Welcome sound could not play")); });
+        setting(list, "Preview welcome", "Animation and voice (chime/music if on)", "Play", () -> { closeSheet(); showWelcomeAnim(); Welcome.play(getApplicationContext(), () -> say("Welcome sound could not play")); });
         updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
         Rpm rpm = Rpm.get(this);
         setting(list, "Engine RPM", "From an ELM327 OBD2 Bluetooth dongle. " + rpm.status(), rpm.enabled() ? "On" : "Off", () -> {

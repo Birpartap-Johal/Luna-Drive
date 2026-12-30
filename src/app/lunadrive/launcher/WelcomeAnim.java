@@ -25,7 +25,10 @@ final class WelcomeAnim extends View {
     private static final long DUR = 3200;
     private final Bitmap hero;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final long start = SystemClock.elapsedRealtime();
+    /** Clock starts at first draw, not construction (v1.0.3): any delay
+        between creating the view and it reaching the screen used to eat
+        the animation. -1 = not started yet. */
+    private long start = -1;
     private final Runnable done;
     private boolean finished;
 
@@ -37,6 +40,10 @@ final class WelcomeAnim extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) { finish(); return true; }
+
+    /** Milliseconds actually on screen (0 if never drawn). */
+    long shownMs() { return start < 0 ? 0 : SystemClock.elapsedRealtime() - start; }
+    boolean isFinished() { return finished; }
 
     void finish() {
         if (finished) return;
@@ -52,6 +59,7 @@ final class WelcomeAnim extends View {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
+        if (start < 0) start = SystemClock.elapsedRealtime();
         float t = (SystemClock.elapsedRealtime() - start) / (float) DUR;
         if (t >= 1f) { finish(); return; }
         float u = Math.min(w / 1280f, h / 700f);
@@ -136,7 +144,7 @@ final class WelcomeAnim extends View {
             // 5) Headlight flare (approx. lamp positions in the hero image).
             float flare = seg(t, 0.68f, 0.78f) * (1f - seg(t, 0.86f, 0.98f));
             if (flare > 0.01f) {
-                float[][] lamps = {{0.20f, 0.52f}, {0.52f, 0.55f}};
+                float[][] lamps = {{0.05f, 0.53f}, {0.50f, 0.60f}};
                 for (float[] lamp : lamps) {
                     float lx = left + cw * lamp[0], ly = top + ch * lamp[1];
                     float lr = 90 * u * flare;
