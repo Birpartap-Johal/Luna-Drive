@@ -89,12 +89,15 @@ final class Welcome {
     }
     /** HomeActivity registers this to show the welcome animation. */
     static Runnable animListener;
-    /** Defaults (v1.2.0, Johal 30 Dec 2026): longer chime ON as the car
-        comes in, background music OFF until he finds his replacement,
-        animation and voice on. */
+    /** Defaults: longer chime, animation, voice and (v1.2.7, the
+        intro bed now exists) background music all ON. Existing
+        installs are switched on once by migrateV127. */
     static boolean pref(Context c, String k) {
-        boolean dflt = !"welcome music".equals(k);
-        return Store.prefs(c).getBoolean(k, dflt);
+        return Store.prefs(c).getBoolean(k, true);
+    }
+    static float musicLevel(Context c) {
+        return Logic.MUSIC_LEVELS[Logic.musicVolume(
+                Store.prefs(c).getInt("music volume", Logic.MUSIC_MEDIUM))];
     }
 
     /** Superseded in v1.2.0: the longer Car Home chime is wanted again;
@@ -407,9 +410,10 @@ final class Welcome {
         the S logo is there — it starts on the animation's first
         drawn frame — and the welcome voice starts as the car fades
         in, over the chime's ducked tail, not after the chime ends.
-        Background music (off until Johal finds his track; its
-        Settings row is ready) fades in under the voice and out
-        after it. Each part has its own Settings toggle. The voice
+        Background music (v1.2.7 original intro bed) fades in
+        under the voice as the car arrives, loops ducked through
+        the glide, and fades out after the voice/landing. Each
+        part has its own Settings toggle. The voice
         is the bundled recording unless Johal picked his own file /
         TTS / off. MediaPlayer.create() prepares synchronously and
         can block on the Topway unit, so prepare/play is off-main
@@ -424,6 +428,8 @@ final class Welcome {
         AudioAttributes attrs;
         AudioFocusRequest focus;
         MediaPlayer chime, bed;
+        float bedLevel;
+        int bedFadeToken;
         boolean chimeStarted, voiceStarted, finished;
         Audio(Context c, Runnable failed) { this.c = c; this.failed = failed; }
 
@@ -473,26 +479,66 @@ final class Welcome {
             new Thread(() -> {
                 focus();
                 if (music) {
-                    bed = MediaPlayer.create(c, R.raw.music_bed);
-                    if (bed != null) { bed.setVolume(0f, 0f); bed.start(); fade(bed, 0f, 0.45f, 900); }
+                    MediaPlayer b = MediaPlayer.create(c, R.raw.music_bed);
+                    if (b != null) {
+                        b.setLooping(true); // 10 s seamless intro loop
+                        b.setVolume(0f, 0f);
+                        b.setOnErrorListener((x, w, e) -> { x.release(); return true; });
+                        synchronized (Audio.this) { bed = b; }
+                        b.start();
+                        fadeBed(musicLevel(c), Logic.MUSIC_FADE_IN_MS);
+                    }
                 }
                 if (choice(c) == OFF) {
-                    // No voice: bed (if on) plays briefly, then out.
-                    main.postDelayed(this::finish, music ? 4000 : 0);
+                    // No voice: intro bed plays, then fades out.
+                    main.postDelayed(this::finish, music ? Logic.MUSIC_SOLO_MS : 0);
                     return;
                 }
                 playVoiceOffMain(c, attrs, am, focus, failed, this::finish);
             }, "welcome-voice-start").start();
+        }
+        /** Fade the bed to a level; a newer fade supersedes any
+            running one (tap-skip then voice-end must not raise it). */
+        void fadeBed(float to, long ms) {
+            final int token;
+            final float from;
+            synchronized (Audio.this) { token = ++bedFadeToken; from = bedLevel; }
+            long t0 = SystemClock.elapsedRealtime();
+            Runnable step = new Runnable() {
+                @Override public void run() {
+                    MediaPlayer b;
+                    synchronized (Audio.this) {
+                        if (token != bedFadeToken) return;
+                        b = bed;
+                    }
+                    if (b == null) return;
+                    float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
+                    float v = from + (to - from) * k;
+                    synchronized (Audio.this) { bedLevel = v; }
+                    try { b.setVolume(v, v); } catch (RuntimeException e) { return; }
+                    if (k < 1f) main.postDelayed(this, 50);
+                }
+            };
+            main.post(step);
+        }
+        /** Tap-skip after the car/voice started: music out fast,
+            voice is left to finish (existing behaviour). */
+        synchronized void tapSkip() {
+            if (finished || bed == null) return;
+            trace("music-tap-fade");
+            fadeBed(0f, Logic.MUSIC_TAP_FADE_MS);
         }
         synchronized void finish() {
             if (finished) return;
             finished = true;
             trace("audio-done");
             MediaPlayer b = bed;
-            bed = null;
             if (b != null) {
-                fade(b, 0.45f, 0f, 1200);
-                main.postDelayed(() -> { try { b.release(); } catch (RuntimeException ignored) {} }, 1300);
+                fadeBed(0f, Logic.MUSIC_FADE_OUT_MS);
+                main.postDelayed(() -> {
+                    synchronized (Audio.this) { if (bed == b) bed = null; }
+                    try { b.release(); } catch (RuntimeException ignored) {}
+                }, Logic.MUSIC_FADE_OUT_MS + 100);
             }
             if (am != null && focus != null) am.abandonAudioFocusRequest(focus);
             if (audio == this) audio = null;
@@ -529,13 +575,15 @@ final class Welcome {
     /** Animation ended (complete/tap/pause): if the car phase was
         skipped, the voice still starts; the chime is left to ring
         out ducked under it. */
-    static void animFinished() {
+    static void animFinished() { animFinished("complete"); }
+    static void animFinished(String reason) {
         Audio a = audio;
         // Only if the logo actually showed: a replaced/never-shown
         // animation must not fire the next greeting's audio early —
         // its own phase callbacks (or the fallback timer) will.
         if (a == null || !a.chimeStarted) return;
         if (!a.voiceStarted) a.carShown();
+        else if ("tap".equals(reason)) a.tapSkip();
     }
 
     /** Settings preview: same sequence, immediately. */

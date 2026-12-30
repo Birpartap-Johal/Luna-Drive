@@ -143,6 +143,7 @@ public class HomeActivity extends Activity {
         migrateV120();
         migrateV121();
         migrateV124();
+        migrateV127();
         media = new Media(this, this::showMedia);
         if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
         fuel = Fuel.saved(this);
@@ -335,6 +336,19 @@ public class HomeActivity extends Activity {
         return movingShown;
     }
 
+    /** One-time v1.2.7 migration (Johal, 30 Dec 2026): the
+        background intro bed exists now, so switch Background
+        music on (it was parked off in v1.2.0 waiting for his
+        track). He can turn it off / set volume in Settings ->
+        Welcome intro. */
+    private void migrateV127() {
+        if (Store.prefs(this).getBoolean("v127", false)) return;
+        Store.prefs(this).edit()
+                .putBoolean("welcome music", true)
+                .putBoolean("v127", true).apply();
+        Diag.log("Luna Drive v1.2.7: background intro music on");
+    }
+
     private void showWelcomeAnim() {
         if (!Welcome.pref(this, "welcome anim") || frame == null) return;
         if (!visible || root == null || frame.getWidth() <= 0) {
@@ -352,7 +366,7 @@ public class HomeActivity extends Activity {
         boolean bouncy = Logic.animStyle(Store.prefs(this).getInt("anim style", Logic.ANIM_BOUNCY)) == Logic.ANIM_BOUNCY;
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
                 pal.floorColour(), pal.floorMode(), pal.glowColour(), bouncy, carHomeBox(),
-                () -> { Welcome.animFinished(); hideWelcomeAnim(); });
+                () -> { Welcome.animFinished(welcomeAnim == null ? "" : welcomeAnim.finishReason); hideWelcomeAnim(); });
         // Sound follows the picture (Johal, v1.2.5): chime on the
         // first drawn frame (logo there), voice as the car fades in.
         // The dark cover stays UNDER the animation until that first
@@ -1502,8 +1516,13 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         setting(list, "Welcome voice", "Starts as the car fades in", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
-        setting(list, "Background music", "Under the welcome voice \u2014 your track soon", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> {
+        setting(list, "Background music", "Intro music under the welcome voice", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("welcome music", !Welcome.pref(this, "welcome music")).apply();
+            openSettings();
+        });
+        int musicVol = Logic.musicVolume(Store.prefs(this).getInt("music volume", Logic.MUSIC_MEDIUM));
+        setting(list, "Music volume", "How loud the background intro sits", Logic.MUSIC_VOLUMES[musicVol], () -> {
+            Store.prefs(this).edit().putInt("music volume", Logic.nextMusicVolume(musicVol)).apply();
             openSettings();
         });
         setting(list, "Welcome interval", "Screen must be off at least this long", Welcome.intervalLabel(this), () -> {

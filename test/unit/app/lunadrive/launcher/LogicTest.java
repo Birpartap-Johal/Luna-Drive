@@ -358,6 +358,23 @@ public class LogicTest {
         assertTrue(Logic.INTRO_VOICE_AT_MS > Logic.INTRO_CHIME_AT_MS);
     }
 
+    @Test public void backgroundMusicLevels() {
+        // v1.2.7: Low/Medium/High, Medium default, corrupt -> Medium,
+        // every level ducked under a full-scale voice.
+        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(Logic.MUSIC_MEDIUM));
+        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(99));
+        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(-1));
+        assertEquals(1, Logic.nextMusicVolume(0));
+        assertEquals(2, Logic.nextMusicVolume(1));
+        assertEquals(0, Logic.nextMusicVolume(2));
+        for (float level : Logic.MUSIC_LEVELS) {
+            assertTrue(level > 0f && level < 0.6f);
+        }
+        assertTrue(Logic.MUSIC_LEVELS[0] < Logic.MUSIC_LEVELS[1]);
+        assertTrue(Logic.MUSIC_LEVELS[1] < Logic.MUSIC_LEVELS[2]);
+        assertTrue(Logic.MUSIC_TAP_FADE_MS < Logic.MUSIC_FADE_OUT_MS);
+    }
+
     @Test public void settingsSectionsGrouped() {
         assertEquals("Welcome intro", Logic.SETTINGS_SECTIONS[0]);
         assertEquals("Appearance", Logic.SETTINGS_SECTIONS[1]);

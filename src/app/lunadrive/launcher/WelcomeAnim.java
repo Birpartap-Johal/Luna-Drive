@@ -94,6 +94,7 @@ final class WelcomeAnim extends View {
     /** Frame-driven clock: starts at first draw, capped per frame. */
     private final Logic.AnimClock clock = new Logic.AnimClock();
     private boolean finished;
+    String finishReason = "";
     private boolean driving;
     private final long[] phaseAt = {-1, -1, -1, -1}; // logo, car, glide, landed (wall ms from first frame)
     private int glideFrames;      // drawn frames inside the glide phase
@@ -160,6 +161,7 @@ final class WelcomeAnim extends View {
     void finish(String reason) {
         if (finished) return;
         finished = true;
+        finishReason = reason;
         driving = false;
         Choreographer.getInstance().removeFrameCallback(frameCb);
         // One summary line only: Diag.log commits prefs synchronously,

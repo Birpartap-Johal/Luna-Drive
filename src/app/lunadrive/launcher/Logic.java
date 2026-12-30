@@ -522,6 +522,27 @@ final class Logic {
         over the chime's tail (chime ducked), not after it ends. */
     static final long INTRO_CHIME_AT_MS = 0;    // logo first frame
     static final long INTRO_VOICE_AT_MS = 1400; // car fade-in start
+    /** Background intro music (v1.2.7, Johal: "we only need the
+        intro part of the song under the welcome audio"): an
+        original 10 s cinematic bed (tools/make_music_bed.py),
+        faded in as the car/voice arrive, ducked well under the
+        voice, out after landing. Levels are player volume on a
+        track mastered to -9 dBFS peak / -23 dB mean, against a
+        voice at -22 dB mean: Medium sits ~11 dB under the voice. */
+    static final String[] MUSIC_VOLUMES = {"Low", "Medium", "High"};
+    static final float[] MUSIC_LEVELS = {0.18f, 0.32f, 0.50f};
+    static final int MUSIC_MEDIUM = 1;
+    static int musicVolume(int saved) {
+        return saved >= 0 && saved < MUSIC_VOLUMES.length ? saved : MUSIC_MEDIUM;
+    }
+    static int nextMusicVolume(int cur) {
+        return (musicVolume(cur) + 1) % MUSIC_VOLUMES.length;
+    }
+    static final long MUSIC_FADE_IN_MS = 900;
+    static final long MUSIC_FADE_OUT_MS = 1200;
+    static final long MUSIC_TAP_FADE_MS = 600;
+    /** Voice off: music intro plays this long, then fades. */
+    static final long MUSIC_SOLO_MS = 6500;
     /** Settings sections, in order (v1.2.5: intro sound rows were
         scattered among unrelated rows; they now sit together under
         Welcome intro, first, where Johal looks for them). */
