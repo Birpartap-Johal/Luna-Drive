@@ -526,13 +526,18 @@ final class Logic {
         intro part of the song under the welcome audio"): an
         instrumental intro of Johal's song (Erika Lundmoen,
         first 15 s only, cut before the first vocal at ~25 s,
-        fade tail baked in), faded in as the car/voice arrive,
-        ducked well under the voice, out after landing. Levels
-        are player volume on a track normalised to -9 dBFS peak
-        / -24 dB mean, against a
-        voice at -22 dB mean: Medium sits ~11 dB under the voice. */
+        fade tail baked in). v1.2.9 (Johal: music arrived too
+        late and too quiet): it now fades in from the logo/chime
+        moment, slightly ducked under the chime, then up to full
+        level under the voice, out after landing. Levels are
+        player volume on a track normalised to -9 dBFS peak
+        / -24 dB mean, against a voice at -22 dB mean:
+        Low ~10 dB under the voice, Medium ~6 dB, High ~3 dB. */
     static final String[] MUSIC_VOLUMES = {"Low", "Medium", "High"};
-    static final float[] MUSIC_LEVELS = {0.18f, 0.32f, 0.50f};
+    static final float[] MUSIC_LEVELS = {0.36f, 0.57f, 0.90f};
+    /** Under the chime (logo phase) the bed sits at this
+        fraction of its voice level, so the chime stays clear. */
+    static final float MUSIC_CHIME_DUCK = 0.6f;
     static final int MUSIC_MEDIUM = 1;
     static int musicVolume(int saved) {
         return saved >= 0 && saved < MUSIC_VOLUMES.length ? saved : MUSIC_MEDIUM;
@@ -540,7 +545,9 @@ final class Logic {
     static int nextMusicVolume(int cur) {
         return (musicVolume(cur) + 1) % MUSIC_VOLUMES.length;
     }
-    static final long MUSIC_FADE_IN_MS = 900;
+    static final long MUSIC_FADE_IN_MS = 400;
+    /** Bed rises from chime-duck to full as the car/voice arrive. */
+    static final long MUSIC_RISE_MS = 600;
     static final long MUSIC_FADE_OUT_MS = 1200;
     static final long MUSIC_TAP_FADE_MS = 600;
     /** Voice off: music intro plays this long, then fades. */

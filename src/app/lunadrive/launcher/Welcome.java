@@ -410,9 +410,11 @@ final class Welcome {
         the S logo is there — it starts on the animation's first
         drawn frame — and the welcome voice starts as the car fades
         in, over the chime's ducked tail, not after the chime ends.
-        Background music (song instrumental intro, v1.2.8) fades in
-        under the voice as the car arrives, loops ducked through
-        the glide, and fades out after the voice/landing. Each
+        Background music (song instrumental intro, v1.2.8) fades
+        in from the logo/chime moment (v1.2.9: arriving with the
+        voice felt late and quiet), slightly ducked under the
+        chime, up to full under the voice, loops through the
+        glide, and fades out after the voice/landing. Each
         part has its own Settings toggle. The voice
         is the bundled recording unless Johal picked his own file /
         TTS / off. MediaPlayer.create() prepares synchronously and
@@ -430,7 +432,7 @@ final class Welcome {
         MediaPlayer chime, bed;
         float bedLevel;
         int bedFadeToken;
-        boolean chimeStarted, voiceStarted, finished;
+        boolean chimeStarted, voiceStarted, musicStarted, finished;
         Audio(Context c, Runnable failed) { this.c = c; this.failed = failed; }
 
         boolean audible() {
@@ -447,14 +449,22 @@ final class Welcome {
                     .setAudioAttributes(attrs).build();
             am.requestAudioFocus(focus);
         }
-        /** Logo on screen: chime now, and only now. */
+        /** Logo on screen: chime now, and only now; the music
+            intro fades in under it from the same moment (v1.2.9),
+            ducked so the chime stays clear, then rises to full
+            under the voice at car-in. */
         synchronized void logoShown() {
             if (chimeStarted || finished) return;
             chimeStarted = true;
             trace("chime");
-            if (!pref(c, "welcome chime") || !audible()) return;
+            if (!audible()) return;
+            boolean chimeOn = pref(c, "welcome chime");
+            boolean music = pref(c, "welcome music");
+            if (!chimeOn && !music) return;
             new Thread(() -> {
                 focus();
+                if (music) startBed();
+                if (!chimeOn) return;
                 MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
                 if (ch == null) return;
                 synchronized (Audio.this) {
@@ -466,6 +476,31 @@ final class Welcome {
                 ch.start();
             }, "welcome-chime").start();
         }
+        /** Start the bed (off-main), fading in to the chime-duck
+            level; carShown() raises it to full under the voice.
+            If the car already arrived (slow prepare), go straight
+            to full. */
+        void startBed() {
+            synchronized (Audio.this) {
+                if (musicStarted || finished) return;
+                musicStarted = true;
+            }
+            MediaPlayer b = MediaPlayer.create(c, R.raw.music_bed);
+            if (b == null) return;
+            b.setLooping(true); // 15 s instrumental intro, fade tail
+            b.setVolume(0f, 0f);
+            b.setOnErrorListener((x, w, e) -> { x.release(); return true; });
+            boolean carAlready;
+            synchronized (Audio.this) {
+                if (finished) { b.release(); return; }
+                bed = b;
+                carAlready = voiceStarted;
+            }
+            b.start();
+            float full = musicLevel(c);
+            fadeBed(carAlready ? full : full * Logic.MUSIC_CHIME_DUCK,
+                    Logic.MUSIC_FADE_IN_MS);
+        }
         /** Car fading in: voice now, chime ducked under it. */
         synchronized void carShown() {
             if (voiceStarted || finished) return;
@@ -476,19 +511,13 @@ final class Welcome {
             synchronized (Audio.this) { ch = chime; }
             if (ch != null) fade(ch, 1f, 0.3f, 250); // voice over the tail
             boolean music = pref(c, "welcome music");
+            // Bed already playing since the logo: raise it from
+            // chime-duck to full under the voice. If prepare was
+            // slow and it never started, startBed goes to full.
+            if (music) fadeBed(musicLevel(c), Logic.MUSIC_RISE_MS);
             new Thread(() -> {
                 focus();
-                if (music) {
-                    MediaPlayer b = MediaPlayer.create(c, R.raw.music_bed);
-                    if (b != null) {
-                        b.setLooping(true); // 15 s instrumental intro, fade tail
-                        b.setVolume(0f, 0f);
-                        b.setOnErrorListener((x, w, e) -> { x.release(); return true; });
-                        synchronized (Audio.this) { bed = b; }
-                        b.start();
-                        fadeBed(musicLevel(c), Logic.MUSIC_FADE_IN_MS);
-                    }
-                }
+                if (music) startBed(); // no-op if already started
                 if (choice(c) == OFF) {
                     // No voice: intro bed plays, then fades out.
                     main.postDelayed(this::finish, music ? Logic.MUSIC_SOLO_MS : 0);

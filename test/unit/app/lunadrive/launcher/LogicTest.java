@@ -368,10 +368,15 @@ public class LogicTest {
         assertEquals(2, Logic.nextMusicVolume(1));
         assertEquals(0, Logic.nextMusicVolume(2));
         for (float level : Logic.MUSIC_LEVELS) {
-            assertTrue(level > 0f && level < 0.6f);
+            assertTrue(level > 0f && level < 1f);
         }
         assertTrue(Logic.MUSIC_LEVELS[0] < Logic.MUSIC_LEVELS[1]);
         assertTrue(Logic.MUSIC_LEVELS[1] < Logic.MUSIC_LEVELS[2]);
+        // v1.2.9: louder (Medium ~6 dB under voice) and early —
+        // quick fade-in at the logo, ducked under the chime.
+        assertTrue(Logic.MUSIC_LEVELS[1] > 0.5f);
+        assertEquals(400, Logic.MUSIC_FADE_IN_MS);
+        assertTrue(Logic.MUSIC_CHIME_DUCK > 0f && Logic.MUSIC_CHIME_DUCK < 1f);
         assertTrue(Logic.MUSIC_TAP_FADE_MS < Logic.MUSIC_FADE_OUT_MS);
     }
 
