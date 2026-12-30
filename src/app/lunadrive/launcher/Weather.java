@@ -52,10 +52,14 @@ final class Weather {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         h.setConnectTimeout(10000);
         h.setReadTimeout(10000);
+        if (h.getResponseCode() != 200) { h.disconnect(); throw new IOException("Weather HTTP " + h.getResponseCode()); }
         try (InputStream in = h.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] b = new byte[8192];
-            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            for (int n; (n = in.read(b)) > 0; ) {
+                out.write(b, 0, n);
+                if (out.size() > 2_000_000) throw new IOException("Weather reply too large");
+            }
             return out.toString("UTF-8");
         } finally {
             h.disconnect();

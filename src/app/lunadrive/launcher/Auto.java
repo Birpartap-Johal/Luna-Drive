@@ -62,7 +62,7 @@ final class Auto {
         if (Build.VERSION.SDK_INT >= 33) c.registerReceiver(phone, f, Context.RECEIVER_EXPORTED); else c.registerReceiver(phone, f);
     }
 
-    static void stop(Context c) { c.unregisterReceiver(phone); }
+    static void stop(Context c) { try { c.unregisterReceiver(phone); } catch (RuntimeException ignored) {} }
 
     /** Open Headunit tells every app. Another app could pretend to be it, so this may only ever open Open Headunit. */
     private static final BroadcastReceiver phone = new BroadcastReceiver() {
@@ -82,7 +82,7 @@ final class Auto {
         c.sendOrderedBroadcast(ask, null, new BroadcastReceiver() {
             @Override public void onReceive(Context x, Intent i) {
                 String said = getResultData();
-                if (said != null && said.contains("\"connected\":true")) return;
+                if (said != null && said.replace(" ", "").contains("\"connected\":true")) return;
                 live = waiting = false;
                 changed();
             }

@@ -67,7 +67,8 @@ final class WelcomeAnim extends View {
     private final int floorMode;
     private final int glowColour;
     private final boolean bouncy; // false = Current (v1.2.5 exactly)
-    private final RectF homeBox;
+    private RectF homeBox;
+    void setHomeBox(RectF b) { homeBox = b; }
     private final Runnable done;
     /** Phase callbacks (v1.2.5): firstFrame fires on the first drawn
         frame (logo appearing — chime starts, dark cover can go);
@@ -194,6 +195,7 @@ final class WelcomeAnim extends View {
     @Override protected void onSizeChanged(int W, int H, int oldW, int oldH) {
         super.onSizeChanged(W, H, oldW, oldH);
         if (W <= 0 || H <= 0) return;
+        if (W == oldW && H == oldH && groundBmp != null) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
                 new int[] {0xFF10131F, 0xFF0A0D16}, null, Shader.TileMode.CLAMP));
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
@@ -220,13 +222,15 @@ final class WelcomeAnim extends View {
             // Soft glow bloom behind the badge (bouncy feel, v1.2.6):
             // radial gradient pre-rendered once, theme-tinted.
             int gw = Math.round(lw * 2.3f), gh = Math.round(lh * 2.3f);
-            glowBmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
+            glowBmp = bouncy ? Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888) : null;
+            if (glowBmp != null) {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             int gc = glowColour & 0x00FFFFFF;
             glowPaint.setShader(new RadialGradient(gw / 2f, gh / 2f, gw / 2f,
                     new int[] {0xB4000000 | gc, 0x4D000000 | gc, 0x00000000 | gc},
                     new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
             new Canvas(glowBmp).drawRect(0, 0, gw, gh, glowPaint);
+            }
             // Pre-render the shine masked to the badge alpha on a
             // SOFTWARE canvas, where PorterDuff DST_IN is exact.
             // Hardware saveLayer+DST_IN on the Topway firmware left

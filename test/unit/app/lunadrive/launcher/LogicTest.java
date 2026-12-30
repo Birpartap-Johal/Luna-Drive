@@ -424,6 +424,36 @@ public class LogicTest {
         }
     }
 
+    @Test public void welcomeSoundToggle() {
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.welcomeSound(0));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.welcomeSound(1));
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.welcomeSound(99));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.nextWelcomeSound(0));
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.nextWelcomeSound(1));
+        assertEquals("Chime + Music", Logic.WELCOME_SOUNDS[0]);
+        assertEquals("Music only", Logic.WELCOME_SOUNDS[1]);
+        // Migration preserves chime intent in all four old combos.
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.migratedWelcomeSound(true, true));
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.migratedWelcomeSound(true, false));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, true));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, false));
+        assertEquals(0.6f, Logic.CHIME_LEVEL, 0.001f);
+        assertEquals(2500, Logic.MUSIC_FADE_OUT_COS_MS);
+        assertEquals(0f, Logic.fadeCos(0f), 0.001f);
+        assertEquals(0.5f, Logic.fadeCos(0.5f), 0.001f);
+        assertEquals(1f, Logic.fadeCos(1f), 0.001f);
+        float prev = -1;
+        for (float k = 0; k <= 1; k += 0.05f) { float v = Logic.fadeCos(k); assertTrue(v >= prev); prev = v; }
+    }
+
+    @Test public void overspeedMphWhitelist() {
+        assertEquals(100, Logic.overspeedKmh(100, false));
+        assertEquals(97, Logic.overspeedKmh(60, true));
+        assertEquals(64, Logic.overspeedKmh(40, true));
+        assertEquals(0, Logic.overspeedKmh(0, true));
+        assertEquals(100, Logic.overspeedKmh(999, false));
+    }
+
     @Test public void animationStyleSetting() {
         // Default (no saved pref -> ANIM_BOUNCY passed by caller) and
         // any corrupted value fall back to Bouncy; Current is exact 0.

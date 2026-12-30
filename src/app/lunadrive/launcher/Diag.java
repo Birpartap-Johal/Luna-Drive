@@ -19,6 +19,7 @@ final class Diag {
         app = c.getApplicationContext();
         String saved = Store.prefs(app).getString("diag", "");
         if (!saved.isEmpty()) for (String l : saved.split("\n")) LINES.addLast(l);
+        while (LINES.size() > MAX) LINES.removeFirst();
     }
 
     static synchronized void log(String s) {
@@ -30,7 +31,7 @@ final class Diag {
             if (twSuppressed > 0) { s += " (+" + twSuppressed + " more TW replies suppressed)"; twSuppressed = 0; }
             lastTwReply = now;
         }
-        String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(new Date()) + " " + s;
+        String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(new Date(Store.now())) + " " + s;
         LINES.addLast(line);
         while (LINES.size() > MAX) LINES.removeFirst();
         // commit, not apply: power can vanish without warning, and the last

@@ -89,8 +89,9 @@ final class Apps {
             if (launch != null) return launch;
             List<ResolveInfo> acts = pm.queryIntentActivities(
                     new Intent(Intent.ACTION_MAIN).setPackage(pkg), 0);
-            if (!acts.isEmpty()) return new Intent(Intent.ACTION_MAIN)
-                    .setComponent(new ComponentName(pkg, acts.get(0).activityInfo.name));
+            for (ResolveInfo r : acts) if (r.activityInfo.exported)
+                return new Intent(Intent.ACTION_MAIN)
+                        .setComponent(new ComponentName(pkg, r.activityInfo.name));
         }
         return null;
     }
@@ -130,7 +131,11 @@ final class Apps {
         try { return c.getPackageManager().getApplicationLabel(c.getPackageManager().getApplicationInfo(pkg, 0)).toString(); } catch (PackageManager.NameNotFoundException e) { return "another app"; }
     }
 
-    static String pkg(String id) { return id.substring(0, id.indexOf('/')); }
+    static String pkg(String id) {
+        if (id == null) return "";
+        int slash = id.indexOf('/');
+        return slash < 0 ? id : id.substring(0, slash);
+    }
 
     static boolean installed(Context c, String pkg) { return c.getPackageManager().getLaunchIntentForPackage(pkg) != null; }
 

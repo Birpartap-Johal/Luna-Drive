@@ -43,6 +43,8 @@ final class Media {
     }
 
     void stop() {
+        pressSeq++; // pending route fallbacks must not fire off-screen
+        main.removeCallbacksAndMessages(null);
         if (listening) c.getSystemService(MediaSessionManager.class).removeOnActiveSessionsChangedListener(changed);
         listening = false;
         watch(null);
@@ -257,8 +259,9 @@ final class Media {
             Diag.log("press key=" + key + " no session (allowed=" + allowed + ")");
             boolean active = c.getSystemService(AudioManager.class).isMusicActive();
             // No session visible: still try the Topway module, then a plain media key.
-            if (!TwBt.get(c).press(key)) systemKey(key);
-            return active;
+            boolean sent = TwBt.get(c).press(key);
+            if (!sent) { systemKey(key); sent = true; }
+            return active || sent; // a command went out: don't also open the player
         }
         boolean wasPlaying = playing(m);
         // Explicit play/pause beats toggle for AVRCP to an iPhone; toggle is a later route.

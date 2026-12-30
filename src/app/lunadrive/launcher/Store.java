@@ -15,8 +15,12 @@ final class Store {
 
     static void satelliteTime(Context c, long utc) {
         if (utc <= 1_790_000_000_000L) return;
-        if (gpsOffset == 0 && prefs(c).getLong("alive", 0) > utc) prefs(c).edit().remove("alive").apply(); // Saved while the clock was wrongly ahead.
-        gpsOffset = utc - SystemClock.elapsedRealtime();
+        if (gpsOffset == 0 && prefs(c).getLong("alive", 0) > utc) prefs(c).edit().remove("alive").apply();
+        long off = utc - SystemClock.elapsedRealtime();
+        // One bogus future fix must not poison the clock: after the
+        // first fix, only accept offsets near the established one.
+        if (gpsOffset != 0 && Math.abs(off - gpsOffset) > 3600000L) return;
+        gpsOffset = off;
     }
 
     static long now() { return gpsOffset != 0 ? gpsOffset + SystemClock.elapsedRealtime() : System.currentTimeMillis(); }

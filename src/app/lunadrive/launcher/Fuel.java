@@ -27,6 +27,7 @@ final class Fuel {
                     if (q.getType(i) == Cursor.FIELD_TYPE_STRING) o.put(q.getColumnName(i), q.getString(i)); else o.put(q.getColumnName(i), q.getDouble(i));
                 }
             }
+            if (o.length() == 0) return null; // empty answer must not wipe the last good reading
             Store.prefs(c).edit().putString("fuel", o.toString()).apply();
             return new Fuel(o);
         } catch (RuntimeException | JSONException e) {
@@ -49,7 +50,7 @@ final class Fuel {
 
     /** Litres (kg of CNG) now: what FuelLog knew, less what the car has used since. NaN when nothing is logged yet. */
     double litres(double kmSince) {
-        if (!has("litres_left")) return Double.NaN;
-        return Math.max(0, num("litres_left") - (kmpl() > 0 ? kmSince / kmpl() : 0));
+        if (!has("litres_left") || Double.isNaN(num("litres_left"))) return Double.NaN;
+        return Math.max(0, num("litres_left") - (kmpl() > 0 ? Math.max(0, kmSince) / kmpl() : 0));
     }
 }

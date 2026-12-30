@@ -71,6 +71,7 @@ public class DriveService extends Service implements LocationListener {
     @Override public void onCreate() {
         super.onCreate();
         log(this);
+        restoreOpenDrive(); // power-cut drive: resume or close into history
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("drive", "Trip and speed", NotificationManager.IMPORTANCE_MIN));
         try {
             startForeground(1, new Notification.Builder(this, "drive").setSmallIcon(R.drawable.ic_maps).setContentTitle("Following your trip").build());
@@ -90,7 +91,8 @@ public class DriveService extends Service implements LocationListener {
         main.removeCallbacks(tick);
         main.removeCallbacks(releaseChime);
         releaseChime.run();
-        getSystemService(LocationManager.class).removeUpdates(this);
+        try { getSystemService(LocationManager.class).removeUpdates(this); } catch (RuntimeException ignored) {}
+        listening = false;
         kmh = -1;
         super.onDestroy();
     }
@@ -159,13 +161,19 @@ public class DriveService extends Service implements LocationListener {
         Store.satelliteTime(this, l.getTime());
         double km = 0;
         if (last != null) {
-            km = Logic.kmBetween((l.getElapsedRealtimeNanos() - last.getElapsedRealtimeNanos()) / 1e9, last.distanceTo(l), l.hasSpeed(), l.getSpeed(), l.getAccuracy());
+            km = Logic.kmBetween((l.getElapsedRealtimeNanos() - last.getElapsedRealtimeNanos()) / 1e9, last.distanceTo(l), l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 999);
+        }
+        double derivedKmh = 0; long lastFixPrev = lastFix;
+        if (last != null) {
+            double dt = (l.getElapsedRealtimeNanos() - last.getElapsedRealtimeNanos()) / 1e9;
+            if (dt > 0) derivedKmh = last.distanceTo(l) / dt * 3.6;
         }
         last = l;
         lastFix = t;
         lastAccuracy = l.hasAccuracy() ? l.getAccuracy() : -1;
         if (l.getProvider() != null) lastProvider = l.getProvider();
-        double raw = l.hasSpeed() ? l.getSpeed() * 3.6 : 0;
+        double raw = l.hasSpeed() ? l.getSpeed() * 3.6
+                : lastFixPrev > 0 ? derivedKmh : 0; // provider without speed: distance/dt
         if (raw < 3) raw = 0; // Standing still: GPS wander is not motion.
         // Exponential smoothing: fast to follow real acceleration, slow to
         // chase one bad fix. Big genuine changes still land within ~2 s.
@@ -187,7 +195,7 @@ public class DriveService extends Service implements LocationListener {
         // The open drive is saved as we go (start:lastSeen:km) because the
         // power usually goes without warning; on the next start it is either
         // resumed (quick restart) or closed into history (car was off).
-        if (driveStartWall > 0 && trip.mode == Logic.Trip.DRIVE)
+        if (driveStartWall > 0)
             e.putString("drive open", driveStartWall + ":" + Store.now() + ":"
                     + String.format(java.util.Locale.ROOT, "%.2f", driveKm()));
         else e.remove("drive open");
@@ -205,7 +213,7 @@ public class DriveService extends Service implements LocationListener {
                 driveBaseKm = 0;
                 driveTripAtStart = trip.km;
             }
-        } else if (before == Logic.Trip.DRIVE && trip.mode == Logic.Trip.PARKED && driveStartWall > 0) {
+        } else if (before != Logic.Trip.PARKED && trip.mode == Logic.Trip.PARKED && driveStartWall > 0) {
             // Parked was declared after ~1 min still; end the drive there.
             long end = Math.max(driveStartWall, Store.now() - 60000);
             if (history(this).add(driveStartWall, end, driveKm()))
@@ -243,7 +251,7 @@ public class DriveService extends Service implements LocationListener {
 
     @Override public void onStatusChanged(String p, int s, Bundle b) {}
     @Override public void onProviderEnabled(String p) {}
-    @Override public void onProviderDisabled(String p) { kmh = -1; smoothKmh = -1; overspeedFixes = 0; }
+    @Override public void onProviderDisabled(String p) { kmh = -1; smoothKmh = -1; overspeedFixes = 0; listening = false; changed(); }
 
     /** One soft chime on crossing the Overspeed warning threshold, using the
         same smoothed speed the gauge shows. No repeat while staying above;
@@ -253,10 +261,7 @@ public class DriveService extends Service implements LocationListener {
         // Same threshold as the red speed warning; old pref until first set.
         int limit = Store.prefs(this).contains("limit") ? Store.prefs(this).getInt("limit", 0)
                 : Store.prefs(this).getInt("overspeed", 100);
-        if (Store.prefs(this).getInt("units", 0) != 0) limit = Math.round(limit * 1.609344f); // mph pref, km/h speed.
-        // Must match HomeActivity LIMITS (combined Speed warning row);
-        // the old narrower list silently reset low test thresholds to 100.
-        if (limit != 0 && limit != 40 && limit != 50 && limit != 60 && limit != 70 && limit != 80 && limit != 90 && limit != 100 && limit != 110 && limit != 120 && limit != 130) limit = 100;
+        limit = Logic.overspeedKmh(limit, Store.prefs(this).getInt("units", 0) != 0);
         if (limit == 0) { overspeedWarned = false; overspeedFixes = 0; return; }
         if (kmh < 0) { overspeedFixes = 0; return; } // No signal: never chime, never re-arm on missing data.
         // Re-arm 2 below, not 5: testing around the threshold, slowing

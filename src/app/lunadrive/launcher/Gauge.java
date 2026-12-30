@@ -118,7 +118,16 @@ final class Gauge extends View {
         slide.setDuration(750);
         slide.setInterpolator(new PathInterpolator(.3f, .6f, .25f, 1));
         slide.addUpdateListener(a -> { shown = (float) a.getAnimatedValue(); invalidate(); });
+        slide.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) { if (slide == a) slide = null; }
+            @Override public void onAnimationCancel(android.animation.Animator a) { if (slide == a) slide = null; }
+        });
         slide.start();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (slide != null) { slide.cancel(); slide = null; shown = driving ? 1 : 0; }
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas c) {

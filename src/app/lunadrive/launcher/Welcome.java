@@ -99,6 +99,24 @@ final class Welcome {
         return Logic.MUSIC_LEVELS[Logic.musicVolume(
                 Store.prefs(c).getInt("music volume", Logic.MUSIC_MEDIUM))];
     }
+    static int soundChoice(Context c) {
+        return Logic.welcomeSound(Store.prefs(c).getInt("welcome sound", Logic.SOUND_CHIME_MUSIC));
+    }
+    /** v1.3.0 migration, run before ANY greeting can read prefs
+        (boot receiver included): old chime/music/anim switches
+        become the Welcome sound toggle; animation always on. */
+    static void migrate(Context c) {
+        Context app = c.getApplicationContext();
+        if (Store.prefs(app).getBoolean("v130", false)) return;
+        boolean chime = pref(app, "welcome chime"), music = pref(app, "welcome music");
+        int sound = Logic.migratedWelcomeSound(chime, music);
+        Store.prefs(app).edit().putInt("welcome sound", sound)
+                .putBoolean("welcome anim", true)
+                .remove("welcome chime").remove("welcome music")
+                .putBoolean("v130", true).commit();
+        Diag.init(app);
+        Diag.log("Luna Drive v1.3.0: welcome sound=" + Logic.WELCOME_SOUNDS[sound]);
+    }
 
     /** Superseded in v1.2.0: the longer Car Home chime is wanted again;
         HomeActivity.migrateV120 sets the toggles once. Kept as a no-op
@@ -170,6 +188,7 @@ final class Welcome {
     static void maybe(Context c) {
         Context app = c.getApplicationContext();
         Diag.init(app);
+        migrate(app);
         migrateIntroSound(app);
         watch(app); // Re-register if the process/activity was recreated.
         // Clear v5 trigger state so it can never fire under the new rules.
@@ -252,6 +271,7 @@ final class Welcome {
         without waiting for a button press, even if not default home. */
     static void onBoot(Context app, String action) {
         Diag.init(app);
+        migrate(app);
         watch(app);
         Diag.log("Welcome: boot broadcast " + action + ", default home=" + defaultHome(app));
         greet(app, "boot " + action, true);
@@ -321,6 +341,7 @@ final class Welcome {
 
     private static void arm(Context app, String why) {
         lastScreenOff = SystemClock.elapsedRealtime();
+        Audio a = audio; if (a != null) a.stopNow(); // no intro to a dark screen
         trace("screen-off");
         Diag.init(app);
         if (Store.prefs(app).getLong(ARMED, 0) != 0) return; // Keep the first off time.
@@ -355,7 +376,7 @@ final class Welcome {
         the dashboard never flashes before the S logo (v1.2.5). */
     static boolean bootGreetPending(Context c) {
         if (SystemClock.elapsedRealtime() > 180000) return false;
-        if (!pref(c, "welcome anim") || Store.prefs(c).getBoolean("muted", false)) return false;
+        if (Store.prefs(c).getBoolean("muted", false)) return false;
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
@@ -374,13 +395,14 @@ final class Welcome {
         implicitly, so the next overnight start still greets. */
     private static void greet(final Context c, String why, boolean bootTrigger) {
         Diag.init(c);
-        if (choice(c) == OFF && !pref(c, "welcome chime") && !pref(c, "welcome music") && !pref(c, "welcome anim")) { Diag.log("Welcome suppressed (all off): " + why); return; }
-        if (Store.prefs(c).getBoolean("muted", false)) { Diag.log("Welcome suppressed (muted): " + why); return; }
+        migrate(c);
+        if (Store.prefs(c).getBoolean("muted", false)) { greetDecidedAt = SystemClock.elapsedRealtime(); Diag.log("Welcome suppressed (muted): " + why); return; }
         long now = SystemClock.elapsedRealtime();
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (lastBoot == boot && last >= 0 && now >= last && (now - last < NO_REPEAT || (bootTrigger && last <= 180000))) {
+            greetDecidedAt = now;
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
             return;
         }
@@ -391,9 +413,9 @@ final class Welcome {
         // Arm the intro audio BEFORE the animation attaches, so its
         // first-frame (logo) and car-in callbacks find it waiting:
         // chime with the logo, voice as the car fades in (v1.2.5).
-        beginAudio(c, pref(c, "welcome anim"),
+        beginAudio(c, true,
                 () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
-        if (pref(c, "welcome anim")) {
+        {
             requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
             // Synchronous on the main thread: posting let the home
             // screen draw for a frame before the animation attached
@@ -432,19 +454,24 @@ final class Welcome {
         MediaPlayer chime, bed;
         float bedLevel;
         int bedFadeToken;
-        boolean chimeStarted, voiceStarted, musicStarted, finished;
-        Audio(Context c, Runnable failed) { this.c = c; this.failed = failed; }
+        boolean chimeStarted, voiceStarted, musicStarted, finished, tapFaded;
+        final int sound; final float level; final int voiceChoice;
+        Audio(Context c, Runnable failed) {
+            this.c = c; this.failed = failed;
+            sound = soundChoice(c); level = musicLevel(c); voiceChoice = choice(c);
+        }
 
         boolean audible() {
             PowerManager pm = c.getSystemService(PowerManager.class);
             return (pm == null || pm.isInteractive())
                     && !Store.prefs(c).getBoolean("muted", false);
         }
-        void focus() {
+        synchronized void focus() {
             if (am != null) return;
             am = c.getSystemService(AudioManager.class);
             attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            if (am == null) return;
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(attrs).build();
             am.requestAudioFocus(focus);
@@ -456,23 +483,24 @@ final class Welcome {
         synchronized void logoShown() {
             if (chimeStarted || finished) return;
             chimeStarted = true;
-            trace("chime");
             if (!audible()) return;
-            boolean chimeOn = pref(c, "welcome chime");
-            boolean music = pref(c, "welcome music");
-            if (!chimeOn && !music) return;
+            trace(sound == Logic.SOUND_CHIME_MUSIC ? "chime+music" : "music-only");
+            // Parallel: bed prepare must not delay the chime past
+            // the logo, nor the voice past the car.
+            new Thread(() -> { focus(); startBed(); }, "welcome-music").start();
+            if (sound != Logic.SOUND_CHIME_MUSIC) return;
             new Thread(() -> {
                 focus();
-                if (music) startBed();
-                if (!chimeOn) return;
                 MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
                 if (ch == null) return;
+                ch.setVolume(Logic.CHIME_LEVEL, Logic.CHIME_LEVEL);
                 synchronized (Audio.this) {
                     if (finished) { ch.release(); return; }
                     chime = ch;
                 }
                 ch.setOnCompletionListener(x -> { x.release(); synchronized (Audio.this) { if (chime == x) chime = null; } });
-                ch.setOnErrorListener((x, w, e) -> { x.release(); return true; });
+                ch.setOnErrorListener((x, w, e) -> { x.release(); synchronized (Audio.this) { if (chime == x) chime = null; } return true; });
+                if (voiceStarted) ch.setVolume(Logic.CHIME_DUCK_LEVEL, Logic.CHIME_DUCK_LEVEL);
                 ch.start();
             }, "welcome-chime").start();
         }
@@ -489,7 +517,7 @@ final class Welcome {
             if (b == null) return;
             b.setLooping(true); // 15 s instrumental intro, fade tail
             b.setVolume(0f, 0f);
-            b.setOnErrorListener((x, w, e) -> { x.release(); return true; });
+            b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (Audio.this) { if (bed == x) bed = null; } return true; });
             boolean carAlready;
             synchronized (Audio.this) {
                 if (finished) { b.release(); return; }
@@ -497,9 +525,10 @@ final class Welcome {
                 carAlready = voiceStarted;
             }
             b.start();
-            float full = musicLevel(c);
-            fadeBed(carAlready ? full : full * Logic.MUSIC_CHIME_DUCK,
-                    Logic.MUSIC_FADE_IN_MS);
+            if (tapFaded) { fadeBed(0f, Logic.MUSIC_TAP_FADE_MS); return; }
+            float target = carAlready ? level * Logic.MUSIC_VOICE_DUCK
+                    : sound == Logic.SOUND_CHIME_MUSIC ? level * Logic.MUSIC_CHIME_DUCK : level;
+            fadeBed(target, Logic.MUSIC_FADE_IN_MS);
         }
         /** Car fading in: voice now, chime ducked under it. */
         synchronized void carShown() {
@@ -509,22 +538,20 @@ final class Welcome {
             if (!audible()) { finish(); return; }
             MediaPlayer ch;
             synchronized (Audio.this) { ch = chime; }
-            if (ch != null) fade(ch, 1f, 0.3f, 250); // voice over the tail
-            boolean music = pref(c, "welcome music");
-            // Bed already playing since the logo: raise it from
-            // chime-duck to full under the voice. If prepare was
-            // slow and it never started, startBed goes to full.
-            if (music) fadeBed(musicLevel(c), Logic.MUSIC_RISE_MS);
-            new Thread(() -> {
-                focus();
-                if (music) startBed(); // no-op if already started
-                if (choice(c) == OFF) {
-                    // No voice: intro bed plays, then fades out.
-                    main.postDelayed(this::finish, music ? Logic.MUSIC_SOLO_MS : 0);
-                    return;
-                }
-                playVoiceOffMain(c, attrs, am, focus, failed, this::finish);
-            }, "welcome-voice-start").start();
+            if (ch != null) fade(ch, Logic.CHIME_LEVEL, Logic.CHIME_DUCK_LEVEL, 250);
+            if (!tapFaded) fadeBed(level * Logic.MUSIC_VOICE_DUCK, Logic.MUSIC_RISE_MS);
+            new Thread(() -> { focus(); startBed(); }, "welcome-music-retry").start();
+            if (voiceChoice == OFF) {
+                main.postDelayed(this::finish, Logic.MUSIC_SOLO_MS);
+                return;
+            }
+            // Watchdog: TTS/recording completion must never hang
+            // the looping bed + focus forever.
+            main.postDelayed(this::finish, 30000);
+            playVoiceOffMain(c, attrs, am, focus, failed, () -> {
+                if (!tapFaded) fadeBed(level, Logic.MUSIC_RISE_MS);
+                main.postDelayed(this::finish, 700);
+            }, voiceChoice);
         }
         /** Fade the bed to a level; a newer fade supersedes any
             running one (tap-skip then voice-end must not raise it). */
@@ -540,9 +567,9 @@ final class Welcome {
                         if (token != bedFadeToken) return;
                         b = bed;
                     }
-                    if (b == null) return;
                     float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
-                    float v = from + (to - from) * k;
+                    if (b == null) { if (k < 1f) main.postDelayed(this, 50); return; }
+                    float v = Logic.fadeLevel(from, to, k);
                     synchronized (Audio.this) { bedLevel = v; }
                     try { b.setVolume(v, v); } catch (RuntimeException e) { return; }
                     if (k < 1f) main.postDelayed(this, 50);
@@ -553,7 +580,8 @@ final class Welcome {
         /** Tap-skip after the car/voice started: music out fast,
             voice is left to finish (existing behaviour). */
         synchronized void tapSkip() {
-            if (finished || bed == null) return;
+            if (finished) return;
+            tapFaded = true;
             trace("music-tap-fade");
             fadeBed(0f, Logic.MUSIC_TAP_FADE_MS);
         }
@@ -561,15 +589,30 @@ final class Welcome {
             if (finished) return;
             finished = true;
             trace("audio-done");
-            MediaPlayer b = bed;
+            MediaPlayer b = bed, ch = chime;
+            if (ch != null) fade(ch, Logic.CHIME_DUCK_LEVEL, 0f, 400);
             if (b != null) {
-                fadeBed(0f, Logic.MUSIC_FADE_OUT_MS);
+                fadeBed(0f, Logic.MUSIC_FADE_OUT_COS_MS);
                 main.postDelayed(() -> {
                     synchronized (Audio.this) { if (bed == b) bed = null; }
                     try { b.release(); } catch (RuntimeException ignored) {}
-                }, Logic.MUSIC_FADE_OUT_MS + 100);
-            }
-            if (am != null && focus != null) am.abandonAudioFocusRequest(focus);
+                    abandonFocus();
+                }, Logic.MUSIC_FADE_OUT_COS_MS + 100);
+            } else abandonFocus();
+            if (audio == this) audio = null;
+        }
+        synchronized void abandonFocus() {
+            if (am != null && focus != null) { am.abandonAudioFocusRequest(focus); focus = null; }
+        }
+        /** Screen off / replaced: stop everything now. */
+        synchronized void stopNow() {
+            if (finished) return;
+            finished = true;
+            bedFadeToken++;
+            MediaPlayer b = bed, ch = chime; bed = null; chime = null;
+            if (b != null) try { b.release(); } catch (RuntimeException ignored) {}
+            if (ch != null) try { ch.release(); } catch (RuntimeException ignored) {}
+            abandonFocus();
             if (audio == this) audio = null;
         }
     }
@@ -581,12 +624,18 @@ final class Welcome {
         the greeting is never silently lost. Without the animation,
         chime now and voice at the car-in offset. */
     private static void beginAudio(Context c, boolean animExpected, Runnable failed) {
+        migrate(c);
+        Audio old = audio; if (old != null) old.stopNow();
         Audio a = new Audio(c.getApplicationContext(), failed);
         audio = a;
         Handler main = new Handler(Looper.getMainLooper());
         if (animExpected) {
             main.postDelayed(() -> {
-                if (audio == a && !a.chimeStarted) {
+                if (audio == a && !a.chimeStarted && hasPendingAnim()) {
+                    main.postDelayed(() -> {
+                        if (audio == a && !a.chimeStarted) { a.logoShown(); main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS); }
+                    }, 4000);
+                } else if (audio == a && !a.chimeStarted) {
                     Diag.log("Welcome: animation never showed, playing intro sound anyway");
                     a.logoShown();
                     main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS);
@@ -610,9 +659,13 @@ final class Welcome {
         // Only if the logo actually showed: a replaced/never-shown
         // animation must not fire the next greeting's audio early —
         // its own phase callbacks (or the fallback timer) will.
-        if (a == null || !a.chimeStarted) return;
-        if (!a.voiceStarted) a.carShown();
-        else if ("tap".equals(reason)) a.tapSkip();
+        if (a == null) return;
+        if ("pause-early".equals(reason)) { a.stopNow(); return; } // replay gets fresh audio
+        if (!a.chimeStarted) return;
+        if ("tap".equals(reason)) {
+            if (!a.voiceStarted) { a.tapSkip(); a.carShown(); }
+            else a.tapSkip();
+        } else if (!a.voiceStarted) a.carShown();
     }
 
     /** Settings preview: same sequence, immediately. */
@@ -626,32 +679,34 @@ final class Welcome {
         Runnable step = new Runnable() {
             @Override public void run() {
                 float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
-                try { p.setVolume(from + (to - from) * k, from + (to - from) * k); } catch (RuntimeException e) { return; }
+                float v = Logic.fadeLevel(from, to, k); try { p.setVolume(v, v); } catch (RuntimeException e) { return; }
                 if (k < 1f) main.postDelayed(this, 50);
             }
         };
         main.post(step);
     }
 
-    private static void playVoiceOffMain(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
-        if (choice(c) == SPOKEN) { playVoice(c, a, am, f, failed, done); return; } // TTS stays on main.
-        new Thread(() -> playVoice(c, a, am, f, failed, done), "welcome-voice").start();
+    private static void playVoiceOffMain(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done, int voiceChoice) {
+        if (voiceChoice == SPOKEN) { playVoice(c, a, am, f, failed, done, voiceChoice); return; } // TTS stays on main.
+        new Thread(() -> playVoice(c, a, am, f, failed, done, voiceChoice), "welcome-voice").start();
     }
 
-    private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
-        if (choice(c) == OFF) { done.run(); return; } // v1.2.5: Off means no voice, even with chime/music on
-        if (choice(c) == OWN && file(c).exists()) {
+    private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done, int voiceChoice) {
+        if (voiceChoice == OFF) { done.run(); return; } // v1.2.5: Off means no voice, even with chime/music on
+        if (voiceChoice == OWN && file(c).exists()) {
             MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(file(c)), null, a, am.generateAudioSessionId());
-            if (p == null) { Diag.log("Welcome: recording file would not play"); if (failed != null) failed.run(); done.run(); return; }
-            p.setOnErrorListener((x, what, extra) -> { Diag.log("Welcome: recording error what=" + what + " extra=" + extra); done.run(); return true; });
+            if (p == null) { Diag.log("Welcome: recording file would not play, bundled voice instead"); playBundled(c, failed, done); return; }
+            p.setOnErrorListener((x, what, extra) -> { Diag.log("Welcome: recording error what=" + what + " extra=" + extra); x.release(); if (playing == x) playing = null; done.run(); return true; });
             p.setOnCompletionListener(x -> { x.release(); if (playing == x) playing = null; done.run(); });
             if (playing != null) { try { playing.release(); } catch (RuntimeException ignored) { } }
             playing = p;
             p.start();
             return;
         }
-        if (choice(c) == SPOKEN) { speak(c, a, am, f, failed, done); return; }
-        // Default: bundled "Welcome to Suzuki Swift..." recording.
+        if (voiceChoice == SPOKEN) { speak(c, a, am, f, failed, done); return; }
+        playBundled(c, failed, done);
+    }
+    private static void playBundled(Context c, Runnable failed, Runnable done) {
         MediaPlayer p = MediaPlayer.create(c, R.raw.welcome_voice);
         if (p == null) { if (failed != null) failed.run(); done.run(); return; }
         p.setOnCompletionListener(x -> { x.release(); done.run(); });
@@ -667,6 +722,7 @@ final class Welcome {
                 Diag.log("Welcome: TTS unavailable status=" + status);
                 t[0].shutdown();
                 if (failed != null) failed.run();
+                done.run();
                 return;
             }
             t[0].setAudioAttributes(a);
@@ -678,7 +734,7 @@ final class Welcome {
                 @Override public void onError(String id) { end(); }
             });
             am.requestAudioFocus(f);
-            if (t[0].speak(LINE, TextToSpeech.QUEUE_FLUSH, null, "welcome") != TextToSpeech.SUCCESS) { t[0].shutdown(); done.run(); }
+            if (t[0].speak(LINE, TextToSpeech.QUEUE_FLUSH, null, "welcome") != TextToSpeech.SUCCESS) { t[0].shutdown(); if (failed != null) failed.run(); done.run(); }
         }));
     }
 }

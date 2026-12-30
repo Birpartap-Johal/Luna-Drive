@@ -144,6 +144,7 @@ public class HomeActivity extends Activity {
         migrateV121();
         migrateV124();
         migrateV127();
+        Welcome.migrate(this);
         media = new Media(this, this::showMedia);
         if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
         fuel = Fuel.saved(this);
@@ -154,6 +155,7 @@ public class HomeActivity extends Activity {
         frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
         cover = new View(this);
+        cover.setClickable(true); // blind taps must not hit the hidden dashboard
         cover.setBackgroundColor(0xFF0A0D16); // WelcomeAnim ground
         coverHeld = true;
         frame.addView(cover, new FrameLayout.LayoutParams(
@@ -213,7 +215,7 @@ public class HomeActivity extends Activity {
         boolean decided = Welcome.greetDecidedSince(pausedAt);
         boolean wake = !decided && (Welcome.armed(this) || pausedScreenDark
                 || Welcome.screenOffSince(pausedAt));
-        long grace = Logic.coverGraceMs(Welcome.pref(this, "welcome anim"),
+        long grace = Logic.coverGraceMs(true,
                 Store.prefs(this).getBoolean("muted", false),
                 wake, !decided && Welcome.bootGreetPending(this));
         if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
@@ -350,7 +352,8 @@ public class HomeActivity extends Activity {
     }
 
     private void showWelcomeAnim() {
-        if (!Welcome.pref(this, "welcome anim") || frame == null) return;
+        animPausedAt = 0; // a fresh greeting is not the kept animation
+        if (frame == null) return;
         if (!visible || root == null || frame.getWidth() <= 0) {
             if (!Welcome.hasPendingAnim()) Welcome.requestAnim();
             holdCover(); // Dark until the animation can attach: no home flash.
@@ -392,7 +395,8 @@ public class HomeActivity extends Activity {
     }
 
     private void maybeShowPendingAnim() {
-        if (!Welcome.hasPendingAnim() || welcomeAnim != null) return;
+        if (welcomeAnim != null) { Welcome.consumePendingAnim(); return; }
+        if (!Welcome.hasPendingAnim()) return;
         if (!visible || root == null || frame == null || frame.getWidth() <= 0) {
             main.postDelayed(this::maybeShowPendingAnim, 150);
             return;
@@ -410,18 +414,21 @@ public class HomeActivity extends Activity {
         welcomeAnim = null;
         removeCover();
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
+        if (root != null && visible) showCar(); // stats/speed fresh at landing
+        if (visible) maybeShowPendingAnim();
     }
 
     // ---- Widget pop-in (v1.2.6, bouncy animation) ----
     private void armWidgetPop() {
+        if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 1;
         for (View v : popCards) { v.setAlpha(0f); v.setScaleX(Logic.POP_FROM_SCALE); v.setScaleY(Logic.POP_FROM_SCALE); }
     }
 
     private void startWidgetPop() {
         if (popState != 1) return;
+        if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 2;
-        if (popAnimator != null) popAnimator.cancel();
         long total = (Math.max(1, popCards.size()) - 1) * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
         popAnimator = ValueAnimator.ofFloat(0f, 1f);
         popAnimator.setDuration(total);
@@ -506,6 +513,7 @@ public class HomeActivity extends Activity {
         if (Store.prefs(this).getInt("car shape", 0) == -1) {
             File f = CarArt.file(this);
             long stamp = f.exists() ? f.lastModified() : -1;
+            if (stamp < 0) { ownCar = null; ownCarStamp = -1; }
             if (stamp > 0 && stamp != ownCarStamp) {
                 ownCarStamp = stamp;
                 BitmapFactory.Options o = new BitmapFactory.Options();
@@ -541,6 +549,7 @@ public class HomeActivity extends Activity {
         resumeAt = SystemClock.elapsedRealtime();
         coverBaseAt = 0;
         Welcome.trace("resume");
+        WelcomeAnim keptAnim = welcomeAnim;
         Welcome.resumed(this);
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
@@ -566,7 +575,7 @@ public class HomeActivity extends Activity {
         // Synchronous, before first draw after resume: attach the
         // animation now or uncover now. Posting this let the home
         // screen flash for a frame first (Johal, v1.2.1).
-        if (welcomeAnim != null && !welcomeAnim.isFinished()) {
+        if (welcomeAnim != null && welcomeAnim == keptAnim && !welcomeAnim.isFinished()) {
             // Kept across a transient pause (v1.2.3 glide fix): the
             // frame clock caps the paused gap, so the glide resumes
             // where it left off instead of dumping Johal home. A
@@ -615,7 +624,7 @@ public class HomeActivity extends Activity {
         // Always when animation is on: the screen-off arm may not be
         // recorded yet at pause time, and guessing wrong is exactly
         // the home flash. Resume decides synchronously.
-        if (!animRunning() && Logic.holdCover(Welcome.pref(this, "welcome anim"),
+        if (!animRunning() && Logic.holdCover(true,
                 Store.prefs(this).getBoolean("muted", false),
                 true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
@@ -631,7 +640,9 @@ public class HomeActivity extends Activity {
         if (muted) muted(false);
         getSystemService(AudioManager.class).abandonAudioFocus(focus);
         Auto.stop(this);
-        Welcome.animListener = null;
+        if (popAnimator != null) popAnimator.cancel();
+        main.removeCallbacksAndMessages(null);
+        if (Welcome.animListener != null) Welcome.animListener = null;
         // Welcome's screen receiver stays registered for the life of the process,
         // so a wake is still seen if this activity was torn down in the meantime.
         background.shutdown();
@@ -664,6 +675,7 @@ public class HomeActivity extends Activity {
             if (Install.percent >= 0 || Auto.NAME.equals(sheetName) || "Settings".equals(sheetName)) showAuto();
             long t = SystemClock.elapsedRealtime();
             if (t > nextWeather && !fetching) fetchWeather();
+            if (fuelLog && t > fuelRead) readFuel();
         }
     };
 
@@ -675,7 +687,7 @@ public class HomeActivity extends Activity {
             Fuel f = Fuel.read(getApplicationContext());
             main.post(() -> {
                 reading = false;
-                fuelRead = SystemClock.elapsedRealtime() + (f == null ? 0 : 30 * 60000);
+                fuelRead = SystemClock.elapsedRealtime() + (f == null ? 60000 : 30 * 60000);
                 if (f == null) return;
                 fuel = f;
                 if (f.has("as_of")) DriveService.log(this).forgetBefore(f.time("as_of"));
@@ -944,6 +956,7 @@ public class HomeActivity extends Activity {
             // resurrect the dashboard car: the animation car is the
             // only car on screen until it lands (Johal, 30 Dec 2026).
             gauge.hideCar(true);
+            welcomeAnim.setHomeBox(carHomeBox()); // landing follows resize/rebuild
             if (welcomeAnim.getParent() != null)
                 ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
             frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
@@ -1204,8 +1217,11 @@ public class HomeActivity extends Activity {
         if (visible && Install.message != null) { Toast.makeText(this, Install.message, Toast.LENGTH_LONG).show(); Install.message = null; }
         if (visible && Install.question != null) {
             // Not while Android installs it, because a second yes would break that. An older question must close first, or Android shows that one again.
-            if (!Install.running(this, Install.asksFor) && go(Install.question.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))) Install.asked = SystemClock.elapsedRealtime();
-            Install.question = null;
+            if (!Install.running(this, Install.asksFor)
+                    && go(Install.question.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))) {
+                Install.asked = SystemClock.elapsedRealtime();
+                Install.question = null; // only after it actually launched
+            }
         } else if (visible && Auto.waiting && Auto.on(this) && ours) { Auto.waiting = false; go(Auto.screen()); }
         if (autoValue != null && Auto.NAME.equals(sheetName)) set(autoValue, autoValue());
         if (updateValue != null && "Settings".equals(sheetName)) set(updateValue, updateValue());
@@ -1443,7 +1459,9 @@ public class HomeActivity extends Activity {
             return;
         }
         FrameLayout s = openSheet("Next few hours");
-        int n = weather.hours.length, all = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], top = 98 + (h - 98 - 420) / 2;
+        int n = weather.hours.length;
+        if (n == 0) { say("Hourly weather not available yet"); return; }
+        int all = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], top = 98 + (h - 98 - 420) / 2;
         for (int i = 0; i < n; i++) {
             int w = all / n, x = i * w;
             if (i > 0) line(s, x, 98, 2, h - 158);
@@ -1500,26 +1518,19 @@ public class HomeActivity extends Activity {
         scroll.addView(list);
         settingY = 0;
 
-        // ---- Welcome intro: everything about the greeting, together ----
+        // ---- Welcome intro: five rows, nothing scattered (v1.3.0) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
-        setting(list, "Welcome animation", "Suzuki S logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome anim", !Welcome.pref(this, "welcome anim")).apply();
-            openSettings();
-        });
         int animStyle = Logic.animStyle(Store.prefs(this).getInt("anim style", Logic.ANIM_BOUNCY));
         setting(list, "Animation style", "Bouncy: glow, rising car, popping widgets", Logic.ANIM_STYLES[animStyle], () -> {
             Store.prefs(this).edit().putInt("anim style", Logic.nextAnimStyle(animStyle)).apply();
             openSettings();
         });
-        setting(list, "Welcome chime", "Plays only while the Suzuki S logo is there", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome chime", !Welcome.pref(this, "welcome chime")).apply();
+        int sound = Welcome.soundChoice(this);
+        setting(list, "Welcome sound", "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
+            Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).apply();
             openSettings();
         });
         setting(list, "Welcome voice", "Starts as the car fades in", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
-        setting(list, "Background music", "Intro music under the welcome voice", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome music", !Welcome.pref(this, "welcome music")).apply();
-            openSettings();
-        });
         int musicVol = Logic.musicVolume(Store.prefs(this).getInt("music volume", Logic.MUSIC_MEDIUM));
         setting(list, "Music volume", "How loud the background intro sits", Logic.MUSIC_VOLUMES[musicVol], () -> {
             Store.prefs(this).edit().putInt("music volume", Logic.nextMusicVolume(musicVol)).apply();
@@ -1549,7 +1560,11 @@ public class HomeActivity extends Activity {
         section(list, Logic.SETTINGS_SECTIONS[2]);
         setting(list, "Units", "Fuel log itself always uses km, litres and kg", Logic.UNITS[Logic.units], () -> {
             Logic.units = (Logic.units + 1) % Logic.UNITS.length;
-            Store.prefs(this).edit().putInt("units", Logic.units).putBoolean("units chosen", true).remove("limit").remove("overspeed").apply();
+            int oldLimit = speedLimit();
+            int newLimit = oldLimit == 0 ? 0 : Logic.units == Logic.METRIC
+                    ? Math.round(oldLimit * 1.609f / 10) * 10 : Math.round(oldLimit / 1.609f / 10) * 10;
+            Store.prefs(this).edit().putInt("units", Logic.units).putBoolean("units chosen", true)
+                    .putInt("limit", newLimit).putInt("overspeed", newLimit).apply();
             weather = Weather.saved(this);
             rebuild();
         });
@@ -1666,7 +1681,7 @@ public class HomeActivity extends Activity {
 
     private void openVoice() {
         FrameLayout s = openSheet("Welcome voice");
-        choice(s, 98, "Off", "No welcome sound", R.drawable.ic_muted, () -> voice(Welcome.OFF));
+        choice(s, 98, "Off", "No welcome voice (music still plays)", R.drawable.ic_muted, () -> voice(Welcome.OFF));
         choice(s, 240, "Spoken by this display", "\u201cWelcome aboard. All systems are ready.\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
         choice(s, 382, "Your own recording", "Choose a short sound file", R.drawable.ic_plus, () -> pick(SOUND, "audio/*"));
     }
@@ -1730,6 +1745,16 @@ public class HomeActivity extends Activity {
             Bitmap b;
             try (InputStream in = getContentResolver().openInputStream(from)) { b = BitmapFactory.decodeStream(in, null, o); }
             if (b == null) return false;
+            try (InputStream in = getContentResolver().openInputStream(from)) {
+                int rot = new android.media.ExifInterface(in)
+                        .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+                int deg = rot == 6 ? 90 : rot == 3 ? 180 : rot == 8 ? 270 : 0;
+                if (deg != 0) {
+                    android.graphics.Matrix m = new android.graphics.Matrix();
+                    m.postRotate(deg);
+                    b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+                }
+            } catch (IOException | RuntimeException ignored) {}
             float k = Math.min(1, 700f / Math.max(b.getWidth(), b.getHeight()));
             b = Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * k)), Math.max(1, Math.round(b.getHeight() * k)), true);
             File part = new File(getFilesDir(), "part");

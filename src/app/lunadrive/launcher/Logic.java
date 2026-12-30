@@ -538,6 +538,44 @@ final class Logic {
     /** Under the chime (logo phase) the bed sits at this
         fraction of its voice level, so the chime stays clear. */
     static final float MUSIC_CHIME_DUCK = 0.6f;
+    /** Welcome sound toggle (v1.3.0, Johal approved samples):
+        Chime + Music, or Music only the whole welcome. Music is
+        in both; the separate chime/music switches are gone. */
+    static final int SOUND_CHIME_MUSIC = 0, SOUND_MUSIC_ONLY = 1;
+    static final String[] WELCOME_SOUNDS = {"Chime + Music", "Music only"};
+    static int welcomeSound(int saved) { return saved == SOUND_MUSIC_ONLY ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
+    static int nextWelcomeSound(int cur) { return welcomeSound(cur) == SOUND_CHIME_MUSIC ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
+    /** Old separate toggles -> toggle, preserving chime intent:
+        chime was off means Music only, whatever music was. */
+    static int migratedWelcomeSound(boolean chimeOn, boolean musicOn) {
+        return chimeOn ? SOUND_CHIME_MUSIC : SOUND_MUSIC_ONLY;
+    }
+    /** Chime lowered (Johal: too loud) to 0.6x, ducked to 0.18
+        under the voice — the approved sample levels. */
+    static final float CHIME_LEVEL = 0.6f;
+    static final float CHIME_DUCK_LEVEL = 0.18f;
+    /** Music under the voice sits at this fraction of full
+        (sample: 0.45 under voice, 0.57 full at Medium). */
+    static final float MUSIC_VOICE_DUCK = 0.79f;
+    /** Proper fade-out (Johal): long cosine, both modes. */
+    static final long MUSIC_FADE_OUT_COS_MS = 2500;
+    /** Overspeed threshold in km/h: whitelist the STORED value
+        first (mph list in mph units), then convert — converting
+        first reset most mph limits to 100 km/h (audit v1.3.0). */
+    static int overspeedKmh(int stored, boolean mph) {
+        int[] ok = {0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130};
+        boolean known = false;
+        for (int v : ok) if (v == stored) known = true;
+        if (!known) stored = 100;
+        return mph && stored != 0 ? Math.round(stored * 1.609344f) : stored;
+    }
+    static float fadeCos(float k) {
+        k = Math.max(0f, Math.min(1f, k));
+        return 0.5f - 0.5f * (float) Math.cos(Math.PI * k);
+    }
+    static float fadeLevel(float from, float to, float k) {
+        return from + (to - from) * fadeCos(k);
+    }
     static final int MUSIC_MEDIUM = 1;
     static int musicVolume(int saved) {
         return saved >= 0 && saved < MUSIC_VOLUMES.length ? saved : MUSIC_MEDIUM;

@@ -81,7 +81,8 @@ final class Install {
             boolean asked = false, same = false;
             String wrong = null;
             try {
-                if (!running(c, pkg)) {
+                if (running(c, pkg)) { askAgain(c, pkg, true); asked = true; }
+                else {
                     if (!self) {
                         if (!askAgain(c, pkg, true)) fetch(c, pkg, Auto.FILE, Auto.SIZE, Auto.SHA256);
                         asked = true;
@@ -144,7 +145,7 @@ final class Install {
             try {
                 if (h.getResponseCode() != 200) throw new IOException("GitHub answered " + h.getResponseCode());
                 int all = h.getContentLength();
-                if (all <= 0) throw new IOException("No size");
+                if (all <= 0 || all > 20_000_000) throw new IOException("Bad size " + all);
                 try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(b64)) {
                     byte[] buf = new byte[65536];
                     int done = 0;
@@ -170,6 +171,8 @@ final class Install {
             try (InputStream in = new FileInputStream(apk)) {
                 if (in.read() != 'P' || in.read() != 'K') throw new IOException("Update file is not an APK");
             }
+            android.content.pm.PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+            if (pi == null || !pkg.equals(pi.packageName)) throw new IOException("Update APK is for another app");
             percent = 99;
             installFile(c, pkg, apk, (int) size);
         } finally {
