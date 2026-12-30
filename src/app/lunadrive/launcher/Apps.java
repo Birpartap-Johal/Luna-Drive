@@ -49,14 +49,14 @@ final class Apps {
 
     private Apps() {}
 
-    /** Built-in entries with no launcher icon of their own
-        (Johal, 30 Dec 2026: Equalizer was missing from the picker
-        because the vendor EQ app has no CATEGORY_LAUNCHER activity,
-        and the picker only listed launcher apps). */
+    /** Stale built-in ids from Luna v1.1.1's picker. Johal, 30 Dec 2026:
+        Equalizer/Bluetooth/Tlink already show properly as grid tiles in
+        the Car Home layout, so the extra built-in entries in All apps and
+        the long-press picker are removed. The ids remain only so stale
+        slot prefs can be recognised and cleared (HomeActivity migration)
+        and so the EQ grid tile can open the vendor equalizer. */
     static final String EQ = "builtin:equalizer", BT = "builtin:bluetooth", TLINK = "builtin:tlink";
     static boolean builtin(String id) { return id != null && id.startsWith("builtin:"); }
-    static String builtinName(String id) { return EQ.equals(id) ? "Equalizer" : BT.equals(id) ? "Bluetooth" : "Tlink"; }
-    static int builtinIcon(String id) { return EQ.equals(id) ? R.drawable.ic_eq : BT.equals(id) ? R.drawable.ic_bluetooth : R.drawable.ic_carplay; }
 
     static Intent intent(String id) {
         if (EQ.equals(id)) return equalizerIntent();
@@ -121,15 +121,7 @@ final class Apps {
             out.add(a);
         }
         out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-        // Built-ins first so Equalizer/Bluetooth/Tlink are always
-        // pickable even when they have no launcher icon.
-        List<App> withBuiltins = new ArrayList<>();
-        for (String id : new String[] {EQ, BT, TLINK}) {
-            App a = new App(); a.id = id; a.name = builtinName(id); a.icon = builtinIcon(id);
-            withBuiltins.add(a);
-        }
-        withBuiltins.addAll(out);
-        return withBuiltins;
+        return out; // Car Home original: launcher apps only, no built-in extras.
     }
 
     static String name(Context c, String pkg) {
@@ -146,7 +138,6 @@ final class Apps {
     static String button(Context c, int slot) {
         List<ResolveInfo> all = all(c);
         String chosen = Store.prefs(c).getString("button " + slot, null);
-        if (builtin(chosen)) return chosen;
         if (chosen != null) for (ResolveInfo r : all) if (id(r).equals(chosen)) return chosen;
         for (String pkg : FIRST[slot]) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
         for (ResolveInfo r : all) if (LIKE[slot].matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()) return id(r);
@@ -169,7 +160,6 @@ final class Apps {
     static String rail(Context c, int slot) {
         List<ResolveInfo> all = all(c);
         String chosen = Store.prefs(c).getString("rail " + slot, null);
-        if (builtin(chosen)) return chosen;
         if (chosen != null) for (ResolveInfo r : all) if (id(r).equals(chosen)) return chosen;
         for (String pkg : RAIL_FIRST[slot]) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
         for (ResolveInfo r : all) if (RAIL_LIKE[slot].matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()) return id(r);

@@ -120,7 +120,7 @@ final class Logic {
                 at[APPS] = new int[] {m, y, l, rest};
                 at[MUSIC] = new int[] {x, y, r, music};
                 at[MUTE] = new int[] {x, y + music + g, r, rest - music - g};
-                int sw = Math.min(w - 2 * m, 1100); at[SHEET] = new int[] {(w - sw) / 2, m, sw, h - 2 * m};
+                at[SHEET] = new int[] {m, m, w - 2 * m, car}; // Car Home original: left-anchored sheet (Johal, 30 Dec 2026).
             } else {
                 int a = 440 + Math.round(ex * .34f), b = 428 + Math.round(ex * .36f), c = w - 2 * m - 2 * g - a - b;
                 int h1 = 250 + Math.round(ey * .4f), h2 = 112 + Math.round(ey * .2f), h3 = h - 2 * m - 2 * g - h1 - h2;
@@ -132,7 +132,7 @@ final class Logic {
                 at[MUSIC] = new int[] {x3, m, c, h1};
                 at[MUTE] = new int[] {x3, y2, c, h2};
                 at[APPS] = new int[] {x3, y3, c, h3};
-                int sw = Math.min(w - 2 * m, Math.max(a + g + b, 980)); at[SHEET] = new int[] {(w - sw) / 2, m, sw, h - 2 * m};
+                at[SHEET] = new int[] {m, m, a + g + b, h - 2 * m}; // Car Home original: sheet over the left panels, not centred.
             }
         }
     }

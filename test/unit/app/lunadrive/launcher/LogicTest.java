@@ -211,6 +211,24 @@ public class LogicTest {
         assertTrue(new Logic.Grid(1920, 540).dw > 2000);
     }
 
+    @Test public void sheetOpensOnLeftLikeCarHome() {
+        // Johal, 30 Dec 2026: All apps/Settings opened in the middle in
+        // Luna v1.2.0; original Car Home opens them on the left-hand side.
+        Logic.Grid g = new Logic.Grid(1280, 660);
+        int[] sheet = g.at[Logic.SHEET];
+        assertEquals(16, sheet[0]); // left margin, not centred
+        assertEquals(440 + 12 + 428, sheet[2]); // over car + map columns
+        assertEquals(16, sheet[1]);
+        assertEquals(660 - 32, sheet[3]);
+        // Wider usable area (above factory NaviBar): still left-anchored.
+        Logic.Grid wide = new Logic.Grid(1920, 660);
+        assertEquals(16, wide.at[Logic.SHEET][0]);
+        // Upright: original Car Home sheet geometry too.
+        Logic.Grid tall = new Logic.Grid(912, 1046);
+        assertEquals(16, tall.at[Logic.SHEET][0]);
+        assertEquals(912 - 32, tall.at[Logic.SHEET][2]);
+    }
+
     @Test public void temperatureSanity() {
         assertTrue(Logic.saneTemp(14)); assertTrue(Logic.saneTemp(-10)); assertTrue(Logic.saneTemp(45));
         assertFalse(Logic.saneTemp(57)); // 57F mislabelled as Celsius (Johal's photo).

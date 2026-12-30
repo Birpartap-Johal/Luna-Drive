@@ -343,7 +343,7 @@ final class Welcome {
             else if (!Store.prefs(c).getBoolean("muted", false))
                 play(c, () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
             else Diag.log("Welcome: greeting dropped before playing (muted)");
-        }, pref(c, "welcome anim") ? 2300 : 1200); // Chime lands as the car comes in (logo phase first).
+        }, pref(c, "welcome anim") ? WelcomeAnim.CAR_IN_START : 1200); // Chime starts as the car fades in (S logo first, no interval).
     }
 
     /** Luna Drive audio sequence (Johal's spec): longer chime as the car comes in, then

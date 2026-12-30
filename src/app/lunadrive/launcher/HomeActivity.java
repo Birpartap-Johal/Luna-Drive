@@ -76,6 +76,8 @@ public class HomeActivity extends Activity {
     private FrameLayout sheet;
     private WelcomeAnim welcomeAnim;
     private android.graphics.Bitmap hero;
+    private android.graphics.Bitmap ownCar;
+    private long ownCarStamp = -1;
     private boolean movingShown;
     private long stillSince;
     private String sheetName;
@@ -99,6 +101,7 @@ public class HomeActivity extends Activity {
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
         Diag.init(this);
         migrateV120();
+        migrateV121();
         media = new Media(this, this::showMedia);
         if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
         fuel = Fuel.saved(this);
@@ -182,6 +185,22 @@ public class HomeActivity extends Activity {
         Diag.log("Luna Drive v1.2.0: Car Home base, NaviBar blue, longer chime on, music off");
     }
 
+    /** One-time v1.2.1 migration (Johal, 30 Dec 2026): the v1.1.1
+        built-in Equalizer/Bluetooth/Tlink picker entries are gone —
+        they already show as grid tiles — so any slot still pointing at
+        a built-in id is cleared back to the Car Home default for that
+        slot (the EQ tile keeps working via the THIRD-slot default). */
+    private void migrateV121() {
+        if (Store.prefs(this).getBoolean("v121", false)) return;
+        android.content.SharedPreferences.Editor e = Store.prefs(this).edit();
+        for (int i = 0; i < 4; i++) {
+            if (Apps.builtin(Store.prefs(this).getString("button " + i, null))) e.remove("button " + i);
+            if (Apps.builtin(Store.prefs(this).getString("rail " + i, null))) e.remove("rail " + i);
+        }
+        e.putBoolean("v121", true).apply();
+        Diag.log("Luna Drive v1.2.1: sheets back to Car Home left side, built-in picker extras removed");
+    }
+
     /** Standing vs moving for the left panel, with hysteresis so GPS
         jitter under Johal's shed never flickers the dots: moving shows
         at once once the trip is in DRIVE or speed is real; standing
@@ -206,7 +225,8 @@ public class HomeActivity extends Activity {
         Welcome.consumePendingAnim();
         hideWelcomeAnim();
         closeSheet();
-        welcomeAnim = new WelcomeAnim(this, carHomeBox(), this::hideWelcomeAnim);
+        if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
+        welcomeAnim = new WelcomeAnim(this, carBitmap(), carHomeBox(), this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
     }
@@ -223,6 +243,7 @@ public class HomeActivity extends Activity {
     private void hideWelcomeAnim() {
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
+        if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -230,13 +251,18 @@ public class HomeActivity extends Activity {
     private android.graphics.RectF carHomeBox() {
         int[] a = grid.at[Logic.CAR];
         float w = a[2], h = a[3];
-        // Same geometry build() and Gauge use for the standing car.
+        // Same geometry build() and Gauge use for the standing car:
+        // fitted into 416x276 centred at gauge (220,196), aspect kept,
+        // so the glide's end frame matches the home panel exactly.
         float g = Math.min(1.7f, Math.min(w / 440f, (h - 258) / 370f));
         float top = Math.max(0, (h - 128 - 338 * g - 134) / 2);
         float gx = (w - 440 * g) / 2;
-        float x = frame.getPaddingLeft() + px(a[0] + gx + 12 * g);
-        float y = frame.getPaddingTop() + px(a[1] + top + 61 * g);
-        return new android.graphics.RectF(x, y, x + px(416 * g), y + px(270 * g));
+        android.graphics.Bitmap car = carBitmap();
+        float aspect = car == null ? 416f / 270f : car.getWidth() / (float) car.getHeight();
+        float cw = Math.min(416, 276 * aspect), ch = cw / aspect;
+        float x = frame.getPaddingLeft() + px(a[0] + gx + (220 - cw / 2) * g);
+        float y = frame.getPaddingTop() + px(a[1] + top + (196 - ch / 2) * g);
+        return new android.graphics.RectF(x, y, x + px(cw * g), y + px(ch * g));
     }
 
     /** Per-drive history for the lending monitor (kept from Luna). */
@@ -268,7 +294,28 @@ public class HomeActivity extends Activity {
         put(s, scroll, 0, 98, w, h - 98);
     }
 
-    private android.graphics.Bitmap heroBitmap() {
+    /** The car picture everywhere — welcome animation centre stage,
+        the glide, and the standing home panel: Johal's own picture
+        when he picked one ("car shape" -1, file in app storage so it
+        persists across updates), otherwise the bundled Swift cutout
+        (-2, or any drawn-shape choice). Decoded downscaled, cached,
+        re-read only when the file changes. */
+    private android.graphics.Bitmap carBitmap() {
+        if (Store.prefs(this).getInt("car shape", 0) == -1) {
+            File f = CarArt.file(this);
+            long stamp = f.exists() ? f.lastModified() : -1;
+            if (stamp > 0 && stamp != ownCarStamp) {
+                ownCarStamp = stamp;
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(f.getPath(), o);
+                o.inSampleSize = 1;
+                while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > 1024) o.inSampleSize *= 2;
+                o.inJustDecodeBounds = false;
+                ownCar = BitmapFactory.decodeFile(f.getPath(), o);
+            }
+            if (ownCar != null) return ownCar;
+        }
         if (hero == null) hero = BitmapFactory.decodeResource(getResources(), R.drawable.hero_cutout);
         return hero;
     }
@@ -515,7 +562,8 @@ public class HomeActivity extends Activity {
         FrameLayout car = panel(Logic.CAR);
         float g = Math.min(1.7f, Math.min(w / 440f, (h - 258) / 370f));
         int gw = Math.round(440 * g), gh = Math.round(370 * g), base = h - 128, up = Math.round(338 * g), top = Math.max(0, (base - up - 134) / 2);
-        gauge = put(car, new Gauge(this, p, figures, bold, CarArt.chosen(this), g * grid.scale, heroBitmap()), (w - gw) / 2, top, gw, gh);
+        gauge = put(car, new Gauge(this, p, figures, bold, CarArt.chosen(this), g * grid.scale, carBitmap()), (w - gw) / 2, top, gw, gh);
+        if (welcomeAnim != null) gauge.hideCar(true);
         FrameLayout gaugeButton = button(car, "Choose your car", 0, 0, w, top + up, this::openCar);
         // No RPM/OBD in Luna Drive until Johal has a dongle.
         FrameLayout level = button(car, "Fuel left", 0, top + up, w, 130, () -> {
@@ -620,6 +668,18 @@ public class HomeActivity extends Activity {
 
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (welcomeAnim != null) {
+            // A rebuild mid-animation (layout/insets change on cold
+            // start, theme, resume) must not detach the animation or
+            // resurrect the dashboard car: the animation car is the
+            // only car on screen until it lands (Johal, 30 Dec 2026).
+            gauge.hideCar(true);
+            if (welcomeAnim.getParent() != null)
+                ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
+            frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            welcomeAnim.bringToFront();
+        }
         gauge.driving(movingNow(DriveService.trip.mode == Logic.Trip.DRIVE, DriveService.kmh), false);
         showCar();
         showWeather();
@@ -651,8 +711,7 @@ public class HomeActivity extends Activity {
     private void appButton(ViewGroup in, int n, int slot, String name, int icon) {
         String chosen = Store.prefs(this).getString("button " + slot, null), label = name;
         Drawable own = null;
-        if (Apps.builtin(chosen)) { label = Apps.builtinName(chosen); icon = Apps.builtinIcon(chosen); }
-        else if (chosen != null && chosen.equals(Apps.button(this, slot))) {
+        if (chosen != null && chosen.equals(Apps.button(this, slot))) {
             try {
                 android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(chosen), 0);
                 label = a.loadLabel(getPackageManager()).toString();
@@ -666,8 +725,9 @@ public class HomeActivity extends Activity {
 
     private void openButton(int slot, String name) {
         String chosen = Store.prefs(this).getString("button " + slot, null);
-        if (Apps.builtin(chosen)) { openBuiltin(chosen); return; }
-        if (slot == Apps.THIRD && !fuelLog && chosen == null) { openBuiltin(Apps.EQ); return; }
+        // EQ grid tile (as in Johal's Car Home photo): no app chosen for
+        // the third slot, so it opens the vendor equalizer directly.
+        if (slot == Apps.THIRD && !fuelLog && (chosen == null || Apps.builtin(chosen))) { openBuiltin(Apps.EQ); return; }
         String id = Apps.button(this, slot);
         if (id != null && Apps.pkg(id).equals(Apps.FUEL)) { openFuel(null); return; }
         if (id != null && go(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(ComponentName.unflattenFromString(id)))) return;
@@ -675,16 +735,11 @@ public class HomeActivity extends Activity {
         chooseButton(slot, name);
     }
 
+    /** EQ grid tile only: the vendor equalizer has no launcher icon,
+        so it is opened by intent rather than as a listed app. */
     private void openBuiltin(String id) {
-        if (Apps.EQ.equals(id)) {
-            Intent eq = Apps.equalizer(this);
-            if (eq == null || !go(eq)) say("No equalizer found on this display");
-        } else if (Apps.BT.equals(id)) {
-            if (!go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) say("Bluetooth settings not found");
-        } else {
-            String t = Apps.tlink(this);
-            if (t == null || !go(Apps.intent(t))) say("Tlink not found on this display");
-        }
+        Intent eq = Apps.equalizer(this);
+        if (eq == null || !go(eq)) say("No equalizer found on this display");
     }
 
     private void chooseButton(int slot, String name) {
@@ -1175,7 +1230,7 @@ public class HomeActivity extends Activity {
         if (shape >= CarArt.SHAPE.length) shape = 0; // Corrupted pref must not crash Settings.
         int colourPref = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1)));
         final int shapeShown = shape;
-        setting(list, "Your car", "Shape and colour, or your own picture", shapeShown < 0 ? "Your picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[shapeShown].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
+        setting(list, "Your car", "Shape and colour, or your own picture", shapeShown == -1 ? "Your picture" : shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
         setting(list, "Units", "Fuel log itself always uses km, litres and kg", Logic.UNITS[Logic.units], () -> {
             Logic.units = (Logic.units + 1) % Logic.UNITS.length;
             Store.prefs(this).edit().putInt("units", Logic.units).putBoolean("units chosen", true).remove("limit").remove("overspeed").apply();
@@ -1214,7 +1269,7 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
-        setting(list, "Welcome animation", "Swift logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
+        setting(list, "Welcome animation", "Suzuki S logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("welcome anim", !Welcome.pref(this, "welcome anim")).apply();
             openSettings();
         });
@@ -1256,8 +1311,8 @@ public class HomeActivity extends Activity {
     }
 
     private void openCar() {
-        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], shape = Math.min(CarArt.SHAPE.length - 1, Store.prefs(this).getInt("car shape", 0)), colour = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1))), third = w / 3;
-        boolean own = shape < 0;
+        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], raw = Store.prefs(this).getInt("car shape", 0), shape = Math.min(CarArt.SHAPE.length - 1, Math.max(0, raw)), colour = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1))), third = w / 3;
+        boolean own = raw == -1, bundled = raw == -2;
         FrameLayout s = openSheet("Your car");
         for (int i = 0; i < 3; i++) {
             int n = i;
@@ -1267,14 +1322,14 @@ public class HomeActivity extends Activity {
             put(b, new View(this) {
                 @Override protected void onDraw(android.graphics.Canvas c) { c.scale(k, k); art.draw(c, 0, 0, 255); }
             }, (third - 236) / 2, 24, 236, 124);
-            text(b, CarArt.SHAPE[i], 0, 160, third, 34, 26, bold, n == shape ? p.ink : p.soft, Gravity.CENTER);
-            if (n == shape) mark(s, i * third + third / 2 - 40, 302, 80);
+            text(b, CarArt.SHAPE[i], 0, 160, third, 34, 26, bold, !own && !bundled && n == shape ? p.ink : p.soft, Gravity.CENTER);
+            if (!own && !bundled && n == shape) mark(s, i * third + third / 2 - 40, 302, 80);
         }
         line(s, 0, 310, w, 2);
         int step = (w - 40) / 8;
         for (int i = 0; i < 8; i++) {
             int n = i;
-            FrameLayout b = button(s, CarArt.COLOUR[i], 20 + i * step, 312, step, 152, () -> saveCar(Math.max(0, shape), n));
+            FrameLayout b = button(s, CarArt.COLOUR[i], 20 + i * step, 312, step, 152, () -> saveCar(own || bundled ? raw : shape, n));
             GradientDrawable g = new GradientDrawable();
             g.setShape(GradientDrawable.OVAL);
             g.setColor(CarArt.PAINT[i]);
@@ -1283,13 +1338,20 @@ public class HomeActivity extends Activity {
             dot.setBackground(g);
             put(b, dot, (step - 60) / 2, 28, 60, 60);
             text(b, CarArt.COLOUR[i], 0, 100, step, 30, 21, bold, !own && n == colour ? p.ink : p.soft, Gravity.CENTER);
-            if (!own && n == colour) mark(s, 20 + i * step + step / 2 - 30, 456, 60);
+            if (!own && !bundled && n == colour) mark(s, 20 + i * step + step / 2 - 30, 456, 60);
         }
         line(s, 0, 464, w, 2);
-        FrameLayout b = button(s, "Use your own picture", 0, 466, w, Math.min(162, h - 466), () -> pick(PICTURE, "image/*"));
-        text(b, "Use your own picture", 32, 40, w - 180, 40, 32, bold, p.ink, Gravity.START);
-        text(b, own ? "In use now. Tap to change it" : "A picture with a clear background looks best", 32, 84, w - 180, 30, 23, medium, p.soft, Gravity.START);
-        icon(b, R.drawable.ic_plus, w - 96, 49, 60, p.accent);
+        // Own picture replaces the car in the animation and on the home
+        // screen; the Swift picture row is the clear way back.
+        int rowH = Math.max(64, Math.min(80, (h - 466) / 2));
+        FrameLayout b = button(s, "Use your own picture", 0, 466, w, rowH, () -> pick(PICTURE, "image/*"));
+        text(b, "Use your own picture", 32, 10, w - 180, 36, 28, bold, p.ink, Gravity.START);
+        text(b, own ? "In use now, in the animation and at home. Tap to change it" : "Shows in the animation and at home. A clear background looks best", 32, 46, w - 180, 26, 20, medium, p.soft, Gravity.START);
+        icon(b, R.drawable.ic_plus, w - 84, 14, 52, p.accent);
+        FrameLayout b2 = button(s, "Use the Swift picture", 0, 466 + rowH, w, rowH, () -> saveCar(-2, colour));
+        text(b2, "Use the Swift picture", 32, 10, w - 180, 36, 28, bold, p.ink, Gravity.START);
+        text(b2, bundled ? "In use now" : "The picture that came with Luna Drive", 32, 46, w - 180, 26, 20, medium, p.soft, Gravity.START);
+        icon(b2, R.drawable.ic_car, w - 84, 14, 52, p.accent);
     }
 
     private void mark(ViewGroup in, int x, int y, int w) {
@@ -1408,7 +1470,7 @@ public class HomeActivity extends Activity {
 
     /** Asked for each time, so new installs appear by themselves. Hold an app to hide it or bring it back. */
     private void loadApps(FrameLayout s) {
-        load(s, showHidden, a -> { closeSheet(); if (Apps.builtin(a.id)) openBuiltin(a.id); else if (!go(a.intent())) say("Couldn't open " + a.name); }, a -> {
+        load(s, showHidden, a -> { closeSheet(); if (!go(a.intent())) say("Couldn't open " + a.name); }, a -> {
             Set<String> hidden = Apps.hidden(this);
             boolean hide = hidden.add(a.id);
             if (!hide) hidden.remove(a.id);

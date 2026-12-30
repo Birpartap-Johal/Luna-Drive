@@ -18,8 +18,12 @@ final class Gauge extends View {
     private static final float CX = 220, CY = 262, START = 158, SWEEP = 224;
     private final Palette p;
     private final CarArt car;
-    /** Johal's Swift cutout, shown big while standing (no dots). */
+    /** The car picture (bundled Swift cutout or Johal's own), shown
+        big while standing (no dots), fitted into 416x276 at (220,196)
+        with its aspect kept — HomeActivity.carHomeBox mirrors this so
+        the welcome glide lands exactly here. */
     private final Bitmap hero;
+    private final RectF heroBox = new RectF();
     private final float scale;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path hole = new Path();
@@ -32,6 +36,14 @@ final class Gauge extends View {
     private boolean over;
     /** 0 shows the car, 1 shows the speed. */
     private float shown;
+    /** While the welcome animation glides its own car in, the standing
+        car here stays hidden — otherwise it ghosts through the fading
+        ground as a second car (Johal's "disappears, appears on left"). */
+    private boolean hideCar;
+
+    void hideCar(boolean hide) {
+        if (hideCar != hide) { hideCar = hide; invalidate(); }
+    }
     private ValueAnimator slide;
 
     Gauge(Context c, Palette p, Typeface figures, Typeface words, CarArt car, float scale, Bitmap hero) {
@@ -115,13 +127,15 @@ final class Gauge extends View {
         }
         c.save();
         c.scale(scale, scale);
-        if (shown < 1) {
+        if (shown < 1 && !hideCar) {
             float alpha = Math.max(0, 1 - shown * 1.4f);
             if (hero != null) {
                 // Big standing car, shrinking/sliding up as speed takes over.
-                float w = 416 - 150 * shown, h = w * hero.getHeight() / (float) hero.getWidth();
+                float aspect = hero.getWidth() / (float) hero.getHeight();
+                float w = Math.min(416, 276 * aspect) * (1 - 0.36f * shown), h = w / aspect;
                 float cx = CX, cy = 196 - 46 * shown;
-                HeroArt.draw(c, hero, new RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), alpha);
+                heroBox.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+                HeroArt.draw(c, hero, heroBox, alpha);
             } else {
                 c.save();
                 c.clipPath(hole);
