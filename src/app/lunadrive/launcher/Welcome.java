@@ -59,24 +59,18 @@ final class Welcome {
     private static long lastScreenOn = -1;
     /** HomeActivity registers this to show the welcome animation. */
     static Runnable animListener;
-    /** Chime/music default OFF from v1.0.3: Johal disliked the intro sound
-        and will pick a replacement background music later. Voice and
-        animation still default on. */
+    /** Defaults (v1.2.0, Johal 30 Dec 2026): longer chime ON as the car
+        comes in, background music OFF until he finds his replacement,
+        animation and voice on. */
     static boolean pref(Context c, String k) {
-        boolean dflt = !("welcome chime".equals(k) || "welcome music".equals(k));
+        boolean dflt = !"welcome music".equals(k);
         return Store.prefs(c).getBoolean(k, dflt);
     }
 
-    /** One-time v1.0.3 migration: installs that already stored chime/music
-        as on get them switched off once. The flag means a later deliberate
-        re-enable in Settings is never overridden. */
-    static void migrateIntroSound(Context c) {
-        if (Store.prefs(c).getBoolean("intro sound off v103", false)) return;
-        Store.prefs(c).edit().putBoolean("welcome chime", false)
-                .putBoolean("welcome music", false)
-                .putBoolean("intro sound off v103", true).apply();
-        Diag.log("Welcome: intro chime/music off (v1.0.3, awaiting Johal's replacement music)");
-    }
+    /** Superseded in v1.2.0: the longer Car Home chime is wanted again;
+        HomeActivity.migrateV120 sets the toggles once. Kept as a no-op
+        so old call sites stay harmless. */
+    static void migrateIntroSound(Context c) {}
 
     /** Pending welcome animation (elapsedRealtime of the greeting, -1 =
         none). v1.0.3 fix: the greeting can fire before HomeActivity exists
@@ -349,11 +343,11 @@ final class Welcome {
             else if (!Store.prefs(c).getBoolean("muted", false))
                 play(c, () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
             else Diag.log("Welcome: greeting dropped before playing (muted)");
-        }, 1200);
+        }, pref(c, "welcome anim") ? 2300 : 1200); // Chime lands as the car comes in (logo phase first).
     }
 
-    /** Luna Drive audio sequence (Johal's spec): chime ALONE first, then
-        background music fades in, welcome voice over the music, music
+    /** Luna Drive audio sequence (Johal's spec): longer chime as the car comes in, then
+        background music fades in (off by default), welcome voice, music
         fades out. Each part has its own Settings toggle. The voice is the
         bundled recording unless Johal picked his own file / TTS / off. */
     static void play(Context c, Runnable failed) {

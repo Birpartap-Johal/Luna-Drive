@@ -49,7 +49,7 @@ final class Apps {
 
     private Apps() {}
 
-    /** Built-in rail entries with no launcher icon of their own
+    /** Built-in entries with no launcher icon of their own
         (Johal, 30 Dec 2026: Equalizer was missing from the picker
         because the vendor EQ app has no CATEGORY_LAUNCHER activity,
         and the picker only listed launcher apps). */
@@ -146,6 +146,7 @@ final class Apps {
     static String button(Context c, int slot) {
         List<ResolveInfo> all = all(c);
         String chosen = Store.prefs(c).getString("button " + slot, null);
+        if (builtin(chosen)) return chosen;
         if (chosen != null) for (ResolveInfo r : all) if (id(r).equals(chosen)) return chosen;
         for (String pkg : FIRST[slot]) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
         for (ResolveInfo r : all) if (LIKE[slot].matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()) return id(r);

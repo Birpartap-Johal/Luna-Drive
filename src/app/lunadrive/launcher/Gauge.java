@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.View;
 import android.view.animation.PathInterpolator;
@@ -17,6 +18,8 @@ final class Gauge extends View {
     private static final float CX = 220, CY = 262, START = 158, SWEEP = 224;
     private final Palette p;
     private final CarArt car;
+    /** Johal's Swift cutout, shown big while standing (no dots). */
+    private final Bitmap hero;
     private final float scale;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path hole = new Path();
@@ -25,18 +28,19 @@ final class Gauge extends View {
     private Bitmap dots;
     private double share = -1;
     private boolean low, driving, letters;
-    private String speed = "", unit = "", rpm = "";
+    private String speed = "", unit = "";
     private boolean over;
     /** 0 shows the car, 1 shows the speed. */
     private float shown;
     private ValueAnimator slide;
 
-    Gauge(Context c, Palette p, Typeface figures, Typeface words, CarArt car, float scale) {
+    Gauge(Context c, Palette p, Typeface figures, Typeface words, CarArt car, float scale, Bitmap hero) {
         super(c);
         this.p = p;
         this.figures = figures;
         this.words = words;
         this.car = car;
+        this.hero = hero;
         this.scale = scale;
         hole.addCircle(CX, CY, 149, Path.Direction.CW);
     }
@@ -88,13 +92,6 @@ final class Gauge extends View {
         if (shown > 0) invalidate();
     }
 
-    /** Engine RPM line under the speed/car, "" hides it. */
-    void rpm(String rpm) {
-        if (rpm.equals(this.rpm)) return;
-        this.rpm = rpm;
-        invalidate();
-    }
-
     void driving(boolean on, boolean animate) {
         if (on == driving && (slide != null || shown == (on ? 1 : 0))) return;
         driving = on;
@@ -108,14 +105,33 @@ final class Gauge extends View {
     }
 
     @Override protected void onDraw(Canvas c) {
-        if (dots != null) c.drawBitmap(dots, 0, 0, null);
+        // Dots belong to the moving state only (Johal, 30 Dec 2026):
+        // standing still the car picture shows bigger with no arc
+        // around it; in motion the speedometer and dots return.
+        if (dots != null && shown > 0) {
+            paint.setAlpha(Math.round(255 * shown));
+            c.drawBitmap(dots, 0, 0, paint);
+            paint.setAlpha(255);
+        }
         c.save();
         c.scale(scale, scale);
-        c.clipPath(hole);
         if (shown < 1) {
-            car.draw(c, 102, 160 - 110 * shown, Math.round(255 * Math.max(0, 1 - shown * 1.4f)));
+            float alpha = Math.max(0, 1 - shown * 1.4f);
+            if (hero != null) {
+                // Big standing car, shrinking/sliding up as speed takes over.
+                float w = 416 - 150 * shown, h = w * hero.getHeight() / (float) hero.getWidth();
+                float cx = CX, cy = 196 - 46 * shown;
+                HeroArt.draw(c, hero, new RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), alpha);
+            } else {
+                c.save();
+                c.clipPath(hole);
+                car.draw(c, 102, 160 - 110 * shown, Math.round(255 * alpha));
+                c.restore();
+            }
         }
         if (shown > 0) {
+            c.save();
+            c.clipPath(hole);
             int alpha = Math.round(255 * Math.max(0, shown * 1.4f - .4f));
             float y = 110 * (1 - shown);
             paint.setTextAlign(Paint.Align.CENTER);
@@ -127,16 +143,9 @@ final class Gauge extends View {
             paint.setTypeface(words);
             paint.setTextSize(24);
             c.drawText(unit, CX, 296 + y, paint);
-        }
-        if (!rpm.isEmpty()) {
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setColor(p.soft);
             paint.setAlpha(255);
-            paint.setTypeface(figures);
-            paint.setTextSize(34);
-            c.drawText(rpm, CX, 348, paint);
+            c.restore();
         }
-        paint.setAlpha(255);
         c.restore();
     }
 }

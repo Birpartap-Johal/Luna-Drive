@@ -8,7 +8,7 @@ final class Palette {
     final int bg, panel, line, dot, lit, ink, soft, accent, alert, warn, warnInk, over, gaugeInk;
     final int gradA, gradB, bgGradA, bgGradB; // NaviBar gradient; 0 = flat (Classic).
 
-    static final String[] THEMES = {"Classic", "Luna showroom"};
+    static final String[] THEMES = {"Classic", "NaviBar blue"};
 
     Palette(boolean light, int theme) {
         if (theme == 1) {
@@ -27,17 +27,11 @@ final class Palette {
             // Bright version was too bright on his display (29 Dec 2026);
             // back to the gradient he called spot on, keeping the dark
             // navy cards from the factory launcher photo.
-            // Mockup theme (Johal, 30 Dec 2026, "same to same as this
-            // photo"): dark charcoal ground, subtle teal glow, glass tiles,
-            // white type, teal accents.
-            // v1.1.0 premium showroom (Johal's reference picture,
-            // 30 Dec 2026): near-black navy ground so the studio Swift
-            // melts into it, silver type, NaviBar teal accent (Johal: match factory bar).
-            bg = 0xFF0A0E16; panel = 0xFF151B26; line = 0xFF273142;
-            gradA = 0xFF0D121E; gradB = 0xFF070B12;
-            bgGradA = gradA; bgGradB = gradB;
-            dot = 0xFF3D4A5C; lit = 0xFF35D6C9; gaugeInk = 0xFFFFFFFF;
-            ink = 0xFFFFFFFF; soft = 0xFF9AA7B8; accent = 0xFF35D6C9;
+            bg = 0xFF2E335E; panel = 0xFF12264D; line = 0xFF3A4A6E;
+            gradA = 0xFF2E335E; gradB = 0xFF16454A;
+            bgGradA = 0xFF2E335E; bgGradB = 0xFF16454A;
+            dot = 0xFF55627E; lit = 0xFF2FE6D8; gaugeInk = 0xFFFFFFFF;
+            ink = 0xFFFFFFFF; soft = 0xFFB8CCDD; accent = 0xFFFFFFFF; // Johal 29 Dec 2026: icons white, not cyan.
             alert = 0xFFC0222D; warn = 0xFFF5B14C; warnInk = 0xFF17120A;
             over = 0xFFFF6B66;
             return;
