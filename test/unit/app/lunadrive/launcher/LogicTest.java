@@ -313,9 +313,20 @@ public class LogicTest {
         // Classic golden: warm, red above blue — never teal.
         int gold = Logic.floorColour(0, 0xFFE23642, 0xFFD6BC80);
         assertTrue(((gold >> 16) & 0xFF) > (gold & 0xFF));
-        // Classic white/olive: muted, not saturated teal.
-        int olive = Logic.floorColour(0, 0xFF5F5F2E, 0xFF55562A);
-        assertTrue(((olive >> 16) & 0xFF) >= (olive & 0xFF));
+    }
+
+    @Test public void lightButtonTogglesNavyAndDarkOnly() {
+        // v1.2.4: white mode gone — two stops, toggling forever.
+        assertEquals(0, Logic.nextTheme(1));
+        assertEquals(1, Logic.nextTheme(0));
+        assertEquals(1, Logic.nextTheme(Logic.nextTheme(1)));
+    }
+
+    @Test public void whiteModeMigratesToNavy() {
+        assertEquals(1, Logic.migratedTheme(0, true));  // was white
+        assertEquals(0, Logic.migratedTheme(0, false)); // Classic dark kept
+        assertEquals(1, Logic.migratedTheme(1, false)); // navy kept
+        assertEquals(1, Logic.migratedTheme(7, false)); // junk clamped
     }
 
     @Test public void coverHeldOnlyWhenAnimationMayBeDue() {

@@ -83,23 +83,22 @@ final class HeroArt {
     }
 
 
-    // Light-button modes (Johal, 30 Dec 2026): grounding must look
-    // right in all three. Navy = mockup B as approved; dark Classic
-    // = deep shadow, restrained golden glow; white Classic = soft
-    // grey shadow (never a black blob), subtle sheen, faint
-    // reflection. Mode values come from Palette.floorMode().
-    static final int MODE_NAVY = 0, MODE_DARK = 1, MODE_WHITE = 2;
+    // Light-button modes (Johal, 30 Dec 2026): navy = mockup B as
+    // approved; dark Classic = deep shadow, restrained golden glow.
+    // (White mode removed completely in v1.2.4.)
+    // Mode values come from Palette.floorMode().
+    static final int MODE_NAVY = 0, MODE_DARK = 1;
     private static int sheen(int mode, int navy) {
-        return mode == MODE_WHITE ? navy * 52 / 100 : mode == MODE_DARK ? navy * 62 / 100 : navy;
+        return mode == MODE_DARK ? navy * 62 / 100 : navy;
     }
     private static int shadow(int mode, int navy) {
-        return mode == MODE_WHITE ? navy * 58 / 100 : mode == MODE_DARK ? Math.min(240, navy * 128 / 100) : navy;
+        return mode == MODE_DARK ? Math.min(240, navy * 128 / 100) : navy;
     }
     private static int shadowColour(int mode) {
-        return mode == MODE_WHITE ? 0xFF43483F : 0xFF000000;
+        return 0xFF000000;
     }
     private static int reflAlpha(int mode) {
-        return mode == MODE_WHITE ? 22 : mode == MODE_DARK ? 34 : 40;
+        return mode == MODE_DARK ? 34 : 40;
     }
 
     /** Soft elliptical radial pool centred (cx,cy), radii (rx,ry),

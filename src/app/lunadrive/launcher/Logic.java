@@ -541,12 +541,24 @@ final class Logic {
 
     /** Floor sheen colour from the theme accent: NaviBar blue gets
         its teal (blend of the bar gradient end toward the lit-dot
-        cyan), Classic gets its own accent (golden dark, olive
-        light) — never teal on the golden Classic. Pure ARGB math
+        cyan), Classic gets its own golden accent — never teal on
+        the golden Classic. Pure ARGB math
         so it is unit-testable. */
     static int floorColour(int gradB, int lit, int accent) {
         if (gradB != 0) return blend(gradB, lit, 0.38f);
         return blend(accent, 0xFF000000, 0.35f);
+    }
+
+    /** Light button (v1.2.4): navy (1) <-> Classic dark (0) only.
+        White mode is gone; there is no third stop. */
+    static int nextTheme(int theme) { return theme == 1 ? 0 : 1; }
+
+    /** v1.2.4 migration: a saved white/light look (Classic theme with
+        the old "light manual" flag) becomes NaviBar blue; every other
+        saved theme is kept, clamped to the two that exist. */
+    static int migratedTheme(int theme, boolean wasWhite) {
+        if (wasWhite) return 1;
+        return theme == 0 ? 0 : 1;
     }
 
     static int blend(int a, int b, float k) {

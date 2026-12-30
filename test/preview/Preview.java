@@ -20,7 +20,7 @@ public class Preview {
         Context.P.m.put("set up", true);
         int hour = java.time.LocalTime.now().getHour();
         Context.P.m.put("day", hour >= 7 && hour < 18);
-        Context.P.m.put("light", false);
+        Context.P.m.put("theme", 1);
         Logic.units = Logic.METRIC;
         Fuel.here = true;
         Fuel.m = new HashMap<>();
@@ -145,9 +145,9 @@ public class Preview {
 
     static void looks() throws Exception {
         turned();
-        base(); Context.P.m.put("light", true); Context.P.m.put("car colour", 5); shot("light", 1280, 660);
+        base(); Context.P.m.put("theme", 0); Context.P.m.put("car colour", 5); shot("classic-dark", 1280, 660);
         base(); drive(46, 12.3); shot("driving", 1280, 660);
-        base(); Fuel.here = false; Context.P.m.put("light", true); Context.P.m.put("car shape", 1); Context.P.m.put("car colour", 4); shot("no-fuel-log", 1280, 660);
+        base(); Fuel.here = false; Context.P.m.put("theme", 0); Context.P.m.put("car shape", 1); Context.P.m.put("car colour", 4); shot("no-fuel-log", 1280, 660);
         base(); cng(6.4); shot("cng", 1280, 660);
         base(); cng(6.4); Fuel.m.put("litres_known", 0); shot("cng-upright", 720, 1280);
         base(); cng(1.5); Context.P.m.put("units", Logic.US); shot("cng-low-miles", 1024, 600);

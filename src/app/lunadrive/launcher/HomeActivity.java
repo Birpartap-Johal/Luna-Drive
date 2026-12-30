@@ -116,6 +116,7 @@ public class HomeActivity extends Activity {
         Diag.init(this);
         migrateV120();
         migrateV121();
+        migrateV124();
         media = new Media(this, this::showMedia);
         if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
         fuel = Fuel.saved(this);
@@ -211,7 +212,7 @@ public class HomeActivity extends Activity {
     private void migrateV120() {
         if (Store.prefs(this).getBoolean("v120", false)) return;
         Store.prefs(this).edit()
-                .putInt("theme", 1).putBoolean("light manual", false)
+                .putInt("theme", 1)
                 .putBoolean("welcome chime", true)
                 .putBoolean("welcome music", false)
                 .putBoolean("welcome anim", true)
@@ -234,6 +235,20 @@ public class HomeActivity extends Activity {
         }
         e.putBoolean("v121", true).apply();
         Diag.log("Luna Drive v1.2.1: sheets back to Car Home left side, built-in picker extras removed");
+    }
+
+    /** One-time v1.2.4 migration (Johal, 30 Dec 2026): white/light
+        mode removed completely. A saved white look (Classic theme +
+        old "light manual" flag) switches to NaviBar blue; the flag
+        itself is deleted so no white path can be reached again. */
+    private void migrateV124() {
+        if (Store.prefs(this).getBoolean("v124", false)) return;
+        boolean wasWhite = Store.prefs(this).getInt("theme", 1) == 0
+                && Store.prefs(this).getBoolean("light manual", false);
+        int theme = Logic.migratedTheme(Store.prefs(this).getInt("theme", 1), wasWhite);
+        Store.prefs(this).edit().putInt("theme", theme)
+                .remove("light manual").putBoolean("v124", true).apply();
+        Diag.log("Luna Drive v1.2.4: white mode removed" + (wasWhite ? ", was white -> NaviBar blue" : ""));
     }
 
     /** Standing vs moving for the left panel, with hysteresis so GPS
@@ -263,7 +278,7 @@ public class HomeActivity extends Activity {
         hideWelcomeAnim();
         closeSheet();
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
-        Palette pal = p != null ? p : new Palette(wantLight(), Store.prefs(this).getInt("theme", 1));
+        Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
                 pal.floorColour(), pal.floorMode(), carHomeBox(), this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -496,7 +511,6 @@ public class HomeActivity extends Activity {
             if (animRunning()) return; // Dashboard redraws under the fading
                                        // ground stall the glide on the vendor
                                        // GPU; updates resume when it lands.
-            if (p.gradA == 0 && wantLight() != p.light) rebuild(); // NaviBar blue is always dark; without this guard it rebuilt every second.
             showCar();
             if (Install.percent >= 0 || Auto.NAME.equals(sheetName) || "Settings".equals(sheetName)) showAuto();
             long t = SystemClock.elapsedRealtime();
@@ -551,11 +565,6 @@ public class HomeActivity extends Activity {
         if (!Store.prefs(this).contains("lat")) return null;
         return new double[] {Store.prefs(this).getFloat("lat", 0), Store.prefs(this).getFloat("lon", 0)};
     }
-
-    /** Dark by default, never auto (Johal, 29 Dec 2026): the day palette
-        used to take over in the morning. The Light button on the home screen
-        is the only way to light mode, and it stays as he left it. */
-    private boolean wantLight() { return Store.prefs(this).getBoolean("light manual", false); }
 
     /** One speed-warning threshold for both the red speed and the beep.
         Falls back to the old overspeed pref (default 100) until first set. */
@@ -643,7 +652,7 @@ public class HomeActivity extends Activity {
     }
 
     private void build() {
-        p = new Palette(wantLight(), Store.prefs(this).getInt("theme", 1));
+        p = new Palette(Store.prefs(this).getInt("theme", 1));
         sheet = null;
         sheetName = null;
         root = new FrameLayout(this);
@@ -652,7 +661,7 @@ public class HomeActivity extends Activity {
             GradientDrawable rg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {p.gradA, p.gradB});
             root.setBackground(rg);
         } else root.setBackgroundColor(p.bg);
-        frame.setBackgroundColor(p.light ? Color.BLACK : p.bg);
+        frame.setBackgroundColor(p.bg);
 
         // The car, the meter around it, and three figures.
         int w = grid.at[Logic.CAR][2], h = grid.at[Logic.CAR][3];
@@ -752,13 +761,12 @@ public class HomeActivity extends Activity {
         appButton(apps, 1, Apps.MUSIC, "Music", R.drawable.ic_music);
         appButton(apps, 2, Apps.THIRD, fuelLog ? "Fuel log" : "EQ", fuelLog ? R.drawable.ic_pump : R.drawable.ic_eq);
         appButton(apps, 3, Apps.BLUETOOTH, "Bluetooth", R.drawable.ic_bluetooth);
-        shortcut(apps, 4, p.light ? "Dark" : "Light", p.light ? R.drawable.ic_moon : R.drawable.ic_sun, () -> {
-            // Johal, 29 Dec 2026: one button cycles all three looks —
-            // NaviBar blue -> Classic golden-on-black -> Classic white ->
-            // back to NaviBar blue.
-            if (p.gradA != 0) Store.prefs(this).edit().putInt("theme", 0).putBoolean("light manual", false).apply();
-            else if (!p.light) Store.prefs(this).edit().putBoolean("light manual", true).apply();
-            else Store.prefs(this).edit().putInt("theme", 1).putBoolean("light manual", false).apply();
+        shortcut(apps, 4, "Light", R.drawable.ic_sun, () -> {
+            // Johal, 30 Dec 2026: white mode removed completely —
+            // the Light button toggles NaviBar blue <-> Classic
+            // golden-on-black, nothing else.
+            int cur = Store.prefs(this).getInt("theme", 1);
+            Store.prefs(this).edit().putInt("theme", Logic.nextTheme(cur)).apply();
             rebuild();
         });
         shortcut(apps, 5, "All apps", R.drawable.ic_apps, () -> { if (sheet != null) closeSheet(); else openApps(); });
@@ -1165,7 +1173,7 @@ public class HomeActivity extends Activity {
 
     private void openFuel(String page) {
         fuelRead = 0; // Something may have been added, so ask again on the way back.
-        Intent i = new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(Apps.FUEL, "app.fuellog.MainActivity")).putExtra("dark", !p.light);
+        Intent i = new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(Apps.FUEL, "app.fuellog.MainActivity")).putExtra("dark", true);
         if (page != null) i.putExtra("open", page);
         if (!go(i)) say("Fuel log isn't installed");
     }
@@ -1353,7 +1361,7 @@ public class HomeActivity extends Activity {
         });
         int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));
         setting(list, "Appearance", "Classic, or blue to match the factory bar", Palette.THEMES[theme], () -> {
-            Store.prefs(this).edit().putInt("theme", (theme + 1) % Palette.THEMES.length).apply();
+            Store.prefs(this).edit().putInt("theme", Logic.nextTheme(theme)).apply();
             rebuild(); // Keeps Settings open so the change is visible at once.
         });
         String maps = Apps.maps(this);
