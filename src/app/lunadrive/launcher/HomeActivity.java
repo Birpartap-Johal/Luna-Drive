@@ -89,6 +89,16 @@ public class HomeActivity extends Activity {
         screen on throughout never sees it. */
     private View cover;
     private boolean coverHeld;
+    /** v1.2.5 home-flash fix: when we paused and whether the screen
+        was already dark, plus the wake/cold-boot grace deadline.
+        onResume can run before the SCREEN_ON/BOOT greeting arrives;
+        uncovering then flashed the dashboard before the S logo. */
+    private long pausedAt;
+    private boolean pausedScreenDark;
+    private long resumeAt;
+    private long coverBaseAt;
+    private boolean animFirstFrameSeen;
+    private final Runnable uncoverCheck = () -> decideCover("grace-end");
     private android.graphics.Bitmap hero;
     private android.graphics.Bitmap ownCar;
     private long ownCarStamp = -1;
@@ -106,6 +116,14 @@ public class HomeActivity extends Activity {
     // ---- Life ----
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // No window transition and no preview snapshot: the first
+        // visible frame is the dark cover / S logo, never a retained
+        // home-screen frame (Johal, v1.2.5).
+        overridePendingTransition(0, 0);
+        getWindow().setWindowAnimations(0);
+        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF0A0D16));
+        getWindow().getDecorView().setBackgroundColor(0xFF0A0D16);
+        Welcome.trace("create");
         bold = font("barlow_semibold.ttf", "sans-serif-medium");
         medium = font("barlow_medium.ttf", "sans-serif-medium");
         figures = font("barlow_semicondensed.ttf", "sans-serif-condensed");
@@ -161,11 +179,54 @@ public class HomeActivity extends Activity {
         else if ("Settings".equals(open)) openSettings();
         else if (Auto.NAME.equals(open)) openAuto();
         maybeShowPendingAnim();
-        if (welcomeAnim == null && !Welcome.hasPendingAnim()) removeCover();
+        decideCover("fit");
+    }
+
+    /** Uncover only when no greeting can still be on its way.
+        v1.2.5: onResume/fit used to uncover immediately when no
+        animation was pending YET — but on wake the SCREEN_ON
+        broadcast (and on cold boot, BOOT_COMPLETED) can arrive
+        after resume/first layout, so the dashboard flashed before
+        greet() attached the animation. Now a wake/cold-boot resume
+        holds the dark cover for Logic.coverGraceMs; the greeting,
+        when it lands, attaches the animation over the cover. A
+        quick return with the screen on throughout uncovers at
+        once. While the animation runs the cover stays UNDER it
+        until its first frame is drawn. */
+    private void decideCover(String where) {
+        if (animRunning()) {
+            // Cover only until the animation's first frame; after
+            // that it would block the dashboard fade-in (v1.2.3).
+            if (!animFirstFrameSeen) holdCover(); else removeCover();
+            return;
+        }
+        if (Welcome.hasPendingAnim()) { holdCover(); return; }
+        boolean decided = Welcome.greetDecidedSince(pausedAt);
+        boolean wake = !decided && (Welcome.armed(this) || pausedScreenDark
+                || Welcome.screenOffSince(pausedAt));
+        long grace = Logic.coverGraceMs(Welcome.pref(this, "welcome anim"),
+                Store.prefs(this).getBoolean("muted", false),
+                wake, !decided && Welcome.bootGreetPending(this));
+        if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
+        long base = coverBaseAt;
+        long left = base + grace - SystemClock.elapsedRealtime();
+        if (grace > 0 && left > 0) {
+            holdCover();
+            main.removeCallbacks(uncoverCheck);
+            main.postDelayed(uncoverCheck, left);
+            Welcome.trace("cover-grace-" + where);
+            return;
+        }
+        if (coverHeld) {
+            removeCover();
+            coverBaseAt = 0;
+            Diag.log("Intro trace[" + Welcome.drainTrace() + "] uncovered=" + where);
+        }
     }
 
     private void holdCover() {
         if (frame == null || cover == null) return;
+        if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
         if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
         frame.addView(cover, new FrameLayout.LayoutParams(
@@ -174,6 +235,7 @@ public class HomeActivity extends Activity {
     }
 
     private void removeCover() {
+        if (coverHeld) Welcome.trace("cover-removed");
         coverHeld = false;
         if (cover != null && cover.getParent() != null)
             ((ViewGroup) cover.getParent()).removeView(cover);
@@ -280,10 +342,28 @@ public class HomeActivity extends Activity {
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
         Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
-                pal.floorColour(), pal.floorMode(), carHomeBox(), this::hideWelcomeAnim);
+                pal.floorColour(), pal.floorMode(), carHomeBox(),
+                () -> { Welcome.animFinished(); hideWelcomeAnim(); });
+        // Sound follows the picture (Johal, v1.2.5): chime on the
+        // first drawn frame (logo there), voice as the car fades in.
+        // The dark cover stays UNDER the animation until that first
+        // frame is actually drawn — removing it at attach left a
+        // dashboard frame on the vendor compositor.
+        animFirstFrameSeen = false;
+        welcomeAnim.firstFrame = () -> {
+            animFirstFrameSeen = true;
+            Welcome.trace("anim-first-frame");
+            Welcome.logoShown();
+            main.post(this::removeCover);
+        };
+        welcomeAnim.carIn = () -> {
+            Welcome.trace("anim-car-in");
+            Welcome.carShown();
+        };
+        holdCover();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
-        removeCover(); // Animation ground is opaque; cover has done its job.
+        Welcome.trace("anim-attached");
     }
 
     private void maybeShowPendingAnim() {
@@ -396,6 +476,9 @@ public class HomeActivity extends Activity {
         super.onResume();
         hideStatusBar();
         visible = true;
+        resumeAt = SystemClock.elapsedRealtime();
+        coverBaseAt = 0;
+        Welcome.trace("resume");
         Welcome.resumed(this);
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
@@ -440,11 +523,15 @@ public class HomeActivity extends Activity {
             animPausedAt = 0;
         }
         maybeShowPendingAnim();
-        if (welcomeAnim == null && !Welcome.hasPendingAnim()) removeCover();
+        decideCover("resume"); // v1.2.5: never uncover ahead of a wake greeting
     }
 
     @Override protected void onPause() {
         visible = false;
+        pausedAt = SystemClock.elapsedRealtime();
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        pausedScreenDark = pm != null && !pm.isInteractive();
+        Welcome.trace("pause");
         // Reverse camera / anything else wins instantly while paused
         // (it covers us), but the animation is KEPT, not killed
         // (v1.2.3 glide fix): v1.2.2 removed it on any pause, so a
@@ -1319,6 +1406,18 @@ public class HomeActivity extends Activity {
     // ---- Settings, which is also the first thing a new user sees ----
     private int settingY;
 
+    /** Grouped sections (Johal, 30 Dec 2026): the intro sound rows
+        looked scattered among unrelated rows. Welcome intro first,
+        all of it together — animation, chime, voice, background
+        music, interval — then Appearance, Driving, System. */
+    private void section(FrameLayout in, String title) {
+        int w = grid.at[Logic.SHEET][2], y = settingY;
+        TextView t = text(in, title.toUpperCase(Locale.ROOT), 32, y + 22, w - 64, 34, 22, bold, p.accent, Gravity.START);
+        t.setLetterSpacing(0.14f);
+        line(in, 32, y + 62, w - 64, 2);
+        settingY += 70;
+    }
+
     private void openSettings() {
         ScrollView old = sheet == null || !"Settings".equals(sheetName) ? null : sheet.findViewWithTag("list");
         int at = old == null ? 0 : old.getScrollY();
@@ -1327,20 +1426,44 @@ public class HomeActivity extends Activity {
         scroll.setTag("list");
         scroll.addView(list);
         settingY = 0;
-        android.content.pm.ResolveInfo home = getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
-        boolean isHome = home != null && home.activityInfo.packageName.equals(getPackageName());
-        setting(list, "Location", "For speed, distance and local weather", located() ? "On" : "Allow", () -> {
-            asked = SystemClock.elapsedRealtime();
-            if (!located()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
+
+        // ---- Welcome intro: everything about the greeting, together ----
+        section(list, Logic.SETTINGS_SECTIONS[0]);
+        setting(list, "Welcome animation", "Suzuki S logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("welcome anim", !Welcome.pref(this, "welcome anim")).apply();
+            openSettings();
         });
-        setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
-        setting(list, "Home screen", "Open Luna Drive when the display starts", isHome ? "On" : "Choose", () -> { if (!go(new Intent(Settings.ACTION_HOME_SETTINGS)) && !go(new Intent(Settings.ACTION_SETTINGS))) say("Press the home button and choose Luna Drive"); });
-        setting(list, Auto.NAME, "Maps, music and calls from an Android phone", Auto.on(this) ? "On" : "Set up", this::openAuto);
+        setting(list, "Welcome chime", "Plays only while the Suzuki S logo is there", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("welcome chime", !Welcome.pref(this, "welcome chime")).apply();
+            openSettings();
+        });
+        setting(list, "Welcome voice", "Starts as the car fades in", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
+        setting(list, "Background music", "Under the welcome voice \u2014 your track soon", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("welcome music", !Welcome.pref(this, "welcome music")).apply();
+            openSettings();
+        });
+        setting(list, "Welcome interval", "Screen must be off at least this long", Welcome.intervalLabel(this), () -> {
+            int cur = Welcome.intervalMinutes(this), i = 0;
+            while (i < Welcome.INTERVALS.length - 1 && Welcome.INTERVALS[i] != cur) i++;
+            Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
+            openSettings();
+        });
+
+        // ---- Appearance: theme and the car picture ----
+        section(list, Logic.SETTINGS_SECTIONS[1]);
+        int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));
+        setting(list, "Appearance", "Classic, or blue to match the factory bar", Palette.THEMES[theme], () -> {
+            Store.prefs(this).edit().putInt("theme", Logic.nextTheme(theme)).apply();
+            rebuild(); // Keeps Settings open so the change is visible at once.
+        });
         int shape = Store.prefs(this).getInt("car shape", 0);
         if (shape >= CarArt.SHAPE.length) shape = 0; // Corrupted pref must not crash Settings.
         int colourPref = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1)));
         final int shapeShown = shape;
         setting(list, "Your car", "Shape and colour, or your own picture", shapeShown == -1 ? "Your picture" : shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
+
+        // ---- Driving ----
+        section(list, Logic.SETTINGS_SECTIONS[2]);
         setting(list, "Units", "Fuel log itself always uses km, litres and kg", Logic.UNITS[Logic.units], () -> {
             Logic.units = (Logic.units + 1) % Logic.UNITS.length;
             Store.prefs(this).edit().putInt("units", Logic.units).putBoolean("units chosen", true).remove("limit").remove("overspeed").apply();
@@ -1359,11 +1482,6 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("limit", next).putInt("overspeed", next).apply();
             openSettings();
         });
-        int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));
-        setting(list, "Appearance", "Classic, or blue to match the factory bar", Palette.THEMES[theme], () -> {
-            Store.prefs(this).edit().putInt("theme", Logic.nextTheme(theme)).apply();
-            rebuild(); // Keeps Settings open so the change is visible at once.
-        });
         String maps = Apps.maps(this);
         setting(list, "Maps app", "Used by Map, Work, Home and nearby places", maps == null ? "Choose" : Apps.name(this, maps), () -> openPicker("Maps app", a -> {
             Store.prefs(this).edit().putString("maps", Apps.pkg(a.id)).apply();
@@ -1371,27 +1489,20 @@ public class HomeActivity extends Activity {
             fitTag();
             openSettings();
         }));
-        setting(list, "Welcome voice", "Plays when the screen turns on", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
-        setting(list, "Welcome interval", "Screen must be off at least this long", Welcome.intervalLabel(this), () -> {
-            int cur = Welcome.intervalMinutes(this), i = 0;
-            while (i < Welcome.INTERVALS.length - 1 && Welcome.INTERVALS[i] != cur) i++;
-            Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
-            openSettings();
-        });
-        updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
-        setting(list, "Welcome animation", "Suzuki S logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome anim", !Welcome.pref(this, "welcome anim")).apply();
-            openSettings();
-        });
-        setting(list, "Welcome chime", "The longer chime as the car comes in", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome chime", !Welcome.pref(this, "welcome chime")).apply();
-            openSettings();
-        });
-        setting(list, "Background music", "Under the welcome voice", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("welcome music", !Welcome.pref(this, "welcome music")).apply();
-            openSettings();
-        });
         setting(list, "Trip history", "Each drive: when, how long, how far", "Open", this::openTripHistory);
+
+        // ---- System ----
+        section(list, Logic.SETTINGS_SECTIONS[3]);
+        setting(list, "Location", "For speed, distance and local weather", located() ? "On" : "Allow", () -> {
+            asked = SystemClock.elapsedRealtime();
+            if (!located()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
+        });
+        setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
+        android.content.pm.ResolveInfo home = getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        boolean isHome = home != null && home.activityInfo.packageName.equals(getPackageName());
+        setting(list, "Home screen", "Open Luna Drive when the display starts", isHome ? "On" : "Choose", () -> { if (!go(new Intent(Settings.ACTION_HOME_SETTINGS)) && !go(new Intent(Settings.ACTION_SETTINGS))) say("Press the home button and choose Luna Drive"); });
+        setting(list, Auto.NAME, "Maps, music and calls from an Android phone", Auto.on(this) ? "On" : "Set up", this::openAuto);
+        updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
         setting(list, "Music diagnostics", "What the music buttons tried. For a screenshot", "Open", this::openDiag);
         setting(list, "About and privacy", "What leaves this display, and credits", "Open", this::openAbout);
         list.setMinimumHeight(px(settingY));

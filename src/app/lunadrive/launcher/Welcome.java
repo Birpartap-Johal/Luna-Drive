@@ -57,6 +57,36 @@ final class Welcome {
     private static final String LAST_GREET = "last greet elapsed";
     private static final String LAST_GREET_BOOT = "last greet boot";
     private static long lastScreenOn = -1;
+    private static long lastScreenOff = -1;
+    /** True if a screen-off was seen after t (elapsedRealtime). Lets
+        HomeActivity tell a wake resume (cover must wait for the
+        greeting) from a quick app-switch return (uncover at once). */
+    static boolean screenOffSince(long t) { return lastScreenOff > t; }
+    /** When greet/suppress was last decided; lets HomeActivity stop
+        holding the cover once a wake greeting is known suppressed
+        (interval/muted) instead of waiting out the grace. */
+    private static long greetDecidedAt = -1;
+    static boolean greetDecidedSince(long t) { return greetDecidedAt > t; }
+    /** One-line intro trace (v1.2.5): cover/anim/audio events with
+        elapsed offsets, flushed as a single Diag line at animation
+        finish or uncover — Diag.log commits prefs synchronously, so
+        logging each event live would stall the very frames being
+        measured. */
+    private static final StringBuilder TRACE = new StringBuilder();
+    private static long traceT0 = -1;
+    static synchronized void trace(String event) {
+        long now = SystemClock.elapsedRealtime();
+        if (traceT0 < 0 || now - traceT0 > 60000) { TRACE.setLength(0); traceT0 = now; }
+        if (TRACE.length() > 400) return;
+        if (TRACE.length() > 0) TRACE.append(' ');
+        TRACE.append(event).append('@').append(now - traceT0);
+    }
+    static synchronized String drainTrace() {
+        String s = TRACE.toString();
+        TRACE.setLength(0);
+        traceT0 = -1;
+        return s;
+    }
     /** HomeActivity registers this to show the welcome animation. */
     static Runnable animListener;
     /** Defaults (v1.2.0, Johal 30 Dec 2026): longer chime ON as the car
@@ -125,6 +155,7 @@ final class Welcome {
         if (awayMs >= m * 60000L) return true;
         Diag.log("Welcome suppressed (interval " + m + " min, off " +
                 (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + "): " + why);
+        greetDecidedAt = SystemClock.elapsedRealtime();
         return false;
     }
 
@@ -198,6 +229,7 @@ final class Welcome {
         fires while navigating with the screen already on. */
     private static void onScreenOn(Context app) {
         lastScreenOn = SystemClock.elapsedRealtime();
+        trace("screen-on");
         long off = Store.prefs(app).getLong(ARMED, 0);
         Store.prefs(app).edit().remove(ARMED).commit();
         String why = "screen on";
@@ -285,6 +317,8 @@ final class Welcome {
     }
 
     private static void arm(Context app, String why) {
+        lastScreenOff = SystemClock.elapsedRealtime();
+        trace("screen-off");
         Diag.init(app);
         if (Store.prefs(app).getLong(ARMED, 0) != 0) return; // Keep the first off time.
         // commit, not apply: power may be cut right after this. Clearing the
@@ -311,6 +345,20 @@ final class Welcome {
         return true;
     }
 
+    /** Could a cold-boot greeting still arrive (BOOT_COMPLETED lagging
+        first layout)? True only early in a boot where nothing has
+        greeted yet and the intro is not muted/all-off. HomeActivity
+        holds the dark cover for Logic.coverGraceMs meanwhile, so
+        the dashboard never flashes before the S logo (v1.2.5). */
+    static boolean bootGreetPending(Context c) {
+        if (SystemClock.elapsedRealtime() > 180000) return false;
+        if (!pref(c, "welcome anim") || Store.prefs(c).getBoolean("muted", false)) return false;
+        int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        long last = Store.prefs(c).getLong(LAST_GREET, -1);
+        int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
+        return !(lastBoot == boot && last >= 0 && last <= 180000);
+    }
+
     /** Play the greeting, unless off or muted. The reason is logged either way,
         so a screenshot of Music diagnostics shows what fired it. */
     private static void greet(Context c, String why) { greet(c, why, false); }
@@ -335,6 +383,13 @@ final class Welcome {
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
         Diag.log("Welcome greeting: " + why);
+        greetDecidedAt = now;
+        trace("greet");
+        // Arm the intro audio BEFORE the animation attaches, so its
+        // first-frame (logo) and car-in callbacks find it waiting:
+        // chime with the logo, voice as the car fades in (v1.2.5).
+        beginAudio(c, pref(c, "welcome anim"),
+                () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
         if (pref(c, "welcome anim")) {
             requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
             // Synchronous on the main thread: posting let the home
@@ -346,58 +401,146 @@ final class Welcome {
             }
             else Diag.log("Welcome: animation pending (no home screen yet)");
         }
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+    }
+
+    /** Intro audio (Johal, 30 Dec 2026): the chime plays ONLY while
+        the S logo is there — it starts on the animation's first
+        drawn frame — and the welcome voice starts as the car fades
+        in, over the chime's ducked tail, not after the chime ends.
+        Background music (off until Johal finds his track; its
+        Settings row is ready) fades in under the voice and out
+        after it. Each part has its own Settings toggle. The voice
+        is the bundled recording unless Johal picked his own file /
+        TTS / off. MediaPlayer.create() prepares synchronously and
+        can block on the Topway unit, so prepare/play is off-main
+        (on-main stalls froze the glide, v1.2.1). */
+    private static Audio audio;
+
+    private static final class Audio {
+        final Context c;
+        final Runnable failed;
+        final Handler main = new Handler(Looper.getMainLooper());
+        AudioManager am;
+        AudioAttributes attrs;
+        AudioFocusRequest focus;
+        MediaPlayer chime, bed;
+        boolean chimeStarted, voiceStarted, finished;
+        Audio(Context c, Runnable failed) { this.c = c; this.failed = failed; }
+
+        boolean audible() {
             PowerManager pm = c.getSystemService(PowerManager.class);
-            if (pm != null && !pm.isInteractive())
-                Diag.log("Welcome: greeting dropped, screen went back off before playing");
-            else if (!Store.prefs(c).getBoolean("muted", false))
-                play(c, () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
-            else Diag.log("Welcome: greeting dropped before playing (muted)");
-        }, pref(c, "welcome anim") ? WelcomeAnim.CAR_IN_START : 1200); // Chime starts as the car fades in (S logo first, no interval).
-    }
-
-    /** Luna Drive audio sequence (Johal's spec): longer chime as the car comes in, then
-        background music fades in (off by default), welcome voice, music
-        fades out. Each part has its own Settings toggle. The voice is the
-        bundled recording unless Johal picked his own file / TTS / off. */
-    static void play(Context c, Runnable failed) {
-        // MediaPlayer.create() prepares synchronously and can block
-        // for seconds on the Topway unit; on the main thread that
-        // stalled the welcome animation mid-glide (v1.2.1: car
-        // centre, then home, no slide). Prepare/play off-main;
-        // completion callbacks land on the main looper.
-        new Thread(() -> playInner(c, failed), "welcome-audio").start();
-    }
-
-    private static void playInner(Context c, Runnable failed) {
-        migrateIntroSound(c);
-        AudioManager am = c.getSystemService(AudioManager.class);
-        AudioAttributes a = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
-        AudioFocusRequest f = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(a).build();
-        am.requestAudioFocus(f);
-        Handler main = new Handler(Looper.getMainLooper());
-        boolean chime = pref(c, "welcome chime"), music = pref(c, "welcome music");
-        MediaPlayer[] bed = new MediaPlayer[1];
-        Runnable voice = () -> {
-            if (music) {
-                bed[0] = MediaPlayer.create(c, R.raw.music_bed);
-                if (bed[0] != null) { bed[0].setVolume(0f, 0f); bed[0].start(); fade(bed[0], 0f, 0.45f, 900); }
-            }
-            main.postDelayed(() -> playVoiceOffMain(c, a, am, f, failed, () -> {
-                if (bed[0] != null) { fade(bed[0], 0.45f, 0f, 1200); main.postDelayed(() -> { try { bed[0].release(); } catch (RuntimeException ignored) {} }, 1300); }
-                else am.abandonAudioFocusRequest(f);
-            }), music ? 700 : 0);
-        };
-        if (chime) {
-            MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
-            if (ch != null) {
-                ch.setOnCompletionListener(x -> { x.release(); voice.run(); });
-                ch.setOnErrorListener((x, w, e) -> { x.release(); voice.run(); return true; });
-                ch.start();
-                return;
-            }
+            return (pm == null || pm.isInteractive())
+                    && !Store.prefs(c).getBoolean("muted", false);
         }
-        voice.run();
+        void focus() {
+            if (am != null) return;
+            am = c.getSystemService(AudioManager.class);
+            attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs).build();
+            am.requestAudioFocus(focus);
+        }
+        /** Logo on screen: chime now, and only now. */
+        synchronized void logoShown() {
+            if (chimeStarted || finished) return;
+            chimeStarted = true;
+            trace("chime");
+            if (!pref(c, "welcome chime") || !audible()) return;
+            new Thread(() -> {
+                focus();
+                MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
+                if (ch == null) return;
+                synchronized (Audio.this) {
+                    if (finished) { ch.release(); return; }
+                    chime = ch;
+                }
+                ch.setOnCompletionListener(x -> { x.release(); synchronized (Audio.this) { if (chime == x) chime = null; } });
+                ch.setOnErrorListener((x, w, e) -> { x.release(); return true; });
+                ch.start();
+            }, "welcome-chime").start();
+        }
+        /** Car fading in: voice now, chime ducked under it. */
+        synchronized void carShown() {
+            if (voiceStarted || finished) return;
+            voiceStarted = true;
+            trace("voice");
+            if (!audible()) { finish(); return; }
+            MediaPlayer ch;
+            synchronized (Audio.this) { ch = chime; }
+            if (ch != null) fade(ch, 1f, 0.3f, 250); // voice over the tail
+            boolean music = pref(c, "welcome music");
+            new Thread(() -> {
+                focus();
+                if (music) {
+                    bed = MediaPlayer.create(c, R.raw.music_bed);
+                    if (bed != null) { bed.setVolume(0f, 0f); bed.start(); fade(bed, 0f, 0.45f, 900); }
+                }
+                if (choice(c) == OFF) {
+                    // No voice: bed (if on) plays briefly, then out.
+                    main.postDelayed(this::finish, music ? 4000 : 0);
+                    return;
+                }
+                playVoiceOffMain(c, attrs, am, focus, failed, this::finish);
+            }, "welcome-voice-start").start();
+        }
+        synchronized void finish() {
+            if (finished) return;
+            finished = true;
+            trace("audio-done");
+            MediaPlayer b = bed;
+            bed = null;
+            if (b != null) {
+                fade(b, 0.45f, 0f, 1200);
+                main.postDelayed(() -> { try { b.release(); } catch (RuntimeException ignored) {} }, 1300);
+            }
+            if (am != null && focus != null) am.abandonAudioFocusRequest(focus);
+            if (audio == this) audio = null;
+        }
+    }
+
+    /** Arm intro audio for a greeting. With the animation on, the
+        animation's phase callbacks drive it (logoShown/carShown);
+        a fallback timer plays the same sequence if the animation
+        never attaches (no home screen yet, vendor weirdness), so
+        the greeting is never silently lost. Without the animation,
+        chime now and voice at the car-in offset. */
+    private static void beginAudio(Context c, boolean animExpected, Runnable failed) {
+        Audio a = new Audio(c.getApplicationContext(), failed);
+        audio = a;
+        Handler main = new Handler(Looper.getMainLooper());
+        if (animExpected) {
+            main.postDelayed(() -> {
+                if (audio == a && !a.chimeStarted) {
+                    Diag.log("Welcome: animation never showed, playing intro sound anyway");
+                    a.logoShown();
+                    main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS);
+                }
+            }, 4000);
+        } else {
+            a.logoShown();
+            main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS);
+        }
+    }
+
+    /** Animation phase callbacks, wired by HomeActivity. */
+    static void logoShown() { Audio a = audio; if (a != null) a.logoShown(); }
+    static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
+    /** Animation ended (complete/tap/pause): if the car phase was
+        skipped, the voice still starts; the chime is left to ring
+        out ducked under it. */
+    static void animFinished() {
+        Audio a = audio;
+        // Only if the logo actually showed: a replaced/never-shown
+        // animation must not fire the next greeting's audio early —
+        // its own phase callbacks (or the fallback timer) will.
+        if (a == null || !a.chimeStarted) return;
+        if (!a.voiceStarted) a.carShown();
+    }
+
+    /** Settings preview: same sequence, immediately. */
+    static void play(Context c, Runnable failed) {
+        beginAudio(c, false, failed);
     }
 
     private static void fade(MediaPlayer p, float from, float to, long ms) {
@@ -419,6 +562,7 @@ final class Welcome {
     }
 
     private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
+        if (choice(c) == OFF) { done.run(); return; } // v1.2.5: Off means no voice, even with chime/music on
         if (choice(c) == OWN && file(c).exists()) {
             MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(file(c)), null, a, am.generateAudioSessionId());
             if (p == null) { Diag.log("Welcome: recording file would not play"); if (failed != null) failed.run(); done.run(); return; }

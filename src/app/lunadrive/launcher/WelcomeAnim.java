@@ -45,8 +45,10 @@ final class WelcomeAnim extends View {
     static final long SHINE_END = 1200;
     static final long LOGO_OUT_START = 1250; // S fades out
     static final long LOGO_OUT_END = 1700;
-    static final long CAR_IN_START = 1400;   // car fades in at centre;
-                                             // chime starts here (Welcome)
+    static final long CAR_IN_START = Logic.INTRO_VOICE_AT_MS; // car fades
+                                             // in at centre; welcome voice
+                                             // starts here (Johal, v1.2.5).
+                                             // Chime starts at logo, t=0.
     static final long CAR_IN_END = 2350;
     static final long GLIDE_START = 2650;    // centre -> home, one motion
     static final long GLIDE_END = 4450;      // 1.8s glide, generous on weak units      // landed in home position
@@ -60,6 +62,13 @@ final class WelcomeAnim extends View {
     private final int floorMode;
     private final RectF homeBox;
     private final Runnable done;
+    /** Phase callbacks (v1.2.5): firstFrame fires on the first drawn
+        frame (logo appearing — chime starts, dark cover can go);
+        carIn fires when the car starts fading in (welcome voice
+        starts). Sound is driven by what is actually on screen, so
+        a stalled frame clock keeps sound and picture together. */
+    Runnable firstFrame, carIn;
+    private boolean carInFired;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -149,7 +158,8 @@ final class WelcomeAnim extends View {
                 + " maxGlideStep=" + maxGlideStep
                 + " stalls=" + clock.stalls + " maxDelta=" + clock.maxDelta
                 + " phases(logo,car,glide,landed)=" + phaseAt[0] + "," + phaseAt[1]
-                + "," + phaseAt[2] + "," + phaseAt[3]);
+                + "," + phaseAt[2] + "," + phaseAt[3]
+                + " trace[" + Welcome.drainTrace() + "]");
         if (done != null) done.run();
     }
 
@@ -223,8 +233,14 @@ final class WelcomeAnim extends View {
         int W = getWidth(), H = getHeight();
         if (W <= 0 || H <= 0) return;
         long wall = SystemClock.elapsedRealtime();
-        if (firstFrameWall < 0) firstFrameWall = wall;
+        boolean first = firstFrameWall < 0;
+        if (first) firstFrameWall = wall;
         long t = clock.frame(wall);
+        if (first && firstFrame != null) firstFrame.run(); // logo is on screen now
+        if (!carInFired && t >= CAR_IN_START) {
+            carInFired = true;
+            if (carIn != null) carIn.run(); // car starts fading in now
+        }
         if (phaseAt[0] < 0) phaseAt[0] = wall - firstFrameWall;
         if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
         if (phaseAt[2] < 0 && t >= GLIDE_START) phaseAt[2] = wall - firstFrameWall;

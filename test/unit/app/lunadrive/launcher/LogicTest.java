@@ -338,4 +338,30 @@ public class LogicTest {
         assertFalse(Logic.holdCover(false, false, true, true, true));
         assertFalse(Logic.holdCover(true, true, true, true, true));
     }
+
+    @Test public void coverWaitsOutWakeGreetingRace() {
+        // v1.2.5: onResume can beat the SCREEN_ON greeting, so a wake
+        // resume holds the cover briefly; cold boot waits longer for
+        // BOOT_COMPLETED; quick app-switch return uncovers at once.
+        assertTrue(Logic.coverGraceMs(true, false, true, false) > 0);
+        assertTrue(Logic.coverGraceMs(true, false, false, true)
+                > Logic.coverGraceMs(true, false, true, false));
+        assertEquals(0, Logic.coverGraceMs(true, false, false, false));
+        assertEquals(0, Logic.coverGraceMs(false, false, true, true));
+        assertEquals(0, Logic.coverGraceMs(true, true, true, true));
+    }
+
+    @Test public void introSoundTiming() {
+        // Chime with the logo (t=0), voice as the car fades in.
+        assertEquals(0, Logic.INTRO_CHIME_AT_MS);
+        assertEquals(1400, Logic.INTRO_VOICE_AT_MS);
+        assertTrue(Logic.INTRO_VOICE_AT_MS > Logic.INTRO_CHIME_AT_MS);
+    }
+
+    @Test public void settingsSectionsGrouped() {
+        assertEquals("Welcome intro", Logic.SETTINGS_SECTIONS[0]);
+        assertEquals("Appearance", Logic.SETTINGS_SECTIONS[1]);
+        assertEquals("Driving", Logic.SETTINGS_SECTIONS[2]);
+        assertEquals("System", Logic.SETTINGS_SECTIONS[3]);
+    }
 }

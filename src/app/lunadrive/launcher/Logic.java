@@ -496,6 +496,38 @@ final class Logic {
         return animOn && !muted && (pendingAnim || armedScreenOff || coldBootDue);
     }
 
+    /** v1.2.5 (Johal: intro STILL flashes home before the S logo):
+        how long the dark cover stays up after resume/first layout
+        while a greeting may still be on its way. Root cause of the
+        remaining flash: on wake, onResume ran BEFORE the SCREEN_ON
+        broadcast (and before BOOT_COMPLETED on cold boot), saw no
+        pending animation yet, and uncovered the dashboard for the
+        frames until greet() fired and attached the animation. The
+        cover now waits out a short grace on any wake/cold-boot
+        resume; a quick return with the screen on throughout
+        (wakeMayGreet and coldBootMayGreet both false) still
+        uncovers at once, with no dark delay. */
+    static long coverGraceMs(boolean animOn, boolean muted,
+                             boolean wakeMayGreet, boolean coldBootMayGreet) {
+        if (!animOn || muted) return 0;
+        if (coldBootMayGreet) return 2500; // BOOT_COMPLETED can lag first layout
+        if (wakeMayGreet) return 700;      // SCREEN_ON broadcast vs onResume race
+        return 0;
+    }
+
+    // ---- Intro sound timing (Johal, 30 Dec 2026) ----
+    /** Chime plays ONLY while the S logo is there: it starts on the
+        animation's first drawn frame (logo fading in), not as the
+        car comes in. The welcome voice starts as the car fades in,
+        over the chime's tail (chime ducked), not after it ends. */
+    static final long INTRO_CHIME_AT_MS = 0;    // logo first frame
+    static final long INTRO_VOICE_AT_MS = 1400; // car fade-in start
+    /** Settings sections, in order (v1.2.5: intro sound rows were
+        scattered among unrelated rows; they now sit together under
+        Welcome intro, first, where Johal looks for them). */
+    static final String[] SETTINGS_SECTIONS = {
+            "Welcome intro", "Appearance", "Driving", "System" };
+
     // ---- Studio-floor grounding (v1.2.3, mockup B) ----
     /** Tyre contact points of the bundled Swift cutout, as fractions
         of the car box (x of width, y of height). The car sits in
