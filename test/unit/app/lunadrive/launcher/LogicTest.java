@@ -364,4 +364,54 @@ public class LogicTest {
         assertEquals("Driving", Logic.SETTINGS_SECTIONS[2]);
         assertEquals("System", Logic.SETTINGS_SECTIONS[3]);
     }
+
+    @Test public void widgetPopStagger() {
+        // v1.2.6: cards pop staggered, overshoot slightly, settle at 1.
+        assertEquals(Logic.POP_FROM_SCALE, Logic.popScale(0, 0), 0.001f);
+        assertEquals(0f, Logic.popAlpha(0, 0), 0.001f);
+        // Later cards have not started while the first is mid-pop.
+        assertEquals(Logic.POP_FROM_SCALE, Logic.popScale(100, 5), 0.001f);
+        // Overshoot: somewhere mid-pop the scale passes 1.0 gently.
+        boolean overshot = false;
+        for (long t = 0; t <= Logic.POP_DUR_MS; t += 16)
+            if (Logic.popScale(t, 0) > 1.0f && Logic.popScale(t, 0) < 1.03f) overshot = true;
+        assertTrue(overshot);
+        // All six done inside the 900ms budget, exactly settled.
+        long total = 5 * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
+        assertTrue(total < 900);
+        assertEquals(1f, Logic.popScale(total, 5), 0.001f);
+        assertEquals(1f, Logic.popAlpha(total, 5), 0.001f);
+    }
+
+    @Test public void carEntranceRiseScale() {
+        assertEquals(0.92f, Logic.entranceScale(0f), 0.001f);
+        assertEquals(1f, Logic.entranceScale(1f), 0.001f);
+        assertEquals(24f, Logic.entranceRisePx(0f), 0.001f);
+        assertEquals(0f, Logic.entranceRisePx(1f), 0.001f);
+        // Ease-out-back overshoots a touch, never wildly.
+        float peak = 0;
+        for (float v = 0; v <= 1; v += 0.01f) peak = Math.max(peak, Logic.easeOutBack(v));
+        assertTrue(peak > 1f && peak < 1.06f);
+        assertEquals(1f, Logic.easeOutBack(1f), 0.001f);
+    }
+
+    @Test public void badgeGlowPulseGentle() {
+        for (long t = 0; t < 3000; t += 16) {
+            float g = Logic.glowPulse(t);
+            assertTrue(g >= 0.7f && g <= 1.0f);
+        }
+    }
+
+    @Test public void animationStyleSetting() {
+        // Default (no saved pref -> ANIM_BOUNCY passed by caller) and
+        // any corrupted value fall back to Bouncy; Current is exact 0.
+        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(Logic.ANIM_BOUNCY));
+        assertEquals(Logic.ANIM_CURRENT, Logic.animStyle(Logic.ANIM_CURRENT));
+        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(99));
+        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(-1));
+        assertEquals(Logic.ANIM_CURRENT, Logic.nextAnimStyle(Logic.ANIM_BOUNCY));
+        assertEquals(Logic.ANIM_BOUNCY, Logic.nextAnimStyle(Logic.ANIM_CURRENT));
+        assertEquals("Current", Logic.ANIM_STYLES[Logic.ANIM_CURRENT]);
+        assertEquals("Bouncy", Logic.ANIM_STYLES[Logic.ANIM_BOUNCY]);
+    }
 }

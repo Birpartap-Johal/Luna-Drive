@@ -528,6 +528,62 @@ final class Logic {
     static final String[] SETTINGS_SECTIONS = {
             "Welcome intro", "Appearance", "Driving", "System" };
 
+    // ---- Entrance + widget pop (v1.2.6, bouncy animation only;
+    // sound/text unchanged per Johal) ----
+    /** Animation style setting (Johal): Current = v1.2.5 animation
+        exactly; Bouncy = glow badge + car rise/scale + widget pop.
+        Default Bouncy so he sees the new one on update; Current is
+        one tap away in Settings -> Welcome intro. Sound timing is
+        identical in both. */
+    static final int ANIM_CURRENT = 0, ANIM_BOUNCY = 1;
+    static final String[] ANIM_STYLES = {"Current", "Bouncy"};
+    static int animStyle(int saved) { return saved == ANIM_CURRENT ? ANIM_CURRENT : ANIM_BOUNCY; }
+    static int nextAnimStyle(int cur) { return animStyle(cur) == ANIM_BOUNCY ? ANIM_CURRENT : ANIM_BOUNCY; }
+    /** Dashboard cards pop in staggered as home settles (Johal:
+        "the widgets also has an pop animation"): each card scales
+        0.92 -> 1.0 with a slight overshoot and fades in, starting
+        POP_STAGGER_MS after the previous one. Six cards: last one
+        done at 5*60 + 480 = 780ms, under the 900ms budget. */
+    static final long POP_STAGGER_MS = 60;
+    static final long POP_DUR_MS = 480;
+    static final float POP_FROM_SCALE = 0.92f;
+
+    private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
+
+    /** Ease-out-back: fast rise, small overshoot past 1, settle.
+        Overshoot is gentle (s=1.2) so cards never look bouncy-cheap. */
+    static float easeOutBack(float v) {
+        v = clamp01(v);
+        float s = 1.2f, u = v - 1;
+        return 1 + (s + 1) * u * u * u + s * u * u;
+    }
+
+    /** Card scale at elapsed ms since the pop sequence started. */
+    static float popScale(long elapsedMs, int index) {
+        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (float) POP_DUR_MS);
+        return POP_FROM_SCALE + (1f - POP_FROM_SCALE) * easeOutBack(k);
+    }
+
+    /** Card alpha at elapsed ms: fades in over the first 60% of
+        its pop, fully opaque before the scale settles. */
+    static float popAlpha(long elapsedMs, int index) {
+        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (POP_DUR_MS * 0.6f));
+        return k * k * (3 - 2 * k); // smoothstep
+    }
+
+    /** Car entrance (v1.2.6): rises and grows into centre as it
+        fades in. Progress 0..1 (already eased by caller): rise
+        remaining in design px, scale factor. Ends exactly at the
+        centre box the glide starts from — no jump into the glide. */
+    static float entranceRisePx(float eased) { return 24f * (1f - clamp01(eased)); }
+    static float entranceScale(float eased) { return 0.92f + 0.08f * eased; }
+
+    /** Badge glow pulse: gentle breathing 0.72..1.0 over the logo
+        phase, never strobing. t in animation ms. */
+    static float glowPulse(long t) {
+        return 0.86f + 0.14f * (float) Math.sin(t / 340.0);
+    }
+
     // ---- Studio-floor grounding (v1.2.3, mockup B) ----
     /** Tyre contact points of the bundled Swift cutout, as fractions
         of the car box (x of width, y of height). The car sits in

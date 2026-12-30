@@ -50,9 +50,14 @@ final class Palette {
         golden, never teal on Classic. */
     int floorColour() { return Logic.floorColour(gradB, lit, accent); }
 
-    /** Which grounding profile (HeroArt MODE_*): the Light button
-        toggles NaviBar blue <-> Classic dark, and the
-        floor/shadow/reflection strengths differ per mode. */
+    /** Soft glow behind the S badge (v1.2.6): NaviBar cyan-teal,
+        Classic golden — theme-tinted, never white-hot. */
+    int glowColour() {
+        return gradA != 0 ? Logic.blend(lit, gradB, 0.45f) : accent;
+    }
+
+    /** Which grounding profile (HeroArt MODE_*): floor/shadow/
+        reflection strengths differ per Light mode. */
     int floorMode() {
         return gradA != 0 ? HeroArt.MODE_NAVY : HeroArt.MODE_DARK;
     }

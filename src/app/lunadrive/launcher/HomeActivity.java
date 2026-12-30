@@ -1,5 +1,6 @@
 package app.lunadrive.launcher;
 
+import android.animation.ValueAnimator;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ComponentName;
@@ -75,6 +76,13 @@ public class HomeActivity extends Activity {
     private View aqiStripe, wxPanel, weatherTile, muteTile;
     private FrameLayout sheet;
     private WelcomeAnim welcomeAnim;
+    /** Widget pop-in (v1.2.6): dashboard cards (all but the car
+        panel, whose landing geometry must not move) pop staggered
+        as home settles. popState: 0 idle, 1 armed (hidden under
+        the animation ground), 2 running, 3 done/settled. */
+    private final java.util.List<View> popCards = new java.util.ArrayList<>();
+    private ValueAnimator popAnimator;
+    private int popState;
     /** When the activity paused mid-animation (v1.2.3 glide fix):
         a transient pause (vendor overlay, reverse-camera check,
         system dialog) must not kill the glide and dump Johal on the
@@ -341,8 +349,9 @@ public class HomeActivity extends Activity {
         closeSheet();
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
         Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
+        boolean bouncy = Logic.animStyle(Store.prefs(this).getInt("anim style", Logic.ANIM_BOUNCY)) == Logic.ANIM_BOUNCY;
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
-                pal.floorColour(), pal.floorMode(), carHomeBox(),
+                pal.floorColour(), pal.floorMode(), pal.glowColour(), bouncy, carHomeBox(),
                 () -> { Welcome.animFinished(); hideWelcomeAnim(); });
         // Sound follows the picture (Johal, v1.2.5): chime on the
         // first drawn frame (logo there), voice as the car fades in.
@@ -360,6 +369,8 @@ public class HomeActivity extends Activity {
             Welcome.trace("anim-car-in");
             Welcome.carShown();
         };
+        welcomeAnim.popWidgets = this::startWidgetPop;
+        if (bouncy) armWidgetPop(); else settleWidgetPop();
         holdCover();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
@@ -380,10 +391,47 @@ public class HomeActivity extends Activity {
     }
 
     private void hideWelcomeAnim() {
+        settleWidgetPop(); // tap-skip / any exit: home settled at once
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
         removeCover();
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
+    }
+
+    // ---- Widget pop-in (v1.2.6, bouncy animation) ----
+    private void armWidgetPop() {
+        popState = 1;
+        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(Logic.POP_FROM_SCALE); v.setScaleY(Logic.POP_FROM_SCALE); }
+    }
+
+    private void startWidgetPop() {
+        if (popState != 1) return;
+        popState = 2;
+        if (popAnimator != null) popAnimator.cancel();
+        long total = (Math.max(1, popCards.size()) - 1) * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
+        popAnimator = ValueAnimator.ofFloat(0f, 1f);
+        popAnimator.setDuration(total);
+        popAnimator.addUpdateListener(a -> {
+            long elapsed = a.getCurrentPlayTime();
+            for (int i = 0; i < popCards.size(); i++) {
+                View v = popCards.get(i);
+                float sc = Logic.popScale(elapsed, i);
+                v.setScaleX(sc); v.setScaleY(sc);
+                v.setAlpha(Logic.popAlpha(elapsed, i));
+            }
+        });
+        popAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                if (popState == 2) settleWidgetPop();
+            }
+        });
+        popAnimator.start();
+    }
+
+    private void settleWidgetPop() {
+        if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
+        popState = 3;
+        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); }
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -739,6 +787,7 @@ public class HomeActivity extends Activity {
     }
 
     private void build() {
+        popCards.clear();
         p = new Palette(Store.prefs(this).getInt("theme", 1));
         sheet = null;
         sheetName = null;
@@ -776,6 +825,7 @@ public class HomeActivity extends Activity {
         w = grid.at[Logic.MAP][2];
         h = grid.at[Logic.MAP][3] - 96;
         FrameLayout go = panel(Logic.MAP);
+        popCards.add(go);
         String maps = Apps.maps(this), mapsName = maps == null ? "your maps app" : Apps.name(this, maps);
         autoText = null;
         if (Auto.on(this)) { // Two equal buttons.
@@ -799,6 +849,7 @@ public class HomeActivity extends Activity {
         h = grid.at[Logic.AIR][3];
         int mid = Math.round(w * .43f), y = (h - 112) / 2;
         FrameLayout air = panel(Logic.AIR);
+        popCards.add(air);
         aqiStripe = put(air, new View(this), 0, 0, 12, h);
         aqi = text(air, "", 28, y + 15, mid - 30, 56, 56, figures, p.ink, Gravity.START);
         aqiWord = text(air, "", 28, y + 71, mid - 30, 26, 20, medium, p.soft, Gravity.START);
@@ -814,6 +865,7 @@ public class HomeActivity extends Activity {
         w = grid.at[Logic.ROWS][2];
         h = grid.at[Logic.ROWS][3] / 2;
         FrameLayout rows = panel(Logic.ROWS);
+        popCards.add(rows);
         for (int i = 0; i < 2; i++) {
             int n = i;
             FrameLayout r = button(rows, "", 0, i * h, w, h, () -> tapRow(n));
@@ -828,6 +880,7 @@ public class HomeActivity extends Activity {
         h = grid.at[Logic.MUSIC][3];
         int side = Math.round(w * .3f), centre = w - 2 * side, bh = h - 96;
         FrameLayout music = panel(Logic.MUSIC);
+        popCards.add(music);
         FrameLayout now = button(music, "Open the music app", 0, 0, w, 96, this::openPlayer);
         song = text(now, "", 24, 14, w - 48, 36, 28, bold, p.ink, Gravity.START);
         songState = text(now, "", 24, 50, w - 48, 28, 21, medium, p.soft, Gravity.START);
@@ -839,11 +892,13 @@ public class HomeActivity extends Activity {
         w = grid.at[Logic.MUTE][2];
         h = grid.at[Logic.MUTE][3];
         muteTile = panel(Logic.MUTE);
+        popCards.add(muteTile);
         FrameLayout m = button((ViewGroup) muteTile, "Mute", 0, 0, w, h, this::mute);
         muteIcon = icon(m, R.drawable.ic_sound, w / 2 - 86, h / 2 - 30, 60, p.ink);
         muteText = text(m, "", w / 2 - 6, h / 2 - 25, w / 2, 50, 38, bold, p.ink, Gravity.START);
 
         FrameLayout apps = panel(Logic.APPS);
+        popCards.add(apps);
         appButton(apps, 0, Apps.VIDEOS, "YouTube", R.drawable.ic_youtube);
         appButton(apps, 1, Apps.MUSIC, "Music", R.drawable.ic_music);
         appButton(apps, 2, Apps.THIRD, fuelLog ? "Fuel log" : "EQ", fuelLog ? R.drawable.ic_pump : R.drawable.ic_eq);
@@ -858,6 +913,10 @@ public class HomeActivity extends Activity {
         });
         shortcut(apps, 5, "All apps", R.drawable.ic_apps, () -> { if (sheet != null) closeSheet(); else openApps(); });
 
+        // Fresh cards after a rebuild inherit the pop state: armed
+        // stays hidden under the animation, anything else settled.
+        if (popState == 1 && welcomeAnim != null) armWidgetPop();
+        else if (popState != 0) settleWidgetPop();
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (coverHeld && cover != null) {
@@ -1431,6 +1490,11 @@ public class HomeActivity extends Activity {
         section(list, Logic.SETTINGS_SECTIONS[0]);
         setting(list, "Welcome animation", "Suzuki S logo, then the car settles into place", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("welcome anim", !Welcome.pref(this, "welcome anim")).apply();
+            openSettings();
+        });
+        int animStyle = Logic.animStyle(Store.prefs(this).getInt("anim style", Logic.ANIM_BOUNCY));
+        setting(list, "Animation style", "Bouncy: glow, rising car, popping widgets", Logic.ANIM_STYLES[animStyle], () -> {
+            Store.prefs(this).edit().putInt("anim style", Logic.nextAnimStyle(animStyle)).apply();
             openSettings();
         });
         setting(list, "Welcome chime", "Plays only while the Suzuki S logo is there", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> {

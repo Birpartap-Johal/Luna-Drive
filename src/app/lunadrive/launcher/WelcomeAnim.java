@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.RadialGradient;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -37,7 +38,10 @@ import android.view.View;
     the logo on vendor firmware; and the timeline is a frame-driven
     Logic.AnimClock capped per frame, so a main-thread stall
     (MediaPlayer prepare, dashboard rebuild) slows the animation
-    instead of wall-clock-jumping past the glide. */
+    instead of wall-clock-jumping past the glide.
+    v1.2.6 (bouncy animation only, sound unchanged): badge glow
+    bloom/pulse, car rises+scales into centre, widgets pop in
+    staggered as home settles (HomeActivity, POP_START). */
 final class WelcomeAnim extends View {
     // Phase boundaries in ms from first draw. No dark hold.
     static final long LOGO_IN_END = 400;     // S fades in at once
@@ -55,11 +59,14 @@ final class WelcomeAnim extends View {
     static final long REFL_START = 4500;     // reflection fades in only
     static final long REFL_END = 5150;       // after landing, at home
     static final long DUR = 5200;
+    static final long POP_START = 3800; // widgets pop as home settles (late glide)
 
     private final Bitmap car;
     private final boolean bundled;
     private final int floorColour;
     private final int floorMode;
+    private final int glowColour;
+    private final boolean bouncy; // false = Current (v1.2.5 exactly)
     private final RectF homeBox;
     private final Runnable done;
     /** Phase callbacks (v1.2.5): firstFrame fires on the first drawn
@@ -67,8 +74,8 @@ final class WelcomeAnim extends View {
         carIn fires when the car starts fading in (welcome voice
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
-    Runnable firstFrame, carIn;
-    private boolean carInFired;
+    Runnable firstFrame, carIn, popWidgets;
+    private boolean carInFired, popFired;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -76,6 +83,8 @@ final class WelcomeAnim extends View {
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
+    private Bitmap glowBmp;   // pre-rendered soft glow behind badge (v1.2.6)
+    private final RectF glowBox = new RectF();
     private Bitmap groundBmp; // pre-rendered dark ground (no per-frame gradient shader)
     /** Shine pre-rendered masked to the badge alpha, frame by frame,
         on a software canvas (see class comment): only the logo
@@ -98,12 +107,14 @@ final class WelcomeAnim extends View {
     };
 
     WelcomeAnim(Context c, Bitmap car, boolean bundled, int floorColour, int floorMode,
-                RectF homeBox, Runnable done) {
+                int glowColour, boolean bouncy, RectF homeBox, Runnable done) {
         super(c);
         this.car = car;
         this.bundled = bundled;
         this.floorColour = floorColour;
         this.floorMode = floorMode;
+        this.glowColour = glowColour;
+        this.bouncy = bouncy;
         this.homeBox = homeBox;
         this.done = done;
         setClickable(true);
@@ -204,6 +215,16 @@ final class WelcomeAnim extends View {
             int lw = Math.max(2, Math.round(logoBox.width()));
             int lh = Math.max(2, Math.round(logoBox.height()));
             chromeS = Bitmap.createScaledBitmap(badge, lw, lh, true);
+            // Soft glow bloom behind the badge (bouncy feel, v1.2.6):
+            // radial gradient pre-rendered once, theme-tinted.
+            int gw = Math.round(lw * 2.3f), gh = Math.round(lh * 2.3f);
+            glowBmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
+            Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            int gc = glowColour & 0x00FFFFFF;
+            glowPaint.setShader(new RadialGradient(gw / 2f, gh / 2f, gw / 2f,
+                    new int[] {0xB4000000 | gc, 0x4D000000 | gc, 0x00000000 | gc},
+                    new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            new Canvas(glowBmp).drawRect(0, 0, gw, gh, glowPaint);
             // Pre-render the shine masked to the badge alpha on a
             // SOFTWARE canvas, where PorterDuff DST_IN is exact.
             // Hardware saveLayer+DST_IN on the Topway firmware left
@@ -241,6 +262,10 @@ final class WelcomeAnim extends View {
             carInFired = true;
             if (carIn != null) carIn.run(); // car starts fading in now
         }
+        if (bouncy && !popFired && t >= POP_START) {
+            popFired = true;
+            if (popWidgets != null) popWidgets.run();
+        }
         if (phaseAt[0] < 0) phaseAt[0] = wall - firstFrameWall;
         if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
         if (phaseAt[2] < 0 && t >= GLIDE_START) phaseAt[2] = wall - firstFrameWall;
@@ -267,6 +292,14 @@ final class WelcomeAnim extends View {
         float logoAlpha = Math.min(ease(seg(t, 0, LOGO_IN_END)),
                 1 - ease(seg(t, LOGO_OUT_START, LOGO_OUT_END)));
         if (logoAlpha > 0.01f && chromeS != null) {
+            if (bouncy && glowBmp != null) {
+                float bloom = 0.82f + 0.18f * ease(seg(t, 0, 750));
+                float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
+                float cx = logoBox.centerX(), cy = logoBox.centerY();
+                glowBox.set(cx - gw / 2, cy - gh / 2, cx + gw / 2, cy + gh / 2);
+                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.85f));
+                c.drawBitmap(glowBmp, null, glowBox, bmpPaint);
+            }
             bmpPaint.setAlpha(Math.round(255 * logoAlpha));
             c.drawBitmap(chromeS, null, logoBox, bmpPaint);
             float sweep = seg(t, SHINE_START, SHINE_END);
@@ -282,8 +315,18 @@ final class WelcomeAnim extends View {
         // continuous glide to the exact standing home box.
         float carAlpha = ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
-            if (glide <= 0 || homeBox == null) {
-                box.set(centreBox);
+            if (!bouncy && (glide <= 0 || homeBox == null)) {
+                box.set(centreBox); // Current: plain fade-in, as v1.2.5
+            } else if (glide <= 0 || homeBox == null) {
+                // Bouncy entrance (v1.2.6): rises + scales up into
+                // centre with a slight ease-out-back settle, ending
+                // exactly on centreBox so the glide has no jump.
+                float e = Logic.easeOutBack(seg(t, CAR_IN_START, CAR_IN_END));
+                float sc = Logic.entranceScale(e);
+                float cw = centreBox.width() * sc, ch = centreBox.height() * sc;
+                float cx = centreBox.centerX();
+                float cy = centreBox.centerY() + Logic.entranceRisePx(e) * (W / 1280f);
+                box.set(cx - cw / 2, cy - ch / 2, cx + cw / 2, cy + ch / 2);
             } else {
                 box.set(lerp(centreBox.left, homeBox.left, glide),
                         lerp(centreBox.top, homeBox.top, glide),
