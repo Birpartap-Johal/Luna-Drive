@@ -1,0 +1,45 @@
+package app.lunadrive.launcher;
+
+import android.content.Context;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.Date;
+import java.util.Locale;
+
+/** Hidden music diagnostics (Settings > Music diagnostics, or hold the song title).
+    No pop-ups: lines are only shown on that screen, for a screenshot. */
+final class Diag {
+    private static final int MAX = 60;
+    private static final ArrayDeque<String> LINES = new ArrayDeque<>();
+    private static Context app;
+    private static long lastTwReply; private static int twSuppressed;
+
+    static synchronized void init(Context c) {
+        if (app != null) return;
+        app = c.getApplicationContext();
+        String saved = Store.prefs(app).getString("diag", "");
+        if (!saved.isEmpty()) for (String l : saved.split("\n")) LINES.addLast(l);
+    }
+
+    static synchronized void log(String s) {
+        // TWUtil replies can spam dozens of lines and evict the useful press
+        // lines: keep at most one every 5 s, summarising the rest.
+        if (s.startsWith("TW reply")) {
+            long now = System.currentTimeMillis();
+            if (now - lastTwReply < 5000) { twSuppressed++; return; }
+            if (twSuppressed > 0) { s += " (+" + twSuppressed + " more TW replies suppressed)"; twSuppressed = 0; }
+            lastTwReply = now;
+        }
+        String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(new Date()) + " " + s;
+        LINES.addLast(line);
+        while (LINES.size() > MAX) LINES.removeFirst();
+        // commit, not apply: power can vanish without warning, and the last
+        // lines are exactly the ones that matter after a sudden cut.
+        if (app != null) Store.prefs(app).edit().putString("diag", String.join("\n", LINES)).commit();
+    }
+
+    static synchronized String text() {
+        return LINES.isEmpty() ? "Nothing yet. Tap play, next or previous on the music panel, then come back here."
+                : String.join("\n", LINES);
+    }
+}

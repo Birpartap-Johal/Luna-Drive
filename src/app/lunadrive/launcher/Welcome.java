@@ -1,0 +1,400 @@
+package app.lunadrive.launcher;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.PowerManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import java.io.File;
+
+/** An optional greeting. Johal's spec: it plays EVERY time the screen turns on
+    (wake from off), however short the stop, and on a genuine cold boot. It must
+    never play while navigating around with the screen already on.
+
+    v6 fix: earlier builds also greeted on activity start, unlock, power events
+    and some resumes, so it fired mid-navigation.
+    v8 fix: v6 required a recorded screen-off before it would greet on
+    screen-on. If the process was dead/frozen when ignition went off (common
+    on head units: power cut, no clean SCREEN_OFF), no arm was recorded and
+    every later screen-on was ignored — the welcome "stopped working", and
+    nothing brought Luna Drive to the front on wake either, so it only appeared
+    after a button press. Now a genuine ACTION_SCREEN_ON always greets (that
+    broadcast only fires on wake, never while navigating with the screen on)
+    and brings HomeActivity to the front if Luna Drive is the default home app.
+    The recorded screen-off is still used for the resume/start fallback and
+    for logging how long the screen was off. BOOT_COMPLETED (Boot.java)
+    covers a full reboot. Every arm/greeting/suppression/front-bring is
+    logged to diagnostics; no pop-ups. */
+final class Welcome {
+    static final int OFF = 0, SPOKEN = 1, OWN = 2;
+    private static final String LINE = "Welcome aboard. All systems are ready. Please fasten your seatbelt, and enjoy the drive.";
+    /** Kept here while it plays, or Android may throw it away halfway. */
+    private static MediaPlayer playing;
+    private static BroadcastReceiver screen;
+    /** Set (elapsedRealtime) when a genuine screen-off is seen; consumed by the
+        next screen-on. A new key name, so a stale flag left by v5's power-event
+        triggers cannot cause one last spurious greeting after updating. */
+    private static final String ARMED = "screen off armed";
+    /** Anti-double-play guard, persisted so it survives process death.
+        v9 fix: after sitting overnight the unit cold-boots, so SCREEN_ON,
+        BOOT_COMPLETED and activity-start can each greet, seconds apart and
+        sometimes in different processes — the old 2s in-memory guard let
+        two through. 60s covers a whole boot sequence. A genuine recorded
+        screen-off clears the guard (see arm), so Johal's spec — greet on
+        every wake, however short the stop — still holds. */
+    private static final long NO_REPEAT = 60000;
+    private static final String LAST_GREET = "last greet elapsed";
+    private static final String LAST_GREET_BOOT = "last greet boot";
+    private static long lastScreenOn = -1;
+    /** HomeActivity registers this to show the welcome animation. */
+    static Runnable animListener;
+    static boolean pref(Context c, String k) { return Store.prefs(c).getBoolean(k, true); }
+    private Welcome() {}
+
+    static File file(Context c) { return new File(c.getFilesDir(), "welcome"); }
+
+    static int choice(Context c) { return Math.max(OFF, Math.min(OWN, Store.prefs(c).getInt("voice", OWN))); }
+
+    /** Johal's welcome interval: minimum minutes the screen must have been
+        off before the greeting plays. 0 = None (every wake, his old spec). */
+    static final int[] INTERVALS = {0, 5, 10, 15, 20};
+    static int intervalMinutes(Context c) {
+        int m = Store.prefs(c).getInt("welcome interval", 0);
+        for (int v : INTERVALS) if (v == m) return m;
+        return 0; // Corrupted pref: fall back to None rather than never greeting.
+    }
+    static String intervalLabel(Context c) {
+        int m = intervalMinutes(c);
+        return m == 0 ? "None" : m + " min";
+    }
+    /** True if this wake may greet under the interval. awayMs < 0 means the
+        off duration is unknown (screen-off missed while process was dead):
+        greet only when interval is None, otherwise stay silent rather than
+        greeting on every short stop. Cold boot bypasses this in greetBoot. */
+    private static boolean intervalAllows(Context c, long awayMs, String why) {
+        int m = intervalMinutes(c);
+        if (m == 0) return true;
+        if (awayMs >= m * 60000L) return true;
+        Diag.log("Welcome suppressed (interval " + m + " min, off " +
+                (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + "): " + why);
+        return false;
+    }
+
+    /** Activity created. Greets only for a genuine cold boot (new boot count,
+        within three minutes of booting, as upstream did) or if a screen-off was
+        recorded and the screen is already back on (process was dead for the
+        screen-on broadcast). Recreating the activity while navigating, with the
+        screen on throughout, does not greet. */
+    static void maybe(Context c) {
+        Context app = c.getApplicationContext();
+        Diag.init(app);
+        watch(app); // Re-register if the process/activity was recreated.
+        // Clear v5 trigger state so it can never fire under the new rules.
+        Store.prefs(app).edit().remove("screen off").remove("paused at")
+                .remove("paused plugged").remove("welcome at").apply();
+        int boot = Settings.Global.getInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        boolean newBoot = Store.prefs(app).getInt("boot", -1) != boot;
+        Store.prefs(app).edit().putInt("boot", boot).apply();
+        if (newBoot) {
+            Store.prefs(app).edit().remove(ARMED).apply(); // From before the reboot.
+            if (SystemClock.elapsedRealtime() <= 180000) { greet(app, "cold boot", true); return; }
+        }
+        consumeArm(app, "start after screen off");
+    }
+
+    /** Watch for the display sleeping and waking. Safe to call again. The
+        receiver stays registered for the life of the process (not unregistered
+        when the activity is destroyed), so a wake is still seen if Android
+        tore the home activity down while another app was in front. */
+    static void watch(Context c) {
+        if (screen != null) return;
+        final Context app = c.getApplicationContext();
+        Diag.init(app);
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override public void onReceive(Context ctx, Intent i) {
+                String a = i.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                    arm(app, "screen off");
+                } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
+                    onScreenOn(app);
+                } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
+                    Diag.log("Welcome: power connected (ignition?)");
+                    // Only act if this is part of a wake (screen just came on);
+                    // plugging in while navigating another app must not yank
+                    // Luna Drive to the front.
+                    long now = SystemClock.elapsedRealtime();
+                    if (lastScreenOn >= 0 && now - lastScreenOn < 15000) bringFront(app, "power connected just after wake");
+                } else if (Intent.ACTION_POWER_DISCONNECTED.equals(a)) {
+                    Diag.log("Welcome: power disconnected");
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_POWER_CONNECTED);
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        try {
+            app.registerReceiver(r, f);
+            screen = r;
+            Diag.log("Welcome: screen receiver registered, default home=" + defaultHome(app));
+        } catch (RuntimeException e) {
+            screen = null; // Next maybe()/resumed() will retry.
+            Diag.log("Welcome: receiver registration failed: " + e);
+        }
+    }
+
+    /** Genuine wake. Always greet (even if the screen-off was missed while
+        the process was dead) and come to the front. This broadcast never
+        fires while navigating with the screen already on. */
+    private static void onScreenOn(Context app) {
+        lastScreenOn = SystemClock.elapsedRealtime();
+        long off = Store.prefs(app).getLong(ARMED, 0);
+        Store.prefs(app).edit().remove(ARMED).commit();
+        String why = "screen on";
+        if (off != 0) {
+            long away = SystemClock.elapsedRealtime() - off;
+            why += away >= 0 ? ", off " + (away / 1000) + "s" : ", stale arm ignored";
+        } else {
+            why += ", no screen-off recorded (missed while process dead?)";
+        }
+        long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
+        if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
+        if (intervalAllows(app, awayMs, why)) greet(app, why);
+        bringFront(app, "screen on");
+    }
+
+    /** Full reboot / ignition boot broadcast: greet and come to the front
+        without waiting for a button press, even if not default home. */
+    static void onBoot(Context app, String action) {
+        Diag.init(app);
+        watch(app);
+        Diag.log("Welcome: boot broadcast " + action + ", default home=" + defaultHome(app));
+        greet(app, "boot " + action, true);
+        bringFront(app, "boot", true);
+    }
+
+    private static String defaultHome(Context app) {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = app.getPackageManager()
+                    .resolveActivity(home, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            return ri == null || ri.activityInfo == null ? "none" : ri.activityInfo.packageName;
+        } catch (RuntimeException e) { return "unknown"; }
+    }
+
+    private static void bringFront(Context app, String why) { bringFront(app, why, false); }
+
+    /** Bring HomeActivity forward on wake/boot only. On screen-on we only do
+        this if Luna Drive is the default home app (otherwise the user chose
+        another launcher); on boot we always try, as autostart. Android 10+
+        background-activity-start rules may block this on stock firmware if
+        Luna Drive is not the default home/role holder — the attempt and any
+        failure are logged; head-unit firmware is usually more permissive,
+        and being default home is the reliable fix. */
+    private static void bringFront(Context app, String why, boolean force) {
+        String def = defaultHome(app);
+        boolean isDefault = app.getPackageName().equals(def);
+        if (!force && !isDefault) {
+            Diag.log("Welcome: not bringing to front on " + why + " — default home is " + def + ", not Luna Drive");
+            return;
+        }
+        try {
+            Intent i = new Intent(app, HomeActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            app.startActivity(i);
+            Diag.log("Welcome: brought Luna Drive to front on " + why + " (default home=" + def + ")");
+        } catch (RuntimeException e) {
+            Diag.log("Welcome: bring-to-front blocked on " + why + ": " + e);
+        }
+    }
+
+    /** The home screen came back. Greets only if a screen-off was recorded and
+        the screen is on again (the wake broadcast was missed, e.g. the process
+        was dead). Returning from another app or from settings with the screen
+        on throughout does not greet. */
+    static void resumed(Context c) {
+        watch(c.getApplicationContext());
+        consumeArm(c.getApplicationContext(), "resume after screen off");
+    }
+
+    /** Activity paused. Only a pause with the screen already dark counts as a
+        screen-off (some head units pause without a clean SCREEN_OFF). Pausing
+        to open another app with the screen on arms nothing. */
+    static void paused(Context c) {
+        Context app = c.getApplicationContext();
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (pm != null && !pm.isInteractive()) { arm(app, "paused with screen dark"); return; }
+        // Pause often arrives just before the screen actually goes dark;
+        // recheck shortly. Opening another app keeps the screen on, so
+        // this still arms nothing while navigating.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            PowerManager p2 = app.getSystemService(PowerManager.class);
+            if (p2 != null && !p2.isInteractive()) arm(app, "paused, screen then went dark");
+        }, 700);
+    }
+
+    private static void arm(Context app, String why) {
+        Diag.init(app);
+        if (Store.prefs(app).getLong(ARMED, 0) != 0) return; // Keep the first off time.
+        // commit, not apply: power may be cut right after this. Clearing the
+        // anti-double guard here is what lets a genuine short stop greet again.
+        Store.prefs(app).edit().putLong(ARMED, SystemClock.elapsedRealtime())
+                .remove(LAST_GREET).remove(LAST_GREET_BOOT).commit();
+        Diag.log("Welcome: " + why + ", next screen-on will greet");
+    }
+
+    /** If a screen-off is recorded and the screen is on now, consume it and
+        greet. Returns whether an arm was consumed. */
+    private static boolean consumeArm(Context app, String why) {
+        long off = Store.prefs(app).getLong(ARMED, 0);
+        if (off == 0) return false;
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (pm != null && !pm.isInteractive()) return false; // Still off; keep waiting.
+        Store.prefs(app).edit().remove(ARMED).commit();
+        long away = SystemClock.elapsedRealtime() - off;
+        if (away < 0) { // Clock reset: the arm predates a reboot.
+            Diag.log("Welcome: stale screen-off from before a reboot ignored");
+            return true;
+        }
+        if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s");
+        return true;
+    }
+
+    /** Play the greeting, unless off or muted. The reason is logged either way,
+        so a screenshot of Music diagnostics shows what fired it. */
+    private static void greet(Context c, String why) { greet(c, why, false); }
+
+    /** bootTrigger: cold-boot/activity-start and BOOT_COMPLETED are the same
+        start, however far apart a slow boot puts them. If either already
+        greeted early in this boot (elapsed < 3 min at that greeting), the
+        other never greets again this boot. A genuine screen-off clears the
+        record in arm(), and an elapsed-clock reset (reboot) also clears it
+        implicitly, so the next overnight start still greets. */
+    private static void greet(final Context c, String why, boolean bootTrigger) {
+        Diag.init(c);
+        if (choice(c) == OFF && !pref(c, "welcome chime") && !pref(c, "welcome music") && !pref(c, "welcome anim")) { Diag.log("Welcome suppressed (all off): " + why); return; }
+        if (Store.prefs(c).getBoolean("muted", false)) { Diag.log("Welcome suppressed (muted): " + why); return; }
+        long now = SystemClock.elapsedRealtime();
+        int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        long last = Store.prefs(c).getLong(LAST_GREET, -1);
+        int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
+        if (lastBoot == boot && last >= 0 && now >= last && (now - last < NO_REPEAT || (bootTrigger && last <= 180000))) {
+            Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
+            return;
+        }
+        Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
+        Diag.log("Welcome greeting: " + why);
+        if (animListener != null) new Handler(Looper.getMainLooper()).post(animListener);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            PowerManager pm = c.getSystemService(PowerManager.class);
+            if (pm != null && !pm.isInteractive())
+                Diag.log("Welcome: greeting dropped, screen went back off before playing");
+            else if (!Store.prefs(c).getBoolean("muted", false))
+                play(c, () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
+            else Diag.log("Welcome: greeting dropped before playing (muted)");
+        }, 1200);
+    }
+
+    /** Luna Drive audio sequence (Johal's spec): chime ALONE first, then
+        background music fades in, welcome voice over the music, music
+        fades out. Each part has its own Settings toggle. The voice is the
+        bundled recording unless Johal picked his own file / TTS / off. */
+    static void play(Context c, Runnable failed) {
+        AudioManager am = c.getSystemService(AudioManager.class);
+        AudioAttributes a = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        AudioFocusRequest f = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(a).build();
+        am.requestAudioFocus(f);
+        Handler main = new Handler(Looper.getMainLooper());
+        boolean chime = pref(c, "welcome chime"), music = pref(c, "welcome music");
+        MediaPlayer[] bed = new MediaPlayer[1];
+        Runnable voice = () -> {
+            if (music) {
+                bed[0] = MediaPlayer.create(c, R.raw.music_bed);
+                if (bed[0] != null) { bed[0].setVolume(0f, 0f); bed[0].start(); fade(bed[0], 0f, 0.45f, 900); }
+            }
+            main.postDelayed(() -> playVoice(c, a, am, f, failed, () -> {
+                if (bed[0] != null) { fade(bed[0], 0.45f, 0f, 1200); main.postDelayed(() -> { try { bed[0].release(); } catch (RuntimeException ignored) {} }, 1300); }
+                else am.abandonAudioFocusRequest(f);
+            }), music ? 700 : 0);
+        };
+        if (chime) {
+            MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
+            if (ch != null) {
+                ch.setOnCompletionListener(x -> { x.release(); voice.run(); });
+                ch.setOnErrorListener((x, w, e) -> { x.release(); voice.run(); return true; });
+                ch.start();
+                return;
+            }
+        }
+        voice.run();
+    }
+
+    private static void fade(MediaPlayer p, float from, float to, long ms) {
+        Handler main = new Handler(Looper.getMainLooper());
+        long t0 = SystemClock.elapsedRealtime();
+        Runnable step = new Runnable() {
+            @Override public void run() {
+                float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
+                try { p.setVolume(from + (to - from) * k, from + (to - from) * k); } catch (RuntimeException e) { return; }
+                if (k < 1f) main.postDelayed(this, 50);
+            }
+        };
+        main.post(step);
+    }
+
+    private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
+        if (choice(c) == OWN && file(c).exists()) {
+            MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(file(c)), null, a, am.generateAudioSessionId());
+            if (p == null) { Diag.log("Welcome: recording file would not play"); if (failed != null) failed.run(); done.run(); return; }
+            p.setOnErrorListener((x, what, extra) -> { Diag.log("Welcome: recording error what=" + what + " extra=" + extra); done.run(); return true; });
+            p.setOnCompletionListener(x -> { x.release(); if (playing == x) playing = null; done.run(); });
+            if (playing != null) { try { playing.release(); } catch (RuntimeException ignored) { } }
+            playing = p;
+            p.start();
+            return;
+        }
+        if (choice(c) == SPOKEN) { speak(c, a, am, f, failed, done); return; }
+        // Default: bundled "Welcome to Suzuki Swift..." recording.
+        MediaPlayer p = MediaPlayer.create(c, R.raw.welcome_voice);
+        if (p == null) { if (failed != null) failed.run(); done.run(); return; }
+        p.setOnCompletionListener(x -> { x.release(); done.run(); });
+        p.setOnErrorListener((x, w, e) -> { x.release(); done.run(); return true; });
+        p.start();
+    }
+
+    private static void speak(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done) {
+        Handler main = new Handler(Looper.getMainLooper());
+        TextToSpeech[] t = new TextToSpeech[1];
+        t[0] = new TextToSpeech(c, status -> main.post(() -> {
+            if (status != TextToSpeech.SUCCESS || t[0].setLanguage(java.util.Locale.ENGLISH) < 0) {
+                Diag.log("Welcome: TTS unavailable status=" + status);
+                t[0].shutdown();
+                if (failed != null) failed.run();
+                return;
+            }
+            t[0].setAudioAttributes(a);
+            t[0].setSpeechRate(.92f);
+            t[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                private void end() { main.post(() -> { t[0].shutdown(); done.run(); }); }
+                @Override public void onStart(String id) {}
+                @Override public void onDone(String id) { end(); }
+                @Override public void onError(String id) { end(); }
+            });
+            am.requestAudioFocus(f);
+            if (t[0].speak(LINE, TextToSpeech.QUEUE_FLUSH, null, "welcome") != TextToSpeech.SUCCESS) { t[0].shutdown(); done.run(); }
+        }));
+    }
+}

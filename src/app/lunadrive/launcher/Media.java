@@ -1,0 +1,274 @@
+package app.lunadrive.launcher;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.KeyEvent;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Follows whichever app is playing, and controls that app. */
+final class Media {
+    private final Context c;
+    private final Runnable onChange;
+    private final List<MediaController> watched = new ArrayList<>();
+    private MediaSession.Token newest;
+    private boolean listening;
+    /** False until notification access is allowed; the buttons then work as plain media keys. */
+    boolean allowed;
+
+    Media(Context c, Runnable onChange) { this.c = c; this.onChange = onChange; }
+
+    private final MediaSessionManager.OnActiveSessionsChangedListener changed = this::watch;
+
+    void start() {
+        MediaSessionManager m = c.getSystemService(MediaSessionManager.class);
+        ComponentName me = new ComponentName(c, MediaAccess.class);
+        try {
+            if (!listening) m.addOnActiveSessionsChangedListener(changed, me);
+            listening = allowed = true;
+            watch(m.getActiveSessions(me));
+        } catch (SecurityException e) {
+            allowed = false;
+            onChange.run();
+        }
+    }
+
+    void stop() {
+        if (listening) c.getSystemService(MediaSessionManager.class).removeOnActiveSessionsChangedListener(changed);
+        listening = false;
+        watch(null);
+    }
+
+    private void watch(List<MediaController> now) {
+        for (MediaController m : watched) m.unregisterCallback(callback(m));
+        watched.clear();
+        callbacks.clear();
+        if (now != null) {
+            for (MediaController m : now) {
+                if (m.getPackageName().equals("com.android.server.telecom")) continue; // Headset button, not music.
+                watched.add(m);
+                m.registerCallback(callback(m));
+            }
+        }
+        onChange.run();
+    }
+
+    private final java.util.Map<MediaController, MediaController.Callback> callbacks = new java.util.HashMap<>();
+
+    private MediaController.Callback callback(MediaController m) {
+        MediaController.Callback k = callbacks.get(m);
+        if (k == null) {
+            k = new MediaController.Callback() {
+                private boolean was = playing(m);
+                @Override public void onPlaybackStateChanged(PlaybackState s) {
+                    boolean is = playing(m);
+                    if (is && !was) newest = m.getSessionToken();
+                    was = is;
+                    onChange.run();
+                }
+                @Override public void onMetadataChanged(MediaMetadata d) { onChange.run(); }
+            };
+            callbacks.put(m, k);
+        }
+        return k;
+    }
+
+    static boolean playing(MediaController m) {
+        PlaybackState s = m == null ? null : m.getPlaybackState();
+        return s != null && (s.getState() == PlaybackState.STATE_PLAYING || s.getState() == PlaybackState.STATE_BUFFERING);
+    }
+
+    /** The phone in Android Auto was the last one playing. */
+    private boolean phoneLast;
+
+    /** The newest app playing; else the one used last, even if paused; else a connected phone; else null. */
+    MediaController current() {
+        MediaController first = null, paused = null, phone = null;
+        String last = lastApp();
+        for (MediaController m : watched) {
+            if (playing(m)) {
+                if (m.getSessionToken().equals(newest)) return remember(m);
+                if (first == null) first = m;
+            } else if (m.getPackageName().equals(Auto.APP)) {
+                if (Auto.live || phoneLast) phone = m; // It also has a player while it waits for a phone.
+            } else if (paused == null && m.getPackageName().equals(last) && title(m) != null) {
+                paused = m;
+            }
+        }
+        return first != null ? remember(first) : phone != null && (phoneLast || paused == null) ? phone : paused;
+    }
+
+    /** The phone only until Luna Drive closes: without it, Open Headunit has nothing to play. */
+    private MediaController remember(MediaController m) {
+        phoneLast = m.getPackageName().equals(Auto.APP);
+        if (!phoneLast && !m.getPackageName().equals(lastApp())) Store.prefs(c).edit().putString("player", m.getPackageName()).apply();
+        return m;
+    }
+
+    String lastApp() { return Store.prefs(c).getString("player", ""); }
+
+    static String title(MediaController m) {
+        MediaMetadata d = m.getMetadata();
+        if (d == null) return null;
+        CharSequence t = d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        if (TextUtils.isEmpty(t)) t = d.getText(MediaMetadata.METADATA_KEY_TITLE);
+        return TextUtils.isEmpty(t) ? null : t.toString();
+    }
+
+    static boolean can(MediaController m, long action) { return m != null && m.getPlaybackState() != null && (m.getPlaybackState().getActions() & action) != 0; }
+
+    // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----
+    // Johal's display shows the iPhone song ("LOA / Paused in Bluetooth") with prev/next
+    // dimmed (no skip actions advertised) and play doing nothing. v1 only sent a
+    // media-button event to com.android.bluetooth; the session is probably a vendor
+    // Bluetooth app, or that route is ignored. So now every press tries routes in
+    // sequence, checking after each whether anything actually changed, and stops at
+    // the first route that works — so play/pause cannot toggle twice and next cannot
+    // skip twice unless state reporting lags over a second.
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private int pressSeq;
+
+    private static final class Snap {
+        int state = -1; String title, artist; long pos = -1, actions;
+    }
+
+    private Snap snap(MediaController m) {
+        Snap s = new Snap();
+        PlaybackState ps = m.getPlaybackState();
+        if (ps != null) { s.state = ps.getState(); s.pos = ps.getPosition(); s.actions = ps.getActions(); }
+        MediaMetadata d = m.getMetadata();
+        if (d != null) {
+            CharSequence t = d.getText(MediaMetadata.METADATA_KEY_TITLE);
+            CharSequence a = d.getText(MediaMetadata.METADATA_KEY_ARTIST);
+            s.title = t == null ? null : t.toString();
+            s.artist = a == null ? null : a.toString();
+        }
+        return s;
+    }
+
+    private static boolean changed(Snap before, Snap after, int key, long elapsedMs) {
+        if (before.state != after.state) return true;
+        if (!java.util.Objects.equals(before.title, after.title)) return true;
+        if (!java.util.Objects.equals(before.artist, after.artist)) return true;
+        if ((key == KeyEvent.KEYCODE_MEDIA_NEXT || key == KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                && before.pos >= 0 && after.pos >= 0) {
+            long delta = after.pos - before.pos;
+            // Normal playback advances position by about the elapsed time;
+            // that alone must NOT count as the route working, or a failed
+            // route looks successful at the 5 s check and fallbacks never run.
+            // Worked = position reset near the start (previous/next landed),
+            // jumped backwards, or leapt far beyond plain playback.
+            if (after.pos < 4000 && before.pos > 8000) return true;
+            if (delta < -4000) return true;
+            if (delta > elapsedMs + 4000) return true;
+        }
+        return false;
+    }
+
+    private void systemKey(int key) {
+        AudioManager a = c.getSystemService(AudioManager.class);
+        a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+        a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+    }
+
+    private void sessionButton(MediaController m, int key) {
+        m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+        m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+    }
+
+    private void transport(MediaController m, int key, boolean wasPlaying) {
+        MediaController.TransportControls t = m.getTransportControls();
+        if (key == KeyEvent.KEYCODE_MEDIA_NEXT) t.skipToNext();
+        else if (key == KeyEvent.KEYCODE_MEDIA_PREVIOUS) t.skipToPrevious();
+        else if (wasPlaying) t.pause(); else t.play();
+    }
+
+    /** Tries each route in turn, stopping when the song actually responds,
+        so play/pause never toggles twice and next never skips twice.
+        v8: Johal still got double-skip on v7. Diagnostics showed different
+        routes "winning" on different presses (transport once, session button
+        after 4620ms another time) — several sequential commands were landing
+        late on the iPhone, so one press acted twice. For Topway (com.tw.bt)
+        we now send ONE route only per press: session button first (proven in
+        the latest diagnostics), then wait a generous 2.5s for any
+        state/title change. Only if absolutely nothing changed in that window
+        do we try transport as a single fallback (another 2.5s wait), then
+        TWUtil as last resort. A2DP sink and system key are dropped for
+        Topway: they never won and only added late-landing duplicates.
+        A second press during the window is allowed (he may press next twice
+        on purpose): it supersedes the first press's pending fallback via
+        pressSeq, and itself sends exactly one command. */
+    private static final String[] TOPWAY_ROUTES = {"session button", "transport", "TWUtil module"};
+    private static final String[] ROUTES = {"system key", "session button", "transport"};
+    private static final long TOPWAY_WAIT_MS = 2500;
+
+    private void routes(MediaController m, int key, int explicit, boolean wasPlaying,
+                        Snap before, int seq, int route, boolean topway, long startedAt) {
+        if (seq != pressSeq) return;
+        String[] names = topway ? TOPWAY_ROUTES : ROUTES;
+        if (route > 0 && changed(before, snap(m), key, android.os.SystemClock.uptimeMillis() - startedAt)) {
+            Diag.log("press#" + seq + " route " + names[route - 1] + " WORKED (state/title changed) after "
+                    + (android.os.SystemClock.uptimeMillis() - startedAt) + "ms, no more routes sent");
+            onChange.run();
+            return;
+        }
+        if (route >= names.length) {
+            Diag.log("press#" + seq + " no route worked for " + m.getPackageName()
+                    + " after " + (android.os.SystemClock.uptimeMillis() - startedAt) + "ms");
+            onChange.run();
+            return;
+        }
+        if (route > 0) {
+            Diag.log("press#" + seq + " route " + names[route - 1] + " no change after "
+                    + (android.os.SystemClock.uptimeMillis() - startedAt) + "ms, trying " + names[route]);
+        }
+        boolean sent;
+        switch (names[route]) {
+            case "TWUtil module": sent = TwBt.get(c).press(key); break;         // Topway module (com.tw.bt)
+            case "A2DP sink": sent = TwBt.get(c).a2dpKey(explicit); break;      // A2DP sink media key
+            case "system key": systemKey(explicit); sent = true; break;
+            // Explicit PLAY/PAUSE (not toggle) for the session button too;
+            // identical to key for next/previous, which is what was proven.
+            case "session button": sessionButton(m, explicit); sent = true; break;
+            default: transport(m, key, wasPlaying); sent = true; break;
+        }
+        Diag.log("press#" + seq + " route " + names[route] + (sent ? " sent (single command)" : " not sent"));
+        if (!sent) { routes(m, key, explicit, wasPlaying, before, seq, route + 1, topway, startedAt); return; }
+        // Topway: generous 2.5s window before any fallback, so a slow-but-
+        // successful command is never duplicated by the next route.
+        long wait = topway ? TOPWAY_WAIT_MS : 1200;
+        main.postDelayed(() -> routes(m, key, explicit, wasPlaying, before, seq, route + 1, topway, startedAt), wait);
+    }
+
+    /** Returns false if there was nothing to control, so the caller can open an app instead. */
+    boolean press(int key) {
+        Diag.init(c);
+        MediaController m = allowed ? current() : null;
+        if (m == null) {
+            Diag.log("press key=" + key + " no session (allowed=" + allowed + ")");
+            boolean active = c.getSystemService(AudioManager.class).isMusicActive();
+            // No session visible: still try the Topway module, then a plain media key.
+            if (!TwBt.get(c).press(key)) systemKey(key);
+            return active;
+        }
+        boolean wasPlaying = playing(m);
+        // Explicit play/pause beats toggle for AVRCP to an iPhone; toggle is a later route.
+        int explicit = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                ? (wasPlaying ? KeyEvent.KEYCODE_MEDIA_PAUSE : KeyEvent.KEYCODE_MEDIA_PLAY) : key;
+        boolean topway = "com.tw.bt".equals(m.getPackageName());
+        Snap before = snap(m);
+        Diag.log("press key=" + key + " pkg=" + m.getPackageName() + " state=" + before.state
+                + " actions=" + before.actions + " title=" + before.title);
+        routes(m, key, explicit, wasPlaying, before, ++pressSeq, 0, topway, android.os.SystemClock.uptimeMillis());
+        return true;
+    }
+}

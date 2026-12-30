@@ -1,0 +1,8 @@
+build/
+*.idsig
+*.apk
+docs/home-mockup.jpg
+res/drawable-nodpi/hero_swift.jpg
+res/raw/chime.mp3
+res/raw/music_bed.mp3
+res/raw/welcome_voice.mp3

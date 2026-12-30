@@ -1,0 +1,39 @@
+#!/bin/bash
+# Luna Drive build (plain javac + aapt2 + d8, same toolchain as Car Home).
+# Usage: ./build.sh [versionName] [versionCode]
+set -e
+cd "$(dirname "$0")"
+VERSION="${1:-1.0.0}"
+CODE="${2:-1}"
+export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/android/jdk-17.0.21.1+2}"
+SDK="${ANDROID_SDK:-$HOME/workspace/tools/android/sdk}"
+BT="$SDK/build-tools/36.0.0"; JAR="$SDK/platforms/android-36/android.jar"
+export PATH="$JAVA_HOME/bin:$PATH"
+# Binary assets are stored as .b64 text in git (outside res/, so aapt2
+# never compiles them); decode them into place before building.
+mkdir -p res/drawable-nodpi res/raw docs
+base64 -d assets-b64/hero_swift.jpg.b64    > res/drawable-nodpi/hero_swift.jpg
+base64 -d assets-b64/chime.mp3.b64         > res/raw/chime.mp3
+base64 -d assets-b64/music_bed.mp3.b64     > res/raw/music_bed.mp3
+base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
+base64 -d docs/home-mockup.jpg.b64         > docs/home-mockup.jpg
+rm -rf build; mkdir -p build/classes build/gen
+sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.xml > build/AndroidManifest.xml
+"$BT/aapt2" compile --dir res -o build/res.zip
+"$BT/aapt2" link -I "$JAR" --manifest build/AndroidManifest.xml \
+  --rename-manifest-package "app.lunadrive.launcher" \
+  --min-sdk-version 26 --target-sdk-version 36 \
+  --version-code "$CODE" --version-name "$VERSION" \
+  --java build/gen -o build/base.apk build/res.zip
+javac -encoding UTF-8 -Xlint:all -nowarn --release 11 -cp "$JAR" -d build/classes \
+  build/gen/app/lunadrive/launcher/R.java src/app/lunadrive/launcher/*.java
+"$BT/d8" --release --min-api 26 --lib "$JAR" --output build build/classes/app/lunadrive/launcher/*.class
+(cd build && zip -q base.apk classes.dex)
+"$BT/zipalign" -f 4 build/base.apk build/aligned.apk
+KS="${KEYSTORE:-$HOME/workspace/tools/android/johal-debug.keystore}"
+if [ ! -f "$KS" ]; then
+  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out "LunaDrive-$VERSION.apk" build/aligned.apk
+ls -l "LunaDrive-$VERSION.apk"
