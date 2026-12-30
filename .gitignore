@@ -3,6 +3,7 @@ build/
 *.apk
 docs/home-mockup.jpg
 res/drawable-nodpi/hero_swift.jpg
+res/drawable-nodpi/hero_cutout.webp
 res/raw/chime.mp3
 res/raw/music_bed.mp3
 res/raw/welcome_voice.mp3

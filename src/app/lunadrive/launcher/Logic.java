@@ -67,6 +67,9 @@ final class Logic {
     static String distUnit() { return units == METRIC ? "km" : "mi"; }
     static String speedUnit() { return units == METRIC ? "km/h" : "mph"; }
     static String deg(double celsius) { return Math.round(units == US ? celsius * 9 / 5 + 32 : celsius) + "°"; }
+    static String degUnit() { return units == US ? "F" : "C"; }
+    /** Plausible air temperature in Celsius; anything else is bad data (e.g. Fahrenheit mislabelled). */
+    static boolean saneTemp(double celsius) { return celsius >= -50 && celsius <= 55; }
     // CNG is sold by the kilogram everywhere, so with kg only the distance follows the units.
     static double volume(double amount, boolean cng) { return cng ? amount : volume(amount); }
     static String volumeUnit(boolean cng) { return cng ? "kg" : volumeUnit(); }
@@ -89,6 +92,12 @@ final class Logic {
         final boolean tall;
         /** Real pixels for each layout unit. */
         final float scale;
+        /** Design units across/down the visible area. One of these equals the
+            design size (1280 or 660 wide, 912 or 1046 tall); the other grows
+            with the screen's aspect, so layout code that anchors to dw/dh
+            fills the whole window instead of leaving an empty strip when the
+            usable area (e.g. above a factory NaviBar) is wider than 1280x660. */
+        final int dw, dh;
         /** x, y, width and height of each panel, in layout units. */
         final int[][] at = new int[8][];
 
@@ -96,7 +105,9 @@ final class Logic {
             float wide = Math.min(width / 1280f, height / 660f), up = Math.min(width / 912f, height / 1046f);
             tall = up > wide;
             scale = Math.max(.1f, tall ? up : wide);
-            int w = Math.max(tall ? 912 : 1280, (int) (width / scale)), h = Math.max(tall ? 1046 : 660, (int) (height / scale)), g = 12, m = 16;
+            dw = Math.max(tall ? 912 : 1280, Math.round(width / scale));
+            dh = Math.max(tall ? 1046 : 660, Math.round(height / scale));
+            int w = dw, h = dh, g = 12, m = 16;
             int ex = w - (tall ? 912 : 1280), ey = h - (tall ? 1046 : 660);
             if (tall) {
                 int l = 440 + ex / 2, r = w - 2 * m - g - l, x = m + l + g, more = Math.round(ey * .6f);
@@ -109,7 +120,7 @@ final class Logic {
                 at[APPS] = new int[] {m, y, l, rest};
                 at[MUSIC] = new int[] {x, y, r, music};
                 at[MUTE] = new int[] {x, y + music + g, r, rest - music - g};
-                at[SHEET] = new int[] {m, m, w - 2 * m, car};
+                int sw = Math.min(w - 2 * m, 1100); at[SHEET] = new int[] {(w - sw) / 2, m, sw, h - 2 * m};
             } else {
                 int a = 440 + Math.round(ex * .34f), b = 428 + Math.round(ex * .36f), c = w - 2 * m - 2 * g - a - b;
                 int h1 = 250 + Math.round(ey * .4f), h2 = 112 + Math.round(ey * .2f), h3 = h - 2 * m - 2 * g - h1 - h2;
@@ -121,7 +132,7 @@ final class Logic {
                 at[MUSIC] = new int[] {x3, m, c, h1};
                 at[MUTE] = new int[] {x3, y2, c, h2};
                 at[APPS] = new int[] {x3, y3, c, h3};
-                at[SHEET] = new int[] {m, m, a + g + b, h - 2 * m};
+                int sw = Math.min(w - 2 * m, Math.max(a + g + b, 980)); at[SHEET] = new int[] {(w - sw) / 2, m, sw, h - 2 * m};
             }
         }
     }

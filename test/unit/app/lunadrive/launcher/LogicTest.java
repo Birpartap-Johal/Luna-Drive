@@ -192,4 +192,31 @@ public class LogicTest {
         assertFalse("older", Logic.newer("1.0.1", "1.1.0"));
         assertFalse("older", Logic.newer("1.9", "2.0"));
     }
+
+    @Test public void gridFillsWideUsableArea() {
+        // Johal's display: usable area above the NaviBar is far wider than
+        // 1280x660, so dw must grow past 1280 (v1.0.0 left the right empty).
+        for (int[] z : new int[][] {{1280, 660}, {1920, 720}, {1024, 600}, {1920, 540}, {1280, 800}}) {
+            Logic.Grid g = new Logic.Grid(z[0], z[1]);
+            assertTrue(z[0] + "x" + z[1] + " dw", g.dw >= 1280);
+            assertTrue(z[0] + "x" + z[1] + " dh", g.dh >= 660);
+            // Scaled design units cover the whole window (within rounding).
+            assertTrue(Math.abs(g.dw * g.scale - z[0]) <= g.scale + 1);
+            assertTrue(Math.abs(g.dh * g.scale - z[1]) <= g.scale + 1);
+            int[] sheet = g.at[Logic.SHEET];
+            assertTrue(sheet[0] >= 0 && sheet[0] + sheet[2] <= g.dw);
+            assertTrue(sheet[1] >= 0 && sheet[1] + sheet[3] <= g.dh);
+        }
+        assertEquals(1280, new Logic.Grid(1280, 660).dw);
+        assertTrue(new Logic.Grid(1920, 540).dw > 2000);
+    }
+
+    @Test public void temperatureSanity() {
+        assertTrue(Logic.saneTemp(14)); assertTrue(Logic.saneTemp(-10)); assertTrue(Logic.saneTemp(45));
+        assertFalse(Logic.saneTemp(57)); // 57F mislabelled as Celsius (Johal's photo).
+        assertFalse(Logic.saneTemp(Double.NaN));
+        Logic.units = Logic.METRIC; assertEquals("C", Logic.degUnit());
+        Logic.units = Logic.US; assertEquals("F", Logic.degUnit());
+        Logic.units = Logic.METRIC;
+    }
 }

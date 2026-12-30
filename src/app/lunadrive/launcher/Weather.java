@@ -34,7 +34,7 @@ final class Weather {
         try {
             JSONObject both = new JSONObject();
             both.put("sky", new JSONObject(get("https://api.open-meteo.com/v1/forecast?" + at
-                + "&current=temperature_2m,weather_code,visibility,wind_gusts_10m,is_day&minutely_15=precipitation,weather_code&forecast_minutely_15=12"
+                + "&temperature_unit=celsius&current=temperature_2m,weather_code,visibility,wind_gusts_10m,is_day&minutely_15=precipitation,weather_code&forecast_minutely_15=12"
                 + "&hourly=temperature_2m,weather_code,visibility,precipitation_probability&forecast_hours=7")));
             try {
                 both.put("air", new JSONObject(get("https://air-quality-api.open-meteo.com/v1/air-quality?" + at + "&current=us_aqi&hourly=pm2_5,pm10&past_hours=24&forecast_hours=1")));
@@ -67,6 +67,7 @@ final class Weather {
         JSONObject f = both.getJSONObject("sky"), now = f.getJSONObject("current"), quarter = f.getJSONObject("minutely_15"), hour = f.getJSONObject("hourly");
         w.at = both.getLong("at");
         w.temp = now.getDouble("temperature_2m");
+        if (!Logic.saneTemp(w.temp)) throw new JSONException("Implausible temperature " + w.temp); // e.g. Fahrenheit mislabelled as Celsius.
         // The list starts on the hour; keep from the quarter that is ending now.
         JSONArray times = quarter.getJSONArray("time");
         int from = 0;

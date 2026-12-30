@@ -70,9 +70,13 @@ final class MapTile extends View {
             float scale = Math.max(w / (float) tile.getWidth(), h / (float) tile.getHeight());
             float dw = tile.getWidth() * scale, dh = tile.getHeight() * scale;
             paint.setAlpha(255);
+            // Dark map style like the mockup: invert the light OSM tiles and
+            // push them blue-teal, so the card matches the charcoal theme.
+            paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[] {
+                -0.85f, 0, 0, 0, 235,  0, -0.85f, 0, 0, 245,  0, 0, -0.80f, 0, 255,  0, 0, 0, 1, 0}));
             c.drawBitmap(tile, null, new RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), paint);
-            // Darken slightly so the label stays readable.
-            paint.setColor(0x33000000);
+            paint.setColorFilter(null);
+            paint.setColor(0x260A1418);
             c.drawRect(0, 0, w, h, paint);
             // Centre dot = roughly here.
             paint.setColor(0xFF2FE6D8);
@@ -80,7 +84,8 @@ final class MapTile extends View {
             paint.setColor(Color.WHITE);
             c.drawCircle(w / 2f, h / 2f, 3.5f, paint);
         } else {
-            paint.setColor(0xFFB8CCDD);
+            c.drawColor(0xFF101A1F);
+            paint.setColor(0xFF9FB4BC);
             paint.setTextSize(Math.min(w, h) * 0.09f);
             paint.setTextAlign(Paint.Align.CENTER);
             c.drawText("Map loads with internet", w / 2f, h / 2f, paint);

@@ -32,7 +32,7 @@ final class WelcomeAnim extends View {
     WelcomeAnim(Context c, Runnable done) {
         super(c);
         this.done = done;
-        hero = BitmapFactory.decodeResource(c.getResources(), R.drawable.hero_swift);
+        hero = BitmapFactory.decodeResource(c.getResources(), R.drawable.hero_cutout);
         setClickable(true);
     }
 
@@ -61,7 +61,7 @@ final class WelcomeAnim extends View {
 
         // Background: NaviBar purple-navy -> teal gradient.
         paint.setShader(new android.graphics.LinearGradient(0, 0, w, 0,
-                0xFF141830, 0xFF0B2E33, Shader.TileMode.CLAMP));
+                0xFF141A20, 0xFF0C2126, Shader.TileMode.CLAMP));
         paint.setAlpha(255);
         c.drawRect(0, 0, w, h, paint);
         paint.setShader(null);
@@ -130,13 +130,8 @@ final class WelcomeAnim extends View {
             paint.setAlpha((int) (200 * carIn * master));
             c.drawOval(new RectF(cx - cw * 0.42f, top + ch * 0.86f, cx + cw * 0.42f, top + ch * 1.02f), paint);
             paint.setStyle(Paint.Style.FILL);
-            c.save();
-            android.graphics.Path clip = new android.graphics.Path();
-            clip.addRoundRect(new RectF(left, top, left + cw, top + ch), 28 * u, 28 * u, android.graphics.Path.Direction.CW);
-            c.clipPath(clip);
             paint.setAlpha((int) (255 * carIn * master));
-            c.drawBitmap(hero, null, new RectF(left, top, left + cw, top + ch), paint);
-            c.restore();
+            c.drawBitmap(hero, null, new RectF(left, top, left + cw, top + ch), paint); // Transparent cutout: no card.
 
             // 5) Headlight flare (approx. lamp positions in the hero image).
             float flare = seg(t, 0.68f, 0.78f) * (1f - seg(t, 0.86f, 0.98f));
