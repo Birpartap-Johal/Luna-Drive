@@ -100,6 +100,19 @@ final class Apps {
         return null;
     }
 
+    /** T-Link phone-mirroring app (Johal's display), by package or label, else null. */
+    static String tlink(Context c) {
+        String[] pkgs = {"com.zjinnova.zlink", "cn.manstep.phonemirrorBox", "com.carplay.tlink", "com.suding.speedplay"};
+        List<ResolveInfo> all = all(c);
+        for (String pkg : pkgs) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
+        Pattern like = Pattern.compile("t-?link|zlink|phonemirror|carlink");
+        PackageManager pm = c.getPackageManager();
+        for (ResolveInfo r : all)
+            if (like.matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()
+                    || like.matcher(r.loadLabel(pm).toString().toLowerCase(Locale.ROOT)).find()) return id(r);
+        return null;
+    }
+
     /** The package used for maps, or null to let Android choose. */
     static String maps(Context c) {
         String chosen = Store.prefs(c).getString("maps", null);
