@@ -219,4 +219,27 @@ public class LogicTest {
         Logic.units = Logic.US; assertEquals("F", Logic.degUnit());
         Logic.units = Logic.METRIC;
     }
+
+    @Test public void driveHistoryRoundTrips() {
+        Logic.DriveHistory h = new Logic.DriveHistory();
+        assertNull(h.last());
+        assertFalse("a shuffle across the driveway is not a drive", h.add(1000, 31000, 0.05));
+        assertTrue(h.add(1_700_000_000_000L, 1_700_002_460_000L, 18.64));
+        assertTrue(h.add(1_700_100_000_000L, 1_700_101_800_000L, 4.2));
+        Logic.DriveHistory back = Logic.DriveHistory.parse(h.save());
+        assertEquals(2, back.size());
+        assertEquals(4.2, back.last().km, 0.001);
+        assertEquals(30, back.last().minutes());
+        assertEquals(41, back.all().get(0).minutes());
+        // Corrupt entries are skipped, good ones kept.
+        Logic.DriveHistory messy = Logic.DriveHistory.parse("junk;5:4:9;1700000000000:1700000600000:2.5;;1:2:x");
+        assertEquals(1, messy.size());
+        assertEquals(2.5, messy.last().km, 0.001);
+        assertEquals(0, Logic.DriveHistory.parse(null).size());
+        assertEquals(0, Logic.DriveHistory.parse("").size());
+        // Capped: oldest fall off.
+        Logic.DriveHistory many = new Logic.DriveHistory();
+        for (int i = 0; i < 80; i++) many.add(1_700_000_000_000L + i * 3600000L, 1_700_000_000_000L + i * 3600000L + 1800000L, 5);
+        assertEquals(Logic.DriveHistory.MAX, many.size());
+    }
 }

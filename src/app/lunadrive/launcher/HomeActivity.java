@@ -64,7 +64,6 @@ public class HomeActivity extends Activity {
     private FrameLayout frame;
     private FrameLayout root;
     private Logic.Grid grid = new Logic.Grid(1280, 660);
-    private Gauge gauge;
     private TextView range, rangeText, song, songState, aqi, aqiWord, wxTitle, wxText, muteText;
     private final TextView[] stat = new TextView[3], statText = new TextView[3], rowTitle = new TextView[2], rowText = new TextView[2];
     private final ImageView[] rowIcon = new ImageView[2];
@@ -76,10 +75,13 @@ public class HomeActivity extends Activity {
     private View speedBar, songBar, fuelBar;
     private float speedShare, songShare, fuelShare;
     private final TextView[] tripVal = new TextView[5];
-    private MapTile mapTile;
+    private TextView pillSpeed, pillSpeedSub, pillDate, pillDateSub, pillTemp, tripBig, tripRows, tlinkSub;
+    private View volBar, slashView;
+    private android.graphics.Bitmap heroBitmap;
+    private android.graphics.RectF heroBox;
     private WelcomeAnim welcomeAnim;
     private int wxTop;
-    private View aqiStripe, wxPanel, weatherTile, muteTile;
+    private View aqiStripe, wxPanel, muteTile;
     private FrameLayout sheet;
     private String sheetName;
 
@@ -93,9 +95,11 @@ public class HomeActivity extends Activity {
     // ---- Life ----
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        bold = font("barlow_semibold.ttf", "sans-serif-medium");
-        medium = font("barlow_medium.ttf", "sans-serif-medium");
-        figures = font("barlow_semicondensed.ttf", "sans-serif-condensed");
+        // System sans only (light figures, medium emphasis): clean
+        // premium type, no bundled font files.
+        bold = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        medium = Typeface.create("sans-serif", Typeface.NORMAL);
+        figures = Typeface.create("sans-serif-light", Typeface.NORMAL);
         // Metric unless Johal himself chose otherwise in Settings: head units
         // often report a US locale, which silently gave mph/mi and Fahrenheit.
         Logic.units = Store.prefs(this).getBoolean("units chosen", false)
@@ -104,7 +108,7 @@ public class HomeActivity extends Activity {
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
         Diag.init(this);
         media = new Media(this, this::showMedia);
-        Rpm.get(this).start();
+        // No RPM until Johal has an OBD2 dongle.
         if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
         fuel = Fuel.saved(this);
         fuelLog = Fuel.installed(this);
@@ -115,9 +119,12 @@ public class HomeActivity extends Activity {
         frame.setBackgroundColor(Color.BLACK);
         // Newer Android draws apps behind its own bars; keep clear of them.
         frame.setOnApplyWindowInsetsListener((v, i) -> {
-            v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(), i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
+            // Top status bar is hidden immersive (Johal, 30 Dec 2026);
+            // the vendor NaviBar inset at the bottom is still honoured.
+            v.setPadding(i.getSystemWindowInsetLeft(), 0, i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
             return i;
         });
+        hideStatusBar();
         frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> main.post(this::fit));
         setContentView(frame);
         if (Store.prefs(this).getBoolean("muted", false)) volume(true); // The power went while muted.
@@ -146,8 +153,35 @@ public class HomeActivity extends Activity {
         try { return Typeface.createFromAsset(getAssets(), file); } catch (RuntimeException e) { return Typeface.create(otherwise, otherwise.endsWith("condensed") ? Typeface.BOLD : Typeface.NORMAL); }
     }
 
+    /** Fullscreen like the reference picture: hide the top Android
+        status bar; a swipe from the edge shows it briefly, then it
+        hides again. The factory NaviBar is vendor-controlled and is
+        left alone (its inset is honoured in onCreate). */
+    private void hideStatusBar() {
+        try {
+            android.view.Window w = getWindow();
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(android.view.WindowInsets.Type.statusBars());
+                }
+            }
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        } catch (RuntimeException e) { /* Vendor bar stays; layout still fits. */ }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideStatusBar();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        hideStatusBar();
         visible = true;
         Welcome.resumed(this);
         Install.asked = 0; // The driver is back from it.
@@ -204,7 +238,6 @@ public class HomeActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         DriveService.start(this);
-        if (code == BLUETOOTH) Rpm.get(this).restart();
         // An answer this quick means Android showed nothing, because it was refused for good. Only the system's own page can allow it now.
         if (code == LOCATION && SystemClock.elapsedRealtime() - asked < 500 && !located() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
             go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", getPackageName(), null)));
@@ -304,7 +337,7 @@ public class HomeActivity extends Activity {
 
     private FrameLayout panel(int which) { int[] a = grid.at[which]; return panel(root, a[0], a[1], a[2], a[3]); }
 
-    private FrameLayout panel(ViewGroup in, int x, int y, int w, int h) { return panel(in, x, y, w, h, 18); }
+    private FrameLayout panel(ViewGroup in, int x, int y, int w, int h) { return panel(in, x, y, w, h, 20); }
 
     private FrameLayout panel(ViewGroup in, int x, int y, int w, int h, int radius) {
         FrameLayout f = new FrameLayout(this);
@@ -312,7 +345,7 @@ public class HomeActivity extends Activity {
         // Glass tile like the mockup: faint translucent fill over the one
         // background, thin light border.
         if (p.gradA != 0) { g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-            g.setColors(new int[] {0x4A2A3A42, 0x33141E24}); g.setStroke(px(1), 0x38FFFFFF); }
+            g.setColors(new int[] {0xCC1B2333, 0xB3121826}); g.setStroke(px(1), 0x24FFFFFF); }
         else g.setColor(p.panel);
         g.setCornerRadius(px(radius));
         f.setBackground(g);
@@ -384,7 +417,7 @@ public class HomeActivity extends Activity {
         }
         Welcome.consumePendingAnim();
         hideWelcomeAnim();
-        welcomeAnim = new WelcomeAnim(this, this::hideWelcomeAnim);
+        welcomeAnim = new WelcomeAnim(this, heroBox, this::hideWelcomeAnim);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
     }
@@ -403,125 +436,115 @@ public class HomeActivity extends Activity {
         welcomeAnim = null;
     }
 
-    /** Luna Drive home (Johal's layout, 30 Dec 2026): hero Swift centred on a
-        glowing ring, Speed + full Trip left, Now Playing / Map / Fuel Log
-        right, clock+date top-left, weather top-right, floating dock with
-        Home/Apps/Music/Maps + two quick-use app slots (hold to change).
-        No Settings button (hidden in All apps). Designed in 1280x660 units:
-        the usable area of his 1280x800 display above the factory NaviBar. */
+    /** Luna Drive home v1.1.0 (Johal's exact spec, 30 Dec 2026, from
+        the reference picture he sent): left rail with four long-press
+        changeable app slots (Bluetooth, Music, YouTube, Phone), All
+        apps, Light at the bottom, no clock; "1.3 DDiS" over big
+        "SWIFT" top centre, no SPORT/ENGINE; his studio Swift centre;
+        right column Tlink widget + Trip widget + Music widget; bottom
+        pills Speed / Today / Outside. Designed in 1280x660 units
+        above the factory NaviBar, anchored to real dw/dh. */
     private void build() {
         p = new Palette(wantLight(), Store.prefs(this).getInt("theme", 1));
         sheet = null;
         sheetName = null;
+        appsText = null;
+        appsIcon = null;
         root = new FrameLayout(this);
         root.setTag("");
         root.setBackgroundColor(p.bg);
-        frame.setBackgroundColor(p.light ? Color.BLACK : p.bg);
+        frame.setBackgroundColor(p.bg);
 
-        // Responsive geometry (v1.0.1): positions anchor to grid.dw/dh, the
-        // design units actually visible, NOT a fixed 1280x660. v1.0.0 scaled
-        // to fit height and left the extra width empty on Johal's display,
-        // whose usable area above the NaviBar is much wider than 1280x660.
         int DW = grid.dw, DH = grid.dh;
-        int sideW = Math.max(248, Math.min(520, Math.round(DW * 0.21f)));
-        int dockY = DH - 128, bottom = dockY - 12, top = 92;
-        int rightX = DW - 16 - sideW;
-        int heroX = 16 + sideW + 16, heroW = rightX - 16 - heroX, heroH = bottom - top;
-        if (p.gradA != 0) put(root, new BgView(DW, DH, heroX + heroW / 2, bottom), 0, 0, DW, DH);
+        int railW = 96, rightW = Math.max(320, Math.min(392, Math.round(DW * 0.285f)));
+        int rightX = DW - 16 - rightW;
+        int centreX = railW + 8, centreW = rightX - 16 - centreX;
+        int pillsY = DH - 16 - 64;
+        int heroW = Math.min(centreW, 780);
+        int heroH = Math.round(heroW * 541f / 807f); // Cutout aspect, true proportions.
+        int heroAvail = pillsY - 118;
+        if (heroH > heroAvail) { heroH = heroAvail; heroW = Math.round(heroH * 807f / 541f); }
+        int heroX = centreX + (centreW - heroW) / 2, heroY = 112 + Math.max(0, (heroAvail - heroH) / 2);
+        heroBox = new android.graphics.RectF(px(heroX), px(heroY), px(heroX + heroW), px(heroY + heroH));
+        if (p.gradA != 0) put(root, new BgView(DW, DH, centreX + centreW / 2, heroY + heroH), 0, 0, DW, DH);
+        put(root, new HeroView(), heroX, heroY, heroW, heroH);
 
-        // Top bar: clock + date left, weather right (anchored to real edge).
-        clockText = text(root, "", 28, 6, 420, 62, 54, figures, p.ink, Gravity.START);
-        dateText = text(root, "", 30, 66, 460, 28, 22, medium, p.soft, Gravity.START);
-        wxIcon = icon(root, R.drawable.ic_cloud, DW - 330, 22, 44, p.accent);
-        wxTitle = text(root, "", DW - 276, 10, 248, 44, 38, bold, p.ink, Gravity.END);
-        wxText = text(root, "", DW - 276, 54, 248, 26, 20, medium, p.soft, Gravity.END);
-        aqi = aqiWord = null; aqiStripe = wxPanel = null;
-        weatherTile = button(root, "Weather", DW - 356, 0, 340, 92, this::openWeather);
+        // Top centre: engine over model, letterspaced like the picture.
+        text(root, "1 . 3   D D i S", centreX, 16, centreW, 26, 19, bold, p.soft, Gravity.CENTER);
+        text(root, "S W I F T", centreX, 42, centreW, 52, 44, bold, p.ink, Gravity.CENTER);
 
-        // Left: Speed tile over Trip tile; both share the column height.
-        int colH = bottom - top, speedH = Math.max(148, colH * 36 / 100), tripY = top + speedH + 12, tripH = bottom - tripY;
-        FrameLayout speed = panel(root, 16, top, sideW, speedH);
-        text(speed, "SPEED", 24, 16, sideW - 48, 26, 19, bold, p.soft, Gravity.START);
-        speedBar = arc(speed, 24, 44, sideW - 48, speedH - 96, () -> speedShare);
-        speedText = text(speed, "--", 24, speedH - 92, sideW - 150, 84, 80, figures, p.ink, Gravity.START);
-        speedSub = text(speed, Logic.speedUnit(), sideW - 118, speedH - 52, 96, 30, 24, medium, p.soft, Gravity.START);
-        button(speed, "Speed", 0, 0, sideW, speedH, () -> {});
+        // Left rail: four changeable app slots, All apps, Light.
+        FrameLayout rail = panel(root, 0, 0, railW, DH, 0);
+        String[] railNames = {"Bluetooth", "Music", "YouTube", "Phone"};
+        int[] railIcons = {R.drawable.ic_bluetooth, R.drawable.ic_music, R.drawable.ic_youtube, R.drawable.ic_phone};
+        for (int i = 0; i < 4; i++) railSlot(rail, i, railNames[i], railIcons[i], 28 + i * 104, railW);
+        FrameLayout appsBtn = button(rail, "All apps", 0, 28 + 4 * 104, railW, 96,
+                () -> { if (sheet != null) closeSheet(); else openApps(); });
+        appsIcon = icon(appsBtn, R.drawable.ic_apps, (railW - 40) / 2, 14, 40, p.ink);
+        appsText = text(appsBtn, "Apps", 2, 60, railW - 4, 26, 19, bold, p.soft, Gravity.CENTER);
+        FrameLayout lightBtn = button(rail, "Light. Change appearance", 0, DH - 96, railW, 96, this::cycleLight);
+        icon(lightBtn, R.drawable.ic_sun, (railW - 38) / 2, 16, 38, p.soft);
+        text(lightBtn, "Light", 2, 60, railW - 4, 26, 19, bold, p.soft, Gravity.CENTER);
 
-        // Left: Trip tile, all the info Car Home showed.
-        FrameLayout trip = panel(root, 16, tripY, sideW, tripH);
-        icon(trip, R.drawable.ic_maps, 22, 12, 26, p.soft);
-        text(trip, "TRIP", 58, 12, sideW - 80, 26, 19, bold, p.soft, Gravity.START);
-        String[] labels = {"this trip", "time", "Avg. speed", "last 7 days"};
-        int colW = (sideW - 44) / 2, rowH = Math.max(78, (tripH - 92) / 2);
-        for (int i = 0; i < 4; i++) {
-            int x = 22 + (i % 2) * colW, y = 48 + (i / 2) * rowH;
-            tripVal[i] = text(trip, "--", x, y, colW - 4, 42, 34, figures, p.ink, Gravity.START);
-            text(trip, labels[i], x, y + 44, colW - 4, 24, 18, medium, p.soft, Gravity.START);
-        }
-        line(trip, 22, 48 + rowH - 8, sideW - 44, 1);
-        line(trip, 22 + colW - 6, 52, 1, rowH * 2 - 24);
-        tripVal[4] = null;
+        // Right column: Tlink, Trip, Music.
+        int colH = DH - 32, tlinkH = 104, tripH = 176, musicH = colH - tlinkH - tripH - 24;
+        FrameLayout tlink = panel(root, rightX, 16, rightW, tlinkH);
+        icon(tlink, R.drawable.ic_phone, 22, 22, 40, p.accent);
+        text(tlink, "Tap to open", 80, 16, rightW - 104, 24, 18, medium, p.soft, Gravity.START);
+        text(tlink, "Tlink", 80, 40, rightW - 104, 40, 34, bold, p.ink, Gravity.START);
+        tlinkSub = text(tlink, "Tap to connect CarPlay", 80, 80, rightW - 104, 22, 17, medium, p.soft, Gravity.START);
+        button(tlink, "Tlink. Tap to connect CarPlay", 0, 0, rightW, tlinkH, this::openTlink);
 
-        // Centre: transparent hero Swift, large, sitting on the glowing
-        // ring drawn by BgView — no card, exactly like the mockup.
-        ImageView hero = new ImageView(this);
-        hero.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        hero.setImageResource(R.drawable.hero_cutout);
-        // True aspect from the image itself (v1.0.3: the old cutout was
-        // stretched and the hardcoded 1280x801 box matched the stretch).
-        android.graphics.drawable.Drawable hd = hero.getDrawable();
-        float carAspect = hd != null && hd.getIntrinsicWidth() > 0
-                ? hd.getIntrinsicHeight() / (float) hd.getIntrinsicWidth() : 0.62f;
-        int carW = Math.round(heroW * 0.98f), carH = Math.round(carW * carAspect);
-        if (carH > heroH) { carH = heroH; carW = Math.round(carH / carAspect); }
-        put(root, hero, heroX + (heroW - carW) / 2, bottom - carH + 8, carW, carH);
-        gauge = null;
+        FrameLayout trip = panel(root, rightX, 16 + tlinkH + 12, rightW, tripH);
+        icon(trip, R.drawable.ic_maps, 22, 16, 28, p.accent);
+        text(trip, "TRIP", 60, 16, rightW - 84, 26, 17, bold, p.soft, Gravity.START);
+        tripBig = text(trip, "—", 22, 44, rightW - 44, 44, 36, figures, p.ink, Gravity.START);
+        tripRows = text(trip, "", 22, 92, rightW - 44, 76, 18, medium, p.soft, Gravity.START);
+        tripRows.setSingleLine(false);
+        tripRows.setLineSpacing(px(4), 1f);
+        button(trip, "Trip. Tap for trip history", 0, 0, rightW, tripH, this::openTripHistory);
 
-        // Right column: Now Playing over the T-Link launcher tile.
-        // (Map + Fuel Log removed at Johal's request, 30 Dec 2026.)
-        int musicH = Math.max(186, Math.min(colH * 54 / 100, colH - 132)), linkY = top + musicH + 12, linkH = bottom - linkY;
-        FrameLayout music = panel(root, rightX, top, sideW, musicH);
-        text(music, "NOW PLAYING", 24, 16, sideW - 48, 26, 18, bold, p.soft, Gravity.START);
-        FrameLayout now = button(music, "Open the music app", 0, 42, sideW, 56, this::openPlayer);
-        songArt = icon(now, R.drawable.ic_music, 24, 2, 52, p.accent);
-        song = text(now, "", 92, 2, sideW - 114, 32, 25, bold, p.ink, Gravity.START);
-        songState = text(now, "", 92, 34, sideW - 114, 22, 19, medium, p.soft, Gravity.START);
-        songBar = bar(music, 24, musicH - 88, sideW - 48, () -> songShare);
-        songTime = text(music, "", 24, musicH - 72, sideW - 48, 22, 16, medium, p.soft, Gravity.START);
+        FrameLayout music = panel(root, rightX, 16 + tlinkH + 12 + tripH + 12, rightW, musicH);
+        FrameLayout artBg = new FrameLayout(this);
+        GradientDrawable ag = new GradientDrawable();
+        ag.setColor(p.accent); ag.setCornerRadius(px(14));
+        artBg.setBackground(ag);
+        put(music, artBg, 22, 20, 58, 58);
+        songArt = icon(artBg, R.drawable.ic_music, 11, 11, 36, 0xFFFFFFFF);
+        FrameLayout now = button(music, "Open the music app", 0, 0, rightW, 96, this::openPlayer);
+        song = text(now, "Nothing playing", 96, 20, rightW - 118, 36, 26, bold, p.ink, Gravity.START);
+        songState = text(now, "Play music in any app", 96, 58, rightW - 118, 26, 19, medium, p.soft, Gravity.START);
         now.setOnLongClickListener(v -> { openDiag(); return true; });
-        int bw = sideW / 3, by = musicH - 56;
-        prev = icon(button(music, "Previous song", 0, by, bw, 54, () -> key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)), R.drawable.ic_prev, (bw - 40) / 2, 7, 40, p.accent);
-        play = icon(button(music, "Play or pause", bw, by - 4, bw, 58, () -> key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)), R.drawable.ic_play, (bw - 50) / 2, 4, 50, p.accent);
-        next = icon(button(music, "Next song", 2 * bw, by, sideW - 2 * bw, 54, () -> key(KeyEvent.KEYCODE_MEDIA_NEXT)), R.drawable.ic_next, (bw - 40) / 2, 7, 40, p.accent);
-        mapTile = null; fuelVal = fuelSub = fuelAvg = null; fuelBar = null;
-
-        // Right: T-Link (phone mirroring / CarPlay) launcher tile.
-        FrameLayout link = panel(root, rightX, linkY, sideW, linkH);
-        String linkId = Apps.tlink(this);
-        Drawable linkIcon = null; String linkName = "T-Link";
-        if (linkId != null) try {
-            android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(linkId), 0);
-            linkName = a.loadLabel(getPackageManager()).toString(); linkIcon = a.loadIcon(getPackageManager());
-        } catch (PackageManager.NameNotFoundException e) { linkId = null; }
-        int iconSize = Math.min(84, Math.max(48, linkH - 36));
-        ImageView li = icon(link, R.drawable.ic_phone, 26, (linkH - iconSize) / 2, iconSize, p.accent);
-        if (linkIcon != null) { li.setImageTintList(null); li.setImageDrawable(linkIcon); }
-        text(link, linkName, 42 + iconSize, linkH / 2 - 40, sideW - 58 - iconSize, 38, 30, bold, p.ink, Gravity.START);
-        text(link, linkId != null ? "Phone mirroring" : "Not installed", 42 + iconSize, linkH / 2 + 2, sideW - 58 - iconSize, 28, 20, medium, p.soft, Gravity.START);
-        final String openId = linkId;
-        button(link, linkName, 0, 0, sideW, linkH, () -> { if (openId != null) go(Apps.intent(openId)); else say("T-Link isn't installed"); });
-
-        // Bottom floating dock, centred: Home / Apps / Music / Maps + quick-use slots.
-        int dockW = Math.min(DW - 32, Math.max(800, Math.min(1120, Math.round(DW * 0.62f))));
-        FrameLayout dock = panel(root, (DW - dockW) / 2, dockY, dockW, 112, 56);
-        dockItem(dock, dockW, 0, "Home", R.drawable.ic_car, () -> closeSheet());
-        dockItem(dock, dockW, 1, "Apps", R.drawable.ic_apps, () -> { if (sheet != null) closeSheet(); else openApps(); });
-        dockItem(dock, dockW, 2, "Music", R.drawable.ic_music, this::openPlayer);
-        dockItem(dock, dockW, 3, "Maps", R.drawable.ic_maps, this::openMaps);
-        quickSlot(dock, dockW, 4, Apps.VIDEOS, "Videos", R.drawable.ic_video);
-        quickSlot(dock, dockW, 5, Apps.BLUETOOTH, "Bluetooth", R.drawable.ic_bluetooth);
+        songBar = bar(music, 22, 112, rightW - 44, () -> songShare);
+        songTime = text(music, "", 22, 130, rightW - 44, 22, 16, medium, p.soft, Gravity.START);
+        int bw = rightW / 3, by = musicH - 150;
+        prev = icon(button(music, "Previous song", 0, by, bw, 76, () -> key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)), R.drawable.ic_prev, (bw - 42) / 2, 17, 42, p.ink);
+        play = icon(button(music, "Play or pause", bw, by - 6, bw, 88, () -> key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)), R.drawable.ic_play, (bw - 54) / 2, 17, 54, p.ink);
+        next = icon(button(music, "Next song", 2 * bw, by, rightW - 2 * bw, 76, () -> key(KeyEvent.KEYCODE_MEDIA_NEXT)), R.drawable.ic_next, (bw - 42) / 2, 17, 42, p.ink);
+        volBar = volumeBar(music, 22, musicH - 52, rightW - 44);
+        fuelVal = fuelSub = fuelAvg = null; fuelBar = null;
+        speedText = speedSub = null; speedBar = null;
+        for (int i = 0; i < tripVal.length; i++) tripVal[i] = null;
+        clockText = dateText = null; wxTitle = wxText = null; wxIcon = null;
+        aqi = aqiWord = null; aqiStripe = wxPanel = null;
         muteTile = null; muteText = null; muteIcon = null;
         autoText = null;
+
+        // Bottom pills: Speed (slash segments) / Date / Outside.
+        int pillW = Math.min(252, (centreW - 24) / 3);
+        int pillsX = centreX + (centreW - (3 * pillW + 24)) / 2;
+        FrameLayout sp = panel(root, pillsX, pillsY, pillW, 64, 32);
+        icon(sp, R.drawable.ic_car, 18, 8, 26, p.accent);
+        pillSpeed = text(sp, "0 " + Logic.speedUnit(), 52, 4, pillW - 64, 30, 25, bold, p.ink, Gravity.START);
+        pillSpeedSub = text(sp, "SPEED", pillW - 96, 9, 80, 20, 14, bold, p.soft, Gravity.END);
+        slashView = new SlashView();
+        put(sp, slashView, 20, 38, pillW - 40, 20);
+        FrameLayout dp = panel(root, pillsX + pillW + 12, pillsY, pillW, 64, 32);
+        icon(dp, R.drawable.ic_clock, 20, 17, 30, p.accent);
+        pillDate = text(dp, "—", 60, 8, pillW - 72, 34, 27, bold, p.ink, Gravity.START);
+        pillDateSub = text(dp, "", 61, 42, pillW - 72, 18, 14, bold, p.soft, Gravity.START);
+        pillTemp = pill(pillsX + 2 * (pillW + 12), pillsY, pillW, R.drawable.ic_temp, "OUTSIDE");
+        button(root, "Outside weather. Tap for the next few hours", pillsX + 2 * (pillW + 12), pillsY, pillW, 64, this::openWeather);
 
         frame.removeAllViews();
         frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -535,16 +558,188 @@ public class HomeActivity extends Activity {
         showMedia();
     }
 
+    /** Speed monitor: a row of slash segments lighting up in red as
+        speed rises (Johal's idea, 30 Dec 2026): NaviBar blue normally,
+        red past the warning threshold. Full row at the speed
+        warning threshold (default 100 km/h); dim grey when unlit or
+        GPS is still searching. */
+    private final class SlashView extends View {
+        SlashView() { super(HomeActivity.this); }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            int n = 14;
+            double v = Logic.dist(DriveService.kmh);
+            int limit = speedLimit() > 0 ? speedLimit() : 100;
+            int lit = v < 0 ? 0 : (int) Math.round(Math.min(1, v / limit) * n);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeWidth(px(5));
+            float step = getWidth() / (float) n;
+            for (int i = 0; i < n; i++) {
+                paint.setColor(i < lit ? (v > limit ? 0xFFE23642 : 0xFF3E7BFA) : 0xFF39434F); // Blue normally, red overspeed (Johal).
+                float x = i * step + step * 0.22f;
+                c.drawLine(x, getHeight() - px(2), x + step * 0.42f, px(2), paint);
+            }
+        }
+    }
 
-    /** Thin teal progress line with a dot, like the mockup's speed/music bars. */
+    /** One bottom pill: red icon, big value, small label. Returns value. */
+    private TextView pill(int x, int y, int w, int iconRes, String label) {
+        FrameLayout f = panel(root, x, y, w, 64, 32);
+        icon(f, iconRes, 20, 17, 30, p.accent);
+        TextView v = text(f, "—", 60, 8, w - 72, 34, 27, bold, p.ink, Gravity.START);
+        text(f, label, 61, 42, w - 72, 18, 14, bold, p.soft, Gravity.START);
+        return v;
+    }
+
+    /** Left-rail app slot: tap opens, hold changes the app (persisted). */
+    private void railSlot(FrameLayout rail, int slot, String name, int iconRes, int y, int railW) {
+        String id = Apps.rail(this, slot);
+        String label = name;
+        Drawable own = null;
+        boolean chosen = Store.prefs(this).getString("rail " + slot, null) != null;
+        if (id != null && chosen) {
+            try {
+                android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(id), 0);
+                label = a.loadLabel(getPackageManager()).toString();
+                own = a.loadIcon(getPackageManager());
+            } catch (PackageManager.NameNotFoundException e) { /* Usual app takes over. */ }
+        }
+        FrameLayout b = button(rail, label + ". Hold to change app", 0, y, railW, 96, () -> openRail(slot, name));
+        ImageView i = icon(b, iconRes, (railW - 40) / 2, 12, 40, slot == 0 && !chosen ? p.accent : p.ink);
+        if (own != null) { i.setImageTintList(null); i.setImageDrawable(own); }
+        text(b, label, 0, 58, railW, 26, label.length() > 7 ? 15 : 18, bold, p.soft, Gravity.CENTER);
+        b.setOnLongClickListener(v -> { chooseRail(slot, name); return true; });
+    }
+
+    private void openRail(int slot, String name) {
+        String id = Apps.rail(this, slot);
+        if (id != null && go(Apps.intent(id))) return;
+        if (slot == 0 && go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return;
+        say(name + " isn't installed. Hold the button to choose another app");
+    }
+
+    private void chooseRail(int slot, String name) {
+        openPicker("App for " + name, a -> {
+            Store.prefs(this).edit().putString("rail " + slot, a.id).apply();
+            rebuild();
+            say("Hold the button to change it");
+        });
+    }
+
+    private void openTlink() {
+        String id = Apps.tlink(this);
+        if (id != null && go(Apps.intent(id))) return;
+        say("Tlink isn't installed on this display");
+    }
+
+    /** Light button: showroom red -> Classic dark -> Classic light. */
+    private void cycleLight() {
+        int theme = Store.prefs(this).getInt("theme", 1);
+        boolean light = wantLight();
+        if (theme == 1) { theme = 0; light = false; }
+        else if (!light) light = true;
+        else { theme = 1; light = false; }
+        Store.prefs(this).edit().putInt("theme", theme).putBoolean("light manual", light).apply();
+        rebuild();
+    }
+
+    /** Volume slider for the music widget (touch to set). */
+    private View volumeBar(ViewGroup in, int x, int y, int w) {
+        View v = new View(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                AudioManager am = getSystemService(AudioManager.class);
+                int max = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                float f = am.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
+                android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                paint.setColor(0xFF33404F); paint.setStrokeWidth(px(4)); paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                c.drawLine(px(2), px(14), px(w - 2), px(14), paint);
+                paint.setColor(p.accent);
+                c.drawLine(px(2), px(14), px(2 + (w - 4) * f), px(14), paint);
+                c.drawCircle(px(2 + (w - 4) * f), px(14), px(7), paint);
+            }
+            @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN
+                        || e.getAction() == android.view.MotionEvent.ACTION_MOVE) {
+                    AudioManager am = getSystemService(AudioManager.class);
+                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    float f = Math.max(0f, Math.min(1f, e.getX() / Math.max(1, getWidth())));
+                    try { am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(f * max), 0); }
+                    catch (RuntimeException ex) { /* Vendor may refuse; slider still shows state. */ }
+                    invalidate();
+                    return true;
+                }
+                return super.onTouchEvent(e);
+            }
+        };
+        v.setContentDescription("Volume");
+        return put(in, v, x, y, w, 30);
+    }
+
+    /** Trip history sheet: every recorded drive, newest first — the
+        lending-the-car check (how long, how many kilometres). */
+    private void openTripHistory() {
+        FrameLayout s = openSheet("Trip history");
+        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
+        java.util.List<Logic.DriveHistory.Drive> drives = DriveService.history(this).all();
+        if (drives.isEmpty()) {
+            text(s, "No drives recorded yet. They will appear here after a drive.", 32, 140, w - 64, 40, 26, medium, p.soft, Gravity.START);
+            return;
+        }
+        ScrollView scroll = new ScrollView(this);
+        FrameLayout list = new FrameLayout(this);
+        int y = 0;
+        for (int i = drives.size() - 1; i >= 0; i--) {
+            Logic.DriveHistory.Drive d = drives.get(i);
+            text(list, driveWhen(d.start), 32, y + 16, w - 340, 36, 27, bold, p.ink, Gravity.START);
+            text(list, figure(Logic.dist(d.km), 1) + " " + Logic.distUnit() + "  ·  " + duration(d.minutes()),
+                    w - 332, y + 16, 300, 36, 27, figures, p.ink, Gravity.END);
+            line(list, 32, y + 66, w - 64, 1);
+            y += 68;
+        }
+        list.setMinimumHeight(px(y));
+        scroll.addView(list);
+        put(s, scroll, 0, 98, w, h - 98);
+    }
+
+    private static String duration(long mins) {
+        return mins >= 60 ? (mins / 60) + " h " + (mins % 60) + " min" : mins + " min";
+    }
+
+    /** "Today 6:42 PM", "Yesterday 6:42 PM", else "28 Dec, 6:42 PM". */
+    private String driveWhen(long at) {
+        if (!Store.clockSet(this)) return "—";
+        java.time.ZonedDateTime then = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault());
+        java.time.LocalDate today = java.time.Instant.ofEpochMilli(Store.now()).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        String time = then.format(java.time.format.DateTimeFormatter.ofPattern(Logic.h24 ? "HH:mm" : "h:mm a", Locale.ENGLISH));
+        if (then.toLocalDate().equals(today)) return "Today " + time;
+        if (then.toLocalDate().equals(today.minusDays(1))) return "Yesterday " + time;
+        return then.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)) + ", " + time;
+    }
+
+    /** Compact driveWhen for the tile: "Yest 6:42 PM", "Today 6:42 PM". */
+    private String driveWhenShort(long at) {
+        return driveWhen(at).replace("Yesterday", "Yest");
+    }
+
+    /** The hero Swift, feather-masked (shared drawing with the welcome). */
+    private final class HeroView extends View {
+        HeroView() { super(HomeActivity.this); }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            if (heroBitmap == null)
+                heroBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.hero_cutout);
+            HeroArt.draw(c, heroBitmap, new android.graphics.RectF(0, 0, getWidth(), getHeight()), 1f);
+        }
+    }
+
+    /** Thin progress line with a dot for the media card. */
     private View bar(ViewGroup in, int x, int y, int w, java.util.function.Supplier<Float> share) {
         View v = new View(this) {
             @Override protected void onDraw(android.graphics.Canvas c) {
                 android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
                 float f = Math.max(0f, Math.min(1f, share.get()));
-                paint.setColor(0xFF3D4E57); paint.setStrokeWidth(px(4)); paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                paint.setColor(0xFF33404F); paint.setStrokeWidth(px(4)); paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
                 c.drawLine(px(2), px(7), px(w - 2), px(7), paint);
-                paint.setColor(0xFF2FE6D8);
+                paint.setColor(p.accent);
                 c.drawLine(px(2), px(7), px(2 + (w - 4) * f), px(7), paint);
                 c.drawCircle(px(2 + (w - 4) * f), px(7), px(6), paint);
             }
@@ -552,178 +747,67 @@ public class HomeActivity extends Activity {
         return put(in, v, x, y, w, 14);
     }
 
-    /** Speed arc like the mockup: track + teal progress sweep. */
-    private View arc(ViewGroup in, int x, int y, int w, int h, java.util.function.Supplier<Float> share) {
-        View v = new View(this) {
-            @Override protected void onDraw(android.graphics.Canvas c) {
-                android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-                paint.setStyle(android.graphics.Paint.Style.STROKE);
-                paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-                float f = Math.max(0f, Math.min(1f, share.get()));
-                float d = Math.min(getWidth(), getHeight() * 2f), left = (getWidth() - d) / 2f, top = getHeight() - d / 2f;
-                android.graphics.RectF box = new android.graphics.RectF(left + px(8), top + px(8), left + d - px(8), top + d - px(8));
-                paint.setStrokeWidth(px(9)); paint.setColor(0xFF2C3E47);
-                c.drawArc(box, 180, 180, false, paint);
-                paint.setColor(0xFF2FE6D8);
-                if (f > 0.004f) c.drawArc(box, 180, 180 * f, false, paint);
-            }
-        };
-        return put(in, v, x, y, w, h);
-    }
-
-    /** Mockup background: charcoal gradient, subtle teal waves, floor glow
-        and the glowing ring under the car. Drawn once, full window. */
+    /** Showroom background: near-black gradient, soft spotlight halo behind
+        the car, faint floor glow. No ring line, no waves — minimal chrome. */
     private final class BgView extends View {
         private final int dw, dh, cx, floorY;
         BgView(int dw, int dh, int cx, int floorY) { super(HomeActivity.this); this.dw = dw; this.dh = dh; this.cx = cx; this.floorY = floorY; }
         @Override protected void onDraw(android.graphics.Canvas c) {
             android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
             paint.setShader(new android.graphics.LinearGradient(0, 0, 0, getHeight(),
-                    new int[] {0xFF1B242E, 0xFF10181F, 0xFF08161B}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+                    new int[] {0xFF0D1220, 0xFF0A0E16, 0xFF05070C}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             c.drawRect(0, 0, getWidth(), getHeight(), paint);
             paint.setShader(null);
-            // Spotlight halo behind the car (soft radial, no hard edge).
-            float spotR = px(Math.min(dw * 0.34f, 620));
-            paint.setShader(new android.graphics.RadialGradient(px(cx), px(floorY - dh * 0.34f), spotR,
-                    new int[] {0x3D9FD8D2, 0x1A2E6B72, 0x00000000}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
-            c.drawCircle(px(cx), px(floorY - dh * 0.34f), spotR, paint);
+            float spotR = px(Math.min(dw * 0.36f, 640));
+            paint.setShader(new android.graphics.RadialGradient(px(cx), px(floorY - dh * 0.38f), spotR,
+                    new int[] {0x2E8FA3C8, 0x142A3A5C, 0x00000000}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(px(cx), px(floorY - dh * 0.38f), spotR, paint);
             paint.setShader(null);
-            // Teal wave contours sweeping behind the car.
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            for (int i = 0; i < 9; i++) {
-                paint.setStrokeWidth(px(1.3f));
-                paint.setColor(0xFF2A7A82);
-                paint.setAlpha(Math.max(0, 78 - i * 9));
-                android.graphics.Path path = new android.graphics.Path();
-                float base = dh * (0.26f + i * 0.05f);
-                path.moveTo(0, px(base + 90));
-                path.cubicTo(px(dw * 0.28f), px(base - 130), px(dw * 0.55f), px(base + 150), px(dw * 0.78f), px(base - 60));
-                path.cubicTo(px(dw * 0.90f), px(base - 150), px(dw), px(base - 90), px(dw), px(base - 40));
-                c.drawPath(path, paint);
-            }
-            paint.setAlpha(255);
-            // Floor: soft teal glow pool + realistic blurred shadow under the
-            // car. No stroked ring (Johal: the line looked fake).
-            float rx = px(Math.min(dw * 0.30f, 560)), ry = px(64), cy = px(floorY + 6);
-            paint.setStyle(android.graphics.Paint.Style.FILL);
+            float rx = px(Math.min(dw * 0.30f, 560)), ry = px(56), cy = px(floorY + 4);
             paint.setShader(new android.graphics.RadialGradient(px(cx), cy, rx,
-                    new int[] {0x592FE6D8, 0x262FE6D8, 0x00000000}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+                    new int[] {0x338FA3C8, 0x1A8FA3C8, 0x00000000}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             c.save(); c.scale(1f, ry / rx, px(cx), cy); c.drawCircle(px(cx), cy, rx, paint); c.restore();
-            paint.setShader(new android.graphics.RadialGradient(px(cx), cy, rx * 0.86f,
-                    new int[] {0xB3000000, 0x59000000, 0x00000000}, new float[] {0f, 0.62f, 1f}, android.graphics.Shader.TileMode.CLAMP));
-            c.save(); c.scale(1f, (ry * 0.72f) / (rx * 0.86f), px(cx), cy); c.drawCircle(px(cx), cy, rx * 0.86f, paint); c.restore();
             paint.setShader(null);
         }
     }
-
-    private void dockItem(ViewGroup in, int dockW, int n, String name, int icon, Runnable tap) {
-        int w = dockW / 6, x = n * w;
-        FrameLayout b = button(in, name, x, 0, w, 112, tap);
-        if (n == 0 && p.gradA != 0) { // Home: subtle teal underline only, no filled box.
-            View under = new View(this); under.setBackgroundColor(0xFF2FE6D8);
-            put(b, under, (w - 44) / 2, 104, 44, 4);
-        }
-        ImageView i = icon(b, icon, (w - 44) / 2, 18, 44, n == 0 && p.gradA != 0 ? 0xFF2FE6D8 : p.ink);
-        TextView label = text(b, name, 2, 68, w - 4, 26, 20, bold, n == 0 && p.gradA != 0 ? 0xFF2FE6D8 : p.ink, Gravity.CENTER);
-        if (n == 1) { appsIcon = i; appsText = label; }
-    }
-
-    /** Quick-use app slot like Car Home: tap opens, hold to change the app. */
-    private void quickSlot(ViewGroup in, int dockW, int n, int slot, String name, int icon) {
-        String chosen = Store.prefs(this).getString("button " + slot, null), label = name;
-        Drawable own = null;
-        if (chosen != null && chosen.equals(Apps.button(this, slot))) {
-            try {
-                android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(chosen), 0);
-                label = a.loadLabel(getPackageManager()).toString();
-                own = a.loadIcon(getPackageManager());
-            } catch (PackageManager.NameNotFoundException e) { /* Removed since. */ }
-        }
-        int w = dockW / 6, x = n * w;
-        FrameLayout b = button(in, label, x, 0, w, 112, () -> openButton(slot, name));
-        ImageView i = icon(b, icon, (w - 44) / 2, 18, 44, p.ink);
-        if (own != null) { i.setImageTintList(null); i.setImageDrawable(own); }
-        text(b, label, 2, 68, w - 4, 26, 20, bold, p.ink, Gravity.CENTER);
-        b.setOnLongClickListener(v -> { chooseButton(slot, name); return true; });
-    }
-
-    /** Half of the space Map has when it is alone. Returns the lower line. */
-    private TextView half(ViewGroup in, int n, String name, String sub, int icon, Runnable tap) {
-        int w = grid.at[Logic.MAP][2] / 2, h = grid.at[Logic.MAP][3] - 96, y = (h - 126) / 2;
-        FrameLayout b = button(in, name, n * w, 0, w, h, tap);
-        icon(b, icon, (w - 58) / 2, y, 58, p.accent);
-        text(b, name, 4, y + 64, w - 8, 34, 28, bold, p.ink, Gravity.CENTER);
-        return text(b, sub, 4, y + 99, w - 8, 27, 21, medium, p.soft, Gravity.CENTER);
-    }
-
-    private ImageView shortcut(ViewGroup in, int n, String name, int icon, Runnable tap) {
-        int[] a = grid.at[Logic.APPS];
-        int w = a[2] / 3, h = a[3] / 2, x = n % 3 * w, y = n / 3 * h, t = (h - 78) / 2;
-        FrameLayout b = button(in, name, x, y, w, h, tap);
-        ImageView i = icon(b, icon, (w - 46) / 2, t, 46, p.accent);
-        TextView label = text(b, name, 2, t + 51, w - 4, 26, 20, bold, p.ink, Gravity.CENTER);
-        if (n == 5) { appsIcon = i; appsText = label; }
-        return i;
-    }
-
-    /** One of the four buttons the driver can point at any app: hold it to change. */
-    private void appButton(ViewGroup in, int n, int slot, String name, int icon) {
-        String chosen = Store.prefs(this).getString("button " + slot, null), label = name;
-        Drawable own = null;
-        if (chosen != null && chosen.equals(Apps.button(this, slot))) {
-            try {
-                android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(chosen), 0);
-                label = a.loadLabel(getPackageManager()).toString();
-                own = a.loadIcon(getPackageManager());
-            } catch (PackageManager.NameNotFoundException e) { /* Removed since: the usual app takes over. */ }
-        }
-        ImageView i = shortcut(in, n, label, icon, () -> openButton(slot, name));
-        if (own != null) { i.setImageTintList(null); i.setImageDrawable(own); }
-        ((View) i.getParent()).setOnLongClickListener(v -> { chooseButton(slot, name); return true; });
-    }
-
+    /** Legacy callers (music/Bluetooth fallbacks) map onto rail slots. */
     private void openButton(int slot, String name) {
-        String id = Apps.button(this, slot);
-        if (id != null && Apps.pkg(id).equals(Apps.FUEL)) { openFuel(null); return; }
-        if (id != null && go(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(ComponentName.unflattenFromString(id)))) return;
-        if (slot == Apps.BLUETOOTH && go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return;
-        chooseButton(slot, name);
-    }
-
-    private void chooseButton(int slot, String name) {
-        openPicker("App for " + name, a -> {
-            Store.prefs(this).edit().putString("button " + slot, a.id).apply();
-            rebuild();
-            say("Hold the button to change it");
-        });
+        openRail(slot == Apps.BLUETOOTH ? 0 : 1, name);
     }
 
     // ---- What it shows ----
     private static String figure(double v, int decimals) { return String.format(Locale.ROOT, "%." + decimals + "f", v); }
 
     private void showCar() {
-        if (root == null || speedText == null) return;
+        if (root == null || tripBig == null) return;
         Logic.Trip t = DriveService.trip;
         int limit = speedLimit();
         double v = Logic.dist(DriveService.kmh);
         boolean over = limit > 0 && v > limit;
-        set(speedText, v < 0 ? "--" : String.valueOf(Math.round(v)));
-        speedText.setTextColor(over ? p.over : p.ink); // Red over the limit (Johal's spec).
-        set(speedSub, v < 0 ? "no GPS" : Logic.speedUnit());
-        speedShare = v < 0 ? 0 : (float) Math.min(1, v / 180.0);
-        if (speedBar != null) speedBar.invalidate();
-        // Clock + date (top-left).
+        boolean clockOk = Store.clockSet(this);
         java.time.ZonedDateTime now = java.time.Instant.ofEpochMilli(Store.now()).atZone(java.time.ZoneId.systemDefault());
-        set(clockText, Store.clockSet(this) ? now.format(java.time.format.DateTimeFormatter.ofPattern(Logic.h24 ? "HH:mm" : "h:mm a", Locale.ENGLISH)) : "--:--");
-        set(dateText, Store.clockSet(this) ? now.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH)) : "");
-        // Trip tile: this trip / time / Avg. speed / fuel used / last 7 days.
-        long mins = t.minutes();
-        double kmpl = fuelLog ? fuel.kmpl() : 0;
-        set(tripVal[0], figure(Logic.dist(t.km), 1) + " " + Logic.distUnit());
-        set(tripVal[1], mins + " min");
-        set(tripVal[2], mins > 0 && t.km > 0 ? Math.round(Logic.dist(t.km) / (mins / 60.0)) + " " + Logic.speedUnit() : "--");
         long midnight = now.toLocalDate().atStartOfDay(now.getZone()).toInstant().toEpochMilli();
-        set(tripVal[3], Math.round(Logic.dist(DriveService.log(this).since(midnight - 6 * 86400000L))) + " " + Logic.distUnit());
+        double todayKm = clockOk ? DriveService.log(this).since(midnight) : 0;
+        double weekKm = clockOk ? DriveService.log(this).since(midnight - 6 * 86400000L) : 0;
+        Logic.DriveHistory.Drive last = DriveService.history(this).last();
+        // Trip widget: every trip info, lending-the-car check included.
+        set(tripBig, figure(Logic.dist(t.km), 1) + " " + Logic.distUnit() + " · " + duration(t.minutes()));
+        double avg = t.minutes() > 0 ? Logic.dist(t.km) / (t.minutes() / 60.0) : 0;
+        set(tripRows, "Today " + figure(Logic.dist(todayKm), 1) + " " + Logic.distUnit()
+                + "   ·   7 days " + figure(Logic.dist(weekKm), 1) + " " + Logic.distUnit()
+                + "\nAvg. speed " + Math.round(avg) + " " + Logic.speedUnit()
+                + "\nLast " + (last == null ? "—"
+                        : driveWhenShort(last.start) + " · " + figure(Logic.dist(last.km), 1)
+                        + " " + Logic.distUnit() + " · " + last.minutes() + "m"));
+        // Tlink widget honest state.
+        if (tlinkSub != null) set(tlinkSub, Apps.tlink(this) != null ? "Tap to connect CarPlay" : "Not installed");
+        // Bottom pills.
+        set(pillSpeed, (v < 0 ? "0" : String.valueOf(Math.round(v))) + " " + Logic.speedUnit());
+        pillSpeed.setTextColor(over ? p.over : p.ink);
+        set(pillSpeedSub, v < 0 ? "GPS…" : "SPEED");
+        if (slashView != null) slashView.invalidate();
+        set(pillDate, clockOk ? now.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", Locale.ENGLISH)) : "—");
+        set(pillDateSub, clockOk ? now.format(java.time.format.DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH) : "WAITING FOR TIME");
     }
 
     private void stats(String... s) {
@@ -759,15 +843,11 @@ public class HomeActivity extends Activity {
     private int drawable(String icon) { return getResources().getIdentifier("ic_" + icon, "drawable", getPackageName()); }
 
     private void showWeather() {
-        if (root == null || wxTitle == null) return;
+        if (root == null || pillTemp == null) return;
         Weather w = weather;
         long age = w == null ? Long.MAX_VALUE : Math.max(0, Store.now() - w.at);
         if (w == null || age > 2 * 3600000L || !Store.clockSet(this)) w = null;
-        boolean alert = w != null && w.sky.alert != null && age < 3600000L;
-        set(wxTitle, w == null ? "Weather" : alert ? w.sky.alert : Logic.deg(w.temp) + Logic.degUnit());
-        set(wxText, w == null ? (fetching ? "Loading" : "No internet") : w.sky.text);
-        wxIcon.setImageResource(drawable(w == null ? "offline" : w.sky.icon));
-        tint(wxIcon, p.accent);
+        set(pillTemp, w == null ? "—" : Logic.deg(w.temp) + Logic.degUnit());
     }
 
     private void showMedia() {
@@ -780,6 +860,10 @@ public class HomeActivity extends Activity {
         } else if (m == null) {
             set(song, "Nothing playing");
             set(songState, media.lastApp().isEmpty() ? "Play music in any app" : "Play opens " + Apps.name(this, media.lastApp()));
+            if (songArt != null) { songArt.setImageResource(R.drawable.ic_music); tint(songArt, 0xFFFFFFFF); }
+            songShare = 0;
+            if (songTime != null) set(songTime, "");
+            if (songBar != null) songBar.invalidate();
         } else {
             String title = Media.title(m), app = Apps.name(this, m.getPackageName());
             set(song, title == null ? app : title);
@@ -790,7 +874,7 @@ public class HomeActivity extends Activity {
             if (art == null && d != null) art = d.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART);
             if (songArt != null) {
                 if (art != null) { songArt.setImageTintList(null); songArt.setImageBitmap(art); }
-                else { songArt.setImageResource(R.drawable.ic_music); tint(songArt, p.accent); }
+                else { songArt.setImageResource(R.drawable.ic_music); tint(songArt, 0xFFFFFFFF); }
             }
             long dur = d == null ? 0 : d.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION);
             PlaybackState ps = m.getPlaybackState();
@@ -806,8 +890,9 @@ public class HomeActivity extends Activity {
         play.setImageResource(on && !muted ? R.drawable.ic_pause : R.drawable.ic_play);
         // v2: prev/next stay bright whenever a session exists; media-key fallbacks can
         // skip even when the session does not advertise skip actions.
-        tint(prev, !media.allowed || m != null ? p.accent : p.line);
-        tint(next, !media.allowed || m != null ? p.accent : p.line);
+        if (volBar != null) volBar.invalidate();
+        tint(prev, !media.allowed || m != null ? p.ink : p.line);
+        tint(next, !media.allowed || m != null ? p.ink : p.line);
     }
 
     private void showMute() {
@@ -1046,8 +1131,8 @@ public class HomeActivity extends Activity {
         // No open animation: on Johal's display the alpha/translation
         // animation ghosted and flickered over the gradient home screen
         // (video, 29 Dec 2026). Sheets appear instantly instead.
-        appsText.setText("Close");
-        appsIcon.setImageResource(R.drawable.ic_close);
+        if (appsText != null) appsText.setText("Close");
+        if (appsIcon != null) appsIcon.setImageResource(R.drawable.ic_close);
         return sheet;
     }
 
@@ -1058,8 +1143,9 @@ public class HomeActivity extends Activity {
         sheet = null;
         sheetName = null;
         if (s.getParent() != null) ((ViewGroup) s.getParent()).removeView(s); // Instant, like opening.
-        appsText.setText("Apps");
-        appsIcon.setImageResource(R.drawable.ic_apps);
+        if (appsText != null) appsText.setText("All apps");
+        if (appsIcon != null) appsIcon.setImageResource(R.drawable.ic_apps);
+        showCar();
     }
 
     private void openWeather() {
@@ -1082,56 +1168,13 @@ public class HomeActivity extends Activity {
         text(s, "Weather and air quality from Open-Meteo.com", 32, h - 48, all - 64, 36, 20, medium, p.soft, Gravity.START);
     }
 
-    /** Option box from holding the gauge while moving: Speed or RPM. */
-    private void openGaugeChoice() {
-        FrameLayout s = openSheet("Gauge");
-        boolean rpmMode = Store.prefs(this).getBoolean("gauge rpm", false);
-        settingY = 98;
-        setting(s, "Speed", "GPS speed in " + Logic.speedUnit(), rpmMode ? "" : "✓", () -> {
-            Store.prefs(this).edit().putBoolean("gauge rpm", false).apply();
-            closeSheet();
-            showCar();
-        });
-        setting(s, "RPM", "Engine revs from the OBD2 dongle", rpmMode ? "✓" : "", () -> {
-            Store.prefs(this).edit().putBoolean("gauge rpm", true).apply();
-            closeSheet();
-            showCar();
-        });
-    }
-
-    /** Asks for BLUETOOTH_CONNECT (Android 12+) if RPM needs it. True if already allowed. */
-    private boolean bluetoothOk() {
-        if (Rpm.get(this).hasPermission()) return true;
-        requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, BLUETOOTH);
-        return false;
-    }
-
-    /** Cycles through paired Bluetooth devices (plus none) as the RPM dongle. */
-    private void cycleRpmDevice() {
-        if (!bluetoothOk()) { say("Allow Bluetooth so Luna Drive can see the dongle"); return; }
-        Rpm rpm = Rpm.get(this);
-        java.util.List<android.bluetooth.BluetoothDevice> bonded = rpm.bonded();
-        String cur = rpm.address();
-        String next = "";
-        boolean past = cur.isEmpty();
-        for (android.bluetooth.BluetoothDevice d : bonded) {
-            if (past) { next = d.getAddress(); break; }
-            if (cur.equals(d.getAddress())) past = true;
-        }
-        Store.prefs(this).edit().putString("rpm device", next).apply();
-        Diag.log("RPM dongle chosen: " + (next.isEmpty() ? "none" : next));
-        rpm.restart();
-        openSettings();
-    }
-
     /** Hidden diagnostics: no pop-ups, just this screen to screenshot. */
     private void openDiag() {
         FrameLayout s = openSheet("Music diagnostics");
         int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
         ScrollView scroll = new ScrollView(this);
         TextView t = new TextView(this);
-        t.setText("Version " + Install.version(this) + "\nRPM: " + Rpm.get(this).status()
-                + " value=" + Rpm.get(this).value()
+        t.setText("Version " + Install.version(this)
                 + "\nGPS: provider=" + DriveService.lastProvider
                 + " accuracy=" + (DriveService.lastAccuracy < 0 ? "unknown" : Math.round(DriveService.lastAccuracy) + "m")
                 + " speed=" + (DriveService.kmh < 0 ? "--" : Math.round(DriveService.kmh) + " km/h")
@@ -1169,11 +1212,6 @@ public class HomeActivity extends Activity {
         setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
         setting(list, "Home screen", "Open Luna Drive when the display starts", isHome ? "On" : "Choose", () -> { if (!go(new Intent(Settings.ACTION_HOME_SETTINGS)) && !go(new Intent(Settings.ACTION_SETTINGS))) say("Press the home button and choose Luna Drive"); });
         setting(list, Auto.NAME, "Maps, music and calls from an Android phone", Auto.on(this) ? "On" : "Set up", this::openAuto);
-        int shape = Store.prefs(this).getInt("car shape", 0);
-        if (shape >= CarArt.SHAPE.length) shape = 0; // Corrupted pref must not crash Settings.
-        int colourPref = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1)));
-        final int shapeShown = shape;
-        setting(list, "Your car", "Shape and colour, or your own picture", shapeShown < 0 ? "Your picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[shapeShown].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
         setting(list, "Units", "Fuel log itself always uses km, litres and kg", Logic.UNITS[Logic.units], () -> {
             Logic.units = (Logic.units + 1) % Logic.UNITS.length;
             Store.prefs(this).edit().putInt("units", Logic.units).putBoolean("units chosen", true).remove("limit").remove("overspeed").apply();
@@ -1193,12 +1231,12 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));
-        setting(list, "Appearance", "Classic, or blue to match the factory bar", Palette.THEMES[theme], () -> {
+        setting(list, "Appearance", "Showroom red, or Classic", Palette.THEMES[theme], () -> {
             Store.prefs(this).edit().putInt("theme", (theme + 1) % Palette.THEMES.length).apply();
             rebuild(); // Keeps Settings open so the change is visible at once.
         });
         String maps = Apps.maps(this);
-        setting(list, "Maps app", "Used by Map, Work, Home and nearby places", maps == null ? "Choose" : Apps.name(this, maps), () -> openPicker("Maps app", a -> {
+        setting(list, "Maps app", "Used by Work, Home and nearby places", maps == null ? "Choose" : Apps.name(this, maps), () -> openPicker("Maps app", a -> {
             Store.prefs(this).edit().putString("maps", Apps.pkg(a.id)).apply();
             build();
             fitTag();
@@ -1211,19 +1249,11 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
             openSettings();
         });
-        setting(list, "Welcome animation", "Badge, SWIFT, your car slides in", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> { togglePref("welcome anim"); openSettings(); });
+        setting(list, "Welcome animation", "Badge, light line, your car rises in", Welcome.pref(this, "welcome anim") ? "On" : "Off", () -> { togglePref("welcome anim"); openSettings(); });
         setting(list, "Welcome chime", "Plays alone, before the music", Welcome.pref(this, "welcome chime") ? "On" : "Off", () -> { togglePref("welcome chime"); openSettings(); });
         setting(list, "Welcome music", "Background music under the voice", Welcome.pref(this, "welcome music") ? "On" : "Off", () -> { togglePref("welcome music"); openSettings(); });
         setting(list, "Preview welcome", "Animation and voice (chime/music if on)", "Play", () -> { closeSheet(); showWelcomeAnim(); Welcome.play(getApplicationContext(), () -> say("Welcome sound could not play")); });
         updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
-        Rpm rpm = Rpm.get(this);
-        setting(list, "Engine RPM", "From an ELM327 OBD2 Bluetooth dongle. " + rpm.status(), rpm.enabled() ? "On" : "Off", () -> {
-            if (!bluetoothOk()) { say("Allow Bluetooth so Luna Drive can reach the dongle"); return; }
-            Store.prefs(this).edit().putBoolean("rpm on", !rpm.enabled()).apply();
-            rpm.restart();
-            openSettings();
-        });
-        setting(list, "RPM dongle", "Pair it in Bluetooth settings first, then tap to choose", rpm.deviceName(), this::cycleRpmDevice);
         setting(list, "Music diagnostics", "What the music buttons tried. For a screenshot", "Open", this::openDiag);
         setting(list, "About and privacy", "What leaves this display, and credits", "Open", this::openAbout);
         list.setMinimumHeight(px(settingY));

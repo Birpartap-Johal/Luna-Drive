@@ -5,9 +5,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -15,16 +15,21 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 
-/** Luna Drive welcome animation (~3.2s, Canvas, vsync-driven via
-    postInvalidateOnAnimation): Suzuki-style badge glow -> SWIFT letters
-    light up -> light sweep -> hero Swift rises/scales in -> headlight
-    flare -> "Welcome back, Johal" -> fade out to home.
+/** Luna Drive welcome animation (~3.6s, Canvas, vsync-driven via
+    postInvalidateOnAnimation): badge glow -> morphs to a line of light ->
+    hero Swift rises from the dark -> headlight flare -> "Welcome back,
+    Johal" -> the overlay fades with the car already sitting in its exact
+    home position/size, so there is no abrupt shrink into the home screen.
     Any touch skips instantly; the activity also removes it on pause, so a
-    reverse-camera / ignition interruption always wins. Original code. */
+    reverse-camera / ignition interruption always wins. Original code and
+    Johal's own studio image; no ring ellipse, soft shadow only. */
 final class WelcomeAnim extends View {
-    private static final long DUR = 3200;
+    private static final long DUR = 3600;
     private final Bitmap hero;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Where the car sits on the home screen, in this view's pixels. The
+        animation ends exactly here. Null = centre it sensibly. */
+    private final RectF homeBox;
     /** Clock starts at first draw, not construction (v1.0.3): any delay
         between creating the view and it reaching the screen used to eat
         the animation. -1 = not started yet. */
@@ -32,8 +37,9 @@ final class WelcomeAnim extends View {
     private final Runnable done;
     private boolean finished;
 
-    WelcomeAnim(Context c, Runnable done) {
+    WelcomeAnim(Context c, RectF homeBox, Runnable done) {
         super(c);
+        this.homeBox = homeBox;
         this.done = done;
         hero = BitmapFactory.decodeResource(c.getResources(), R.drawable.hero_cutout);
         setClickable(true);
@@ -55,6 +61,7 @@ final class WelcomeAnim extends View {
     private static float seg(float t, float a, float b) { return clamp((t - a) / (b - a)); }
     /** Ease-out cubic: fast start, gentle landing. */
     private static float ease(float v) { v = clamp(v); return 1f - (1f - v) * (1f - v) * (1f - v); }
+    private static float lerp(float a, float b, float k) { return a + (b - a) * k; }
 
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
@@ -64,110 +71,119 @@ final class WelcomeAnim extends View {
         if (t >= 1f) { finish(); return; }
         float u = Math.min(w / 1280f, h / 700f);
         float cx = w / 2f;
-        // Overall fade-out in the last 12%.
-        float master = 1f - seg(t, 0.88f, 1f);
+        // The overlay (background + greeting) fades in the last stretch;
+        // the car does not fade or move at the end, it is already home.
+        float overlay = 1f - seg(t, 0.86f, 1f);
 
-        // Background: NaviBar purple-navy -> teal gradient.
-        paint.setShader(new android.graphics.LinearGradient(0, 0, w, 0,
-                0xFF141A20, 0xFF0C2126, Shader.TileMode.CLAMP));
-        paint.setAlpha(255);
+        // Background: premium near-black showroom, faint teal depth.
+        paint.setShader(new LinearGradient(0, 0, 0, h,
+                new int[] {0xFF0D1218, 0xFF090D11, 0xFF05080A},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        paint.setAlpha((int) (255 * overlay));
         c.drawRect(0, 0, w, h, paint);
         paint.setShader(null);
 
-        // 1) Badge: glowing ring with S, fades as car arrives.
+        // 1) Badge glow with SWIFT letters, then morph to a line of light.
         float badgeIn = ease(seg(t, 0f, 0.16f));
-        float badgeOut = 1f - seg(t, 0.34f, 0.5f);
-        float badgeA = badgeIn * badgeOut * master;
+        float morph = ease(seg(t, 0.30f, 0.46f));
+        float badgeA = badgeIn * (1f - seg(t, 0.44f, 0.54f)) * overlay;
+        float by = h * 0.34f;
         if (badgeA > 0.01f) {
-            float r = 54 * u * (0.8f + 0.2f * badgeIn);
-            float by = h * 0.34f;
-            paint.setShader(new RadialGradient(cx, by, r * 2.6f,
-                    new int[] {0x662FE6D8, 0x00000000}, null, Shader.TileMode.CLAMP));
+            float r = 62 * u * (0.82f + 0.18f * badgeIn);
+            // Halo.
+            paint.setShader(new RadialGradient(cx, by, r * 2.8f,
+                    new int[] {0x4D7FD8D2, 0x00000000}, null, Shader.TileMode.CLAMP));
             paint.setAlpha((int) (255 * badgeA));
-            c.drawCircle(cx, by, r * 2.6f, paint);
+            c.drawCircle(cx, by, r * 2.8f, paint);
             paint.setShader(null);
+            // Ring flattening into a line: rx grows, ry collapses.
+            float rx = lerp(r, w * 0.30f, morph), ry = Math.max(1.5f * u, r * (1f - morph));
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.5f * u);
-            paint.setColor(0xFF2FE6D8);
+            paint.setStrokeWidth(lerp(3.5f, 2f, morph) * u);
+            paint.setColor(0xFFBFE8E2);
             paint.setAlpha((int) (255 * badgeA));
-            c.drawCircle(cx, by, r, paint);
+            c.drawOval(new RectF(cx - rx, by - ry, cx + rx, by + ry), paint);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.WHITE);
-            paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD | Typeface.ITALIC));
-            paint.setTextSize(64 * u);
-            paint.setTextAlign(Paint.Align.CENTER);
-            c.drawText("S", cx, by + 23 * u, paint);
+            // S fades as the morph takes over.
+            float sA = badgeA * (1f - morph);
+            if (sA > 0.01f) {
+                paint.setColor(Color.WHITE);
+                paint.setAlpha((int) (255 * sA));
+                paint.setTypeface(Typeface.create("sans-serif-light", Typeface.ITALIC));
+                paint.setTextSize(74 * u);
+                paint.setTextAlign(Paint.Align.CENTER);
+                c.drawText("S", cx, by + 27 * u, paint);
+            }
         }
-
-        // 2) SWIFT letters light up one by one under the badge.
+        // SWIFT letters light up one by one, fade with the morph.
         String word = "SWIFT";
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        paint.setTextSize(44 * u);
+        paint.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        paint.setTextSize(46 * u);
         paint.setTextAlign(Paint.Align.CENTER);
-        float spacing = 52 * u, x0 = cx - spacing * 2;
+        float spacing = 58 * u, x0 = cx - spacing * 2;
         for (int i = 0; i < word.length(); i++) {
-            float li = ease(seg(t, 0.10f + i * 0.045f, 0.22f + i * 0.045f)) * badgeOut * master;
+            float li = ease(seg(t, 0.10f + i * 0.045f, 0.22f + i * 0.045f)) * (1f - morph) * overlay;
             if (li <= 0.01f) continue;
             paint.setColor(Color.WHITE);
             paint.setAlpha((int) (255 * li));
-            c.drawText(word.substring(i, i + 1), x0 + i * spacing, h * 0.34f + 110 * u, paint);
+            c.drawText(word.substring(i, i + 1), x0 + i * spacing, by + 128 * u, paint);
         }
 
-        // 3) Light sweep across the middle.
-        float sweep = seg(t, 0.30f, 0.52f);
-        if (sweep > 0f && sweep < 1f) {
-            float sx = -w * 0.2f + sweep * w * 1.4f;
-            paint.setShader(new android.graphics.LinearGradient(sx - 160 * u, 0, sx + 160 * u, 0,
-                    new int[] {0x00000000, 0x552FE6D8, 0x00000000}, null, Shader.TileMode.CLAMP));
-            paint.setAlpha((int) (255 * master));
-            c.drawRect(0, h * 0.18f, w, h * 0.82f, paint);
+        // 2) The line of light sweeps wider as the car rises through it.
+        float line = seg(t, 0.42f, 0.62f) * (1f - seg(t, 0.66f, 0.80f));
+        if (line > 0.01f) {
+            float half = lerp(w * 0.30f, w * 0.46f, ease(seg(t, 0.42f, 0.62f)));
+            paint.setShader(new LinearGradient(cx - half, 0, cx + half, 0,
+                    new int[] {0x00000000, 0x99CFF2EC, 0x00000000}, null, Shader.TileMode.CLAMP));
+            paint.setAlpha((int) (255 * line * overlay));
+            c.drawRect(cx - half, by - 1.5f * u, cx + half, by + 1.5f * u, paint);
             paint.setShader(null);
         }
 
-        // 4) Hero car rises + scales in, soft rounded mask via clip.
-        float carIn = ease(seg(t, 0.36f, 0.72f));
+        // 3) Hero car rises from dark into its exact home box.
+        RectF home = homeBox != null && homeBox.width() > 0 ? homeBox : fallbackBox(w, h);
+        float carIn = ease(seg(t, 0.40f, 0.78f));
         if (hero != null && carIn > 0.01f) {
-            float cw = w * 0.62f * (0.92f + 0.08f * carIn);
-            float ch = cw * hero.getHeight() / (float) hero.getWidth();
-            float left = cx - cw / 2f;
-            float top = h * 0.52f - ch / 2f + (1f - carIn) * 90 * u;
-            // Glowing ring under the car.
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3f * u);
-            paint.setColor(0xFF2FE6D8);
-            paint.setAlpha((int) (200 * carIn * master));
-            c.drawOval(new RectF(cx - cw * 0.42f, top + ch * 0.86f, cx + cw * 0.42f, top + ch * 1.02f), paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setAlpha((int) (255 * carIn * master));
-            c.drawBitmap(hero, null, new RectF(left, top, left + cw, top + ch), paint); // Transparent cutout: no card.
+            float scale = lerp(0.94f, 1f, carIn);
+            float cw = home.width() * scale, ch = home.height() * scale;
+            float left = home.centerX() - cw / 2f;
+            float top = home.bottom - ch + (1f - carIn) * 64 * u;
+            RectF box = new RectF(left, top, left + cw, top + ch);
+            HeroArt.draw(c, hero, box, carIn);
 
-            // 5) Headlight flare (approx. lamp positions in the hero image).
-            float flare = seg(t, 0.68f, 0.78f) * (1f - seg(t, 0.86f, 0.98f));
+            // 4) Headlight flare at the lamp positions on his image.
+            float flare = seg(t, 0.72f, 0.82f) * (1f - seg(t, 0.88f, 0.98f));
             if (flare > 0.01f) {
-                float[][] lamps = {{0.05f, 0.53f}, {0.50f, 0.60f}};
-                for (float[] lamp : lamps) {
-                    float lx = left + cw * lamp[0], ly = top + ch * lamp[1];
-                    float lr = 90 * u * flare;
+                for (float[] lamp : HeroArt.LAMPS) {
+                    float lx = box.left + box.width() * lamp[0];
+                    float ly = box.top + box.height() * lamp[1];
+                    float lr = 96 * u * flare;
                     paint.setShader(new RadialGradient(lx, ly, Math.max(1f, lr),
-                            new int[] {0xCCFFF6D8, 0x00000000}, null, Shader.TileMode.CLAMP));
-                    paint.setAlpha((int) (255 * flare * master));
+                            new int[] {0xD9FFF3D6, 0x00000000}, null, Shader.TileMode.CLAMP));
+                    paint.setAlpha((int) (255 * flare));
                     c.drawCircle(lx, ly, lr, paint);
                     paint.setShader(null);
                 }
             }
         }
 
-        // 6) Greeting text.
-        float greet = ease(seg(t, 0.66f, 0.82f)) * master;
+        // 5) Greeting, large, clear above the car.
+        float greet = ease(seg(t, 0.70f, 0.84f)) * overlay;
         if (greet > 0.01f) {
             paint.setColor(Color.WHITE);
             paint.setAlpha((int) (255 * greet));
-            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            paint.setTextSize(40 * u);
+            paint.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            paint.setTextSize(56 * u);
             paint.setTextAlign(Paint.Align.CENTER);
-            c.drawText("Welcome back, Johal", cx, h * 0.90f, paint);
+            float gy = Math.max(76 * u, home.top - 34 * u);
+            c.drawText("Welcome back, Johal", cx, gy, paint);
         }
         paint.setAlpha(255);
         postInvalidateOnAnimation();
+    }
+
+    private RectF fallbackBox(int w, int h) {
+        float cw = w * 0.54f, ch = cw * 648f / 1152f;
+        return new RectF((w - cw) / 2f, h * 0.78f - ch, (w + cw) / 2f, h * 0.78f);
     }
 }

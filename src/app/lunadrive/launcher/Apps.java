@@ -100,6 +100,28 @@ final class Apps {
         return null;
     }
 
+    /** Left-rail slots (Johal, 30 Dec 2026): Bluetooth, Music, YouTube,
+        Phone by default; every slot long-press changeable ("rail i"). */
+    private static final String[][] RAIL_FIRST = {
+        {"com.tw.bt", "com.android.bluetooth"},
+        {"com.spotify.music", "com.google.android.apps.youtube.music", "com.jio.media.jiobeats", "com.gaana", "com.metrolist.music", "org.oxycblt.auxio"},
+        {"com.google.android.youtube", "org.schabi.newpipe", "InfinityLoop1309.NewPipeEnhanced"},
+        {"com.tw.bt", "com.android.dialer", "com.google.android.dialer"},
+    };
+    private static final Pattern[] RAIL_LIKE = {
+        Pattern.compile("bluetooth|\\.bt(\\.|$)|btphone"), Pattern.compile("music"),
+        Pattern.compile("youtube"), Pattern.compile("phone|dialer|btphone"),
+    };
+
+    static String rail(Context c, int slot) {
+        List<ResolveInfo> all = all(c);
+        String chosen = Store.prefs(c).getString("rail " + slot, null);
+        if (chosen != null) for (ResolveInfo r : all) if (id(r).equals(chosen)) return chosen;
+        for (String pkg : RAIL_FIRST[slot]) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
+        for (ResolveInfo r : all) if (RAIL_LIKE[slot].matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()) return id(r);
+        return null;
+    }
+
     /** T-Link phone-mirroring app (Johal's display), by package or label, else null. */
     static String tlink(Context c) {
         String[] pkgs = {"com.zjinnova.zlink", "cn.manstep.phonemirrorBox", "com.carplay.tlink", "com.suding.speedplay"};

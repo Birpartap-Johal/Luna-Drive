@@ -24,6 +24,12 @@ import android.os.SystemClock;
 public class DriveService extends Service implements LocationListener {
     static final Logic.Trip trip = new Logic.Trip();
     static Logic.DriveLog log;
+    /** Finished drives (start/end/km) for the trip monitor. */
+    static Logic.DriveHistory history;
+    // The drive in progress, for history: wall-clock start, kilometres
+    // already banked before a process restart, and trip.km at segment start.
+    private long driveStartWall;
+    private double driveBaseKm, driveTripAtStart;
     /** km/h, or -1 without a satellite signal. */
     static double kmh = -1;
     /** Last accepted fix accuracy in metres (-1 unknown) and provider, for diagnostics. */
@@ -49,6 +55,11 @@ public class DriveService extends Service implements LocationListener {
     static Logic.DriveLog log(Context c) {
         if (log == null) log = Logic.DriveLog.parse(Store.prefs(c).getString("km", ""));
         return log;
+    }
+
+    static Logic.DriveHistory history(Context c) {
+        if (history == null) history = Logic.DriveHistory.parse(Store.prefs(c).getString("drive history", ""));
+        return history;
     }
 
     /** Newer Android allows this only with the location permission, and only from the screen in front. */
@@ -124,7 +135,8 @@ public class DriveService extends Service implements LocationListener {
                 overspeedFixes = 0; // Stale speed never chimes; warned stays until a real fix re-arms it.
                 kmh = -1;
                 smoothKmh = -1;
-                if (trip.update(t, -1, 0)) save();
+                int before = trip.mode;
+                if (trip.update(t, -1, 0)) { noteMode(before); save(); }
                 changed();
             }
             if (t - lastSave > 30000) save();
@@ -162,14 +174,69 @@ public class DriveService extends Service implements LocationListener {
         kmh = smoothKmh < 1 ? 0 : smoothKmh;
         checkOverspeed();
         if (km > 0) log.add(l.getTime(), km);
-        if (trip.update(t, kmh, km)) save();
+        int before = trip.mode;
+        if (trip.update(t, kmh, km)) { noteMode(before); save(); }
         changed();
     }
 
     private void save() {
         lastSave = SystemClock.elapsedRealtime();
-        Store.prefs(this).edit().putString("km", log.save()).apply();
+        android.content.SharedPreferences.Editor e = Store.prefs(this).edit()
+                .putString("km", log.save())
+                .putString("drive history", history(this).save());
+        // The open drive is saved as we go (start:lastSeen:km) because the
+        // power usually goes without warning; on the next start it is either
+        // resumed (quick restart) or closed into history (car was off).
+        if (driveStartWall > 0 && trip.mode == Logic.Trip.DRIVE)
+            e.putString("drive open", driveStartWall + ":" + Store.now() + ":"
+                    + String.format(java.util.Locale.ROOT, "%.2f", driveKm()));
+        else e.remove("drive open");
+        e.apply();
         Store.alive(this);
+    }
+
+    private double driveKm() { return driveBaseKm + Math.max(0, trip.km - driveTripAtStart); }
+
+    /** Trip mode changed: open a history segment on DRIVE, close it on PARKED. */
+    private void noteMode(int before) {
+        if (before != Logic.Trip.DRIVE && trip.mode == Logic.Trip.DRIVE) {
+            if (driveStartWall == 0) { // Fresh segment (not a restored one).
+                driveStartWall = Store.now();
+                driveBaseKm = 0;
+                driveTripAtStart = trip.km;
+            }
+        } else if (before == Logic.Trip.DRIVE && trip.mode == Logic.Trip.PARKED && driveStartWall > 0) {
+            // Parked was declared after ~1 min still; end the drive there.
+            long end = Math.max(driveStartWall, Store.now() - 60000);
+            if (history(this).add(driveStartWall, end, driveKm()))
+                Diag.log("Drive recorded: " + String.format(java.util.Locale.ROOT, "%.1f", driveKm()) + " km");
+            driveStartWall = 0;
+            driveBaseKm = 0;
+        }
+    }
+
+    /** A drive left open by a power cut: resume it if the car was only off
+        briefly, otherwise close it into history at its last seen time. */
+    private void restoreOpenDrive() {
+        String open = Store.prefs(this).getString("drive open", null);
+        if (open == null || driveStartWall > 0) return;
+        String[] f = open.split(":");
+        if (f.length != 3) return;
+        try {
+            long start = Long.parseLong(f[0]), seen = Long.parseLong(f[1]);
+            double km = Double.parseDouble(f[2]);
+            if (start <= 0 || seen < start) return;
+            if (Store.clockSet(this) && Store.now() - seen > 10 * 60000L) {
+                if (history(this).add(start, seen, km))
+                    Diag.log("Drive closed after power cut: " + String.format(java.util.Locale.ROOT, "%.1f", km) + " km");
+                Store.prefs(this).edit().remove("drive open")
+                        .putString("drive history", history(this).save()).apply();
+            } else {
+                driveStartWall = start;
+                driveBaseKm = km;
+                driveTripAtStart = trip.km;
+            }
+        } catch (NumberFormatException e) { /* Unreadable: ignore it. */ }
     }
 
     private static void changed() { if (onChange != null) onChange.run(); }

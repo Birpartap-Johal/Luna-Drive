@@ -279,6 +279,59 @@ final class Logic {
         int size() { return times.size(); }
     }
 
+    // ---- Per-drive history: when each drive started/ended and how far it
+    // went, so Johal can check how long and how many kilometres the car did
+    // while lent out. Stored as "startMs:endMs:km;..." newest last, capped.
+    static final class DriveHistory {
+        static final int MAX = 60;
+        static final class Drive {
+            final long start, end; final double km;
+            Drive(long start, long end, double km) { this.start = start; this.end = end; this.km = km; }
+            long minutes() { return Math.max(1, Math.round((end - start) / 60000.0)); }
+        }
+        private final List<Drive> drives = new ArrayList<>();
+
+        static DriveHistory parse(String saved) {
+            DriveHistory h = new DriveHistory();
+            if (saved == null) return h;
+            for (String part : saved.split(";")) {
+                if (part.isEmpty()) continue;
+                String[] f = part.split(":");
+                if (f.length != 3) continue;
+                try {
+                    long a = Long.parseLong(f[0]), b = Long.parseLong(f[1]);
+                    double km = Double.parseDouble(f[2]);
+                    if (a > 0 && b >= a && km >= 0 && km < 100000) h.drives.add(new Drive(a, b, km));
+                } catch (NumberFormatException e) { /* Skip the unreadable entry. */ }
+            }
+            h.trim();
+            return h;
+        }
+
+        String save() {
+            StringBuilder b = new StringBuilder();
+            for (Drive d : drives) {
+                if (b.length() > 0) b.append(';');
+                b.append(String.format(Locale.ROOT, "%d:%d:%.2f", d.start, d.end, d.km));
+            }
+            return b.toString();
+        }
+
+        /** Records a finished drive. Tiny shuffles (moving the car a few
+            metres) are not drives worth remembering. */
+        boolean add(long start, long end, double km) {
+            if (start <= 0 || end < start || km < 0.3 && end - start < 120000) return false;
+            drives.add(new Drive(start, end, Math.max(0, km)));
+            trim();
+            return true;
+        }
+
+        private void trim() { while (drives.size() > MAX) drives.remove(0); }
+        Drive last() { return drives.isEmpty() ? null : drives.get(drives.size() - 1); }
+        List<Drive> all() { return drives; }
+        int size() { return drives.size(); }
+    }
+
     // ---- Driving, or parked ----
     static final class Trip {
         static final int READY = 0, DRIVE = 1, PARKED = 2;
