@@ -524,10 +524,12 @@ final class Logic {
     static final long INTRO_VOICE_AT_MS = 1400; // car fade-in start
     /** Background intro music (v1.2.7, Johal: "we only need the
         intro part of the song under the welcome audio"): an
-        original 10 s cinematic bed (tools/make_music_bed.py),
-        faded in as the car/voice arrive, ducked well under the
-        voice, out after landing. Levels are player volume on a
-        track mastered to -9 dBFS peak / -23 dB mean, against a
+        instrumental intro of Johal's song (Erika Lundmoen,
+        first 15 s only, cut before the first vocal at ~25 s,
+        fade tail baked in), faded in as the car/voice arrive,
+        ducked well under the voice, out after landing. Levels
+        are player volume on a track normalised to -9 dBFS peak
+        / -24 dB mean, against a
         voice at -22 dB mean: Medium sits ~11 dB under the voice. */
     static final String[] MUSIC_VOLUMES = {"Low", "Medium", "High"};
     static final float[] MUSIC_LEVELS = {0.18f, 0.32f, 0.50f};

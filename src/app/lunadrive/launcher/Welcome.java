@@ -410,7 +410,7 @@ final class Welcome {
         the S logo is there — it starts on the animation's first
         drawn frame — and the welcome voice starts as the car fades
         in, over the chime's ducked tail, not after the chime ends.
-        Background music (v1.2.7 original intro bed) fades in
+        Background music (song instrumental intro, v1.2.8) fades in
         under the voice as the car arrives, loops ducked through
         the glide, and fades out after the voice/landing. Each
         part has its own Settings toggle. The voice
@@ -481,7 +481,7 @@ final class Welcome {
                 if (music) {
                     MediaPlayer b = MediaPlayer.create(c, R.raw.music_bed);
                     if (b != null) {
-                        b.setLooping(true); // 10 s seamless intro loop
+                        b.setLooping(true); // 15 s instrumental intro, fade tail
                         b.setVolume(0f, 0f);
                         b.setOnErrorListener((x, w, e) -> { x.release(); return true; });
                         synchronized (Audio.this) { bed = b; }
