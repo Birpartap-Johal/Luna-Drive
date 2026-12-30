@@ -75,7 +75,8 @@ public class HomeActivity extends Activity {
     private View speedBar, songBar, fuelBar;
     private float speedShare, songShare, fuelShare;
     private final TextView[] tripVal = new TextView[5];
-    private TextView pillSpeed, pillSpeedSub, pillDate, pillDateSub, pillTemp, tripBig, tripRows, tlinkSub;
+    private TextView pillSpeed, pillSpeedSub, pillDate, pillDateSub, pillTemp, tlinkSub;
+    private final TextView[] tripStat = new TextView[3], tripStatLabel = new TextView[3];
     private View volBar, slashView;
     private android.graphics.Bitmap heroBitmap;
     private android.graphics.RectF heroBox;
@@ -345,11 +346,12 @@ public class HomeActivity extends Activity {
         // Glass tile like the mockup: faint translucent fill over the one
         // background, thin light border.
         if (p.gradA != 0) { g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-            g.setColors(new int[] {0xCC1B2333, 0xB3121826}); g.setStroke(px(1), 0x24FFFFFF); }
+            g.setColors(new int[] {0xE61E293B, 0xE00F172A}); g.setStroke(px(1), 0x4694B8DC); }
         else g.setColor(p.panel);
         g.setCornerRadius(px(radius));
         f.setBackground(g);
         f.setClipToOutline(true);
+        if (radius > 0) f.setElevation(px(6));
         return put(in, f, x, y, w, h);
     }
 
@@ -489,19 +491,21 @@ public class HomeActivity extends Activity {
         // Right column: Tlink, Trip, Music.
         int colH = DH - 32, tlinkH = 104, tripH = 176, musicH = colH - tlinkH - tripH - 24;
         FrameLayout tlink = panel(root, rightX, 16, rightW, tlinkH);
-        icon(tlink, R.drawable.ic_phone, 22, 22, 40, p.accent);
-        text(tlink, "Tap to open", 80, 16, rightW - 104, 24, 18, medium, p.soft, Gravity.START);
-        text(tlink, "Tlink", 80, 40, rightW - 104, 40, 34, bold, p.ink, Gravity.START);
-        tlinkSub = text(tlink, "Tap to connect CarPlay", 80, 80, rightW - 104, 22, 17, medium, p.soft, Gravity.START);
+        icon(tlink, R.drawable.ic_carplay, 22, 26, 52, p.accent);
+        text(tlink, "Tlink", 92, 24, rightW - 116, 40, 34, bold, p.ink, Gravity.START);
+        tlinkSub = text(tlink, "Tap to connect CarPlay", 92, 66, rightW - 116, 24, 18, medium, p.soft, Gravity.START);
         button(tlink, "Tlink. Tap to connect CarPlay", 0, 0, rightW, tlinkH, this::openTlink);
 
         FrameLayout trip = panel(root, rightX, 16 + tlinkH + 12, rightW, tripH);
-        icon(trip, R.drawable.ic_maps, 22, 16, 28, p.accent);
-        text(trip, "TRIP", 60, 16, rightW - 84, 26, 17, bold, p.soft, Gravity.START);
-        tripBig = text(trip, "—", 22, 44, rightW - 44, 44, 36, figures, p.ink, Gravity.START);
-        tripRows = text(trip, "", 22, 92, rightW - 44, 76, 18, medium, p.soft, Gravity.START);
-        tripRows.setSingleLine(false);
-        tripRows.setLineSpacing(px(4), 1f);
+        icon(trip, R.drawable.ic_maps, 22, 18, 26, p.accent);
+        text(trip, "TRIP", 58, 18, rightW - 82, 26, 17, bold, p.soft, Gravity.START);
+        // Car Home-style stats: value over label, three across. Which
+        // three depends on READY vs DRIVE/PARKED (see showCar).
+        int statW = (rightW - 44) / 3;
+        for (int i = 0; i < 3; i++) {
+            tripStat[i] = text(trip, "—", 22 + i * statW, 60, statW - 6, 48, 36, bold, p.ink, Gravity.START);
+            tripStatLabel[i] = text(trip, "", 23 + i * statW, 110, statW - 6, 22, 15, medium, p.soft, Gravity.START);
+        }
         button(trip, "Trip. Tap for trip history", 0, 0, rightW, tripH, this::openTripHistory);
 
         FrameLayout music = panel(root, rightX, 16 + tlinkH + 12 + tripH + 12, rightW, musicH);
@@ -597,7 +601,8 @@ public class HomeActivity extends Activity {
         String label = name;
         Drawable own = null;
         boolean chosen = Store.prefs(this).getString("rail " + slot, null) != null;
-        if (id != null && chosen) {
+        if (Apps.builtin(id)) { label = Apps.builtinName(id); iconRes = Apps.builtinIcon(id); }
+        else if (id != null && chosen) {
             try {
                 android.content.pm.ActivityInfo a = getPackageManager().getActivityInfo(ComponentName.unflattenFromString(id), 0);
                 label = a.loadLabel(getPackageManager()).toString();
@@ -613,6 +618,14 @@ public class HomeActivity extends Activity {
 
     private void openRail(int slot, String name) {
         String id = Apps.rail(this, slot);
+        if (Apps.EQ.equals(id)) {
+            Intent eq = Apps.equalizer(this);
+            if (eq != null && go(eq)) return;
+            say("No equalizer found on this display");
+            return;
+        }
+        if (Apps.BT.equals(id)) { if (go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return; }
+        if (Apps.TLINK.equals(id)) { openTlink(); return; }
         if (id != null && go(Apps.intent(id))) return;
         if (slot == 0 && go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return;
         say(name + " isn't installed. Hold the button to choose another app");
@@ -632,13 +645,14 @@ public class HomeActivity extends Activity {
         say("Tlink isn't installed on this display");
     }
 
-    /** Light button: showroom red -> Classic dark -> Classic light. */
+    /** Light button: Luna showroom -> Classic dark -> showroom. Dark
+        variants only (v1.1.1): the white car's cutout fringe showed
+        badly on the old light theme, and the black showroom screen Johal
+        chose is a black theme. */
     private void cycleLight() {
         int theme = Store.prefs(this).getInt("theme", 1);
-        boolean light = wantLight();
-        if (theme == 1) { theme = 0; light = false; }
-        else if (!light) light = true;
-        else { theme = 1; light = false; }
+        boolean light = false;
+        theme = theme == 1 ? 0 : 1;
         Store.prefs(this).edit().putInt("theme", theme).putBoolean("light manual", light).apply();
         rebuild();
     }
@@ -679,6 +693,14 @@ public class HomeActivity extends Activity {
         lending-the-car check (how long, how many kilometres). */
     private void openTripHistory() {
         FrameLayout s = openSheet("Trip history");
+        Logic.Trip t = DriveService.trip;
+        double avg = t.minutes() > 0 ? Logic.dist(t.km) / (t.minutes() / 60.0) : 0;
+        Logic.DriveHistory.Drive lastDrive = DriveService.history(this).last();
+        text(s, "Avg. speed " + Math.round(avg) + " " + Logic.speedUnit()
+                + "    ·    Last drive " + (lastDrive == null ? "—"
+                        : driveWhen(lastDrive.start) + " · " + figure(Logic.dist(lastDrive.km), 1)
+                        + " " + Logic.distUnit() + " · " + duration(lastDrive.minutes())),
+                32, 92, grid.at[Logic.SHEET][2] - 64, 30, 22, medium, p.soft, Gravity.START);
         int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
         java.util.List<Logic.DriveHistory.Drive> drives = DriveService.history(this).all();
         if (drives.isEmpty()) {
@@ -768,6 +790,15 @@ public class HomeActivity extends Activity {
                     new int[] {0x338FA3C8, 0x1A8FA3C8, 0x00000000}, new float[] {0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             c.save(); c.scale(1f, ry / rx, px(cx), cy); c.drawCircle(px(cx), cy, rx, paint); c.restore();
             paint.setShader(null);
+            // Subtle NaviBar corner glows: teal low right, purple low left.
+            float gr = px(420);
+            paint.setShader(new android.graphics.RadialGradient(getWidth(), getHeight(), gr,
+                    new int[] {0x2600C8B4, 0x00000000}, new float[] {0f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(getWidth(), getHeight(), gr, paint);
+            paint.setShader(new android.graphics.RadialGradient(0, getHeight(), gr,
+                    new int[] {0x224B3A8F, 0x00000000}, new float[] {0f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(0, getHeight(), gr, paint);
+            paint.setShader(null);
         }
     }
     /** Legacy callers (music/Bluetooth fallbacks) map onto rail slots. */
@@ -779,7 +810,7 @@ public class HomeActivity extends Activity {
     private static String figure(double v, int decimals) { return String.format(Locale.ROOT, "%." + decimals + "f", v); }
 
     private void showCar() {
-        if (root == null || tripBig == null) return;
+        if (root == null || tripStat[0] == null) return;
         Logic.Trip t = DriveService.trip;
         int limit = speedLimit();
         double v = Logic.dist(DriveService.kmh);
@@ -789,16 +820,18 @@ public class HomeActivity extends Activity {
         long midnight = now.toLocalDate().atStartOfDay(now.getZone()).toInstant().toEpochMilli();
         double todayKm = clockOk ? DriveService.log(this).since(midnight) : 0;
         double weekKm = clockOk ? DriveService.log(this).since(midnight - 6 * 86400000L) : 0;
-        Logic.DriveHistory.Drive last = DriveService.history(this).last();
-        // Trip widget: every trip info, lending-the-car check included.
-        set(tripBig, figure(Logic.dist(t.km), 1) + " " + Logic.distUnit() + " · " + duration(t.minutes()));
-        double avg = t.minutes() > 0 ? Logic.dist(t.km) / (t.minutes() / 60.0) : 0;
-        set(tripRows, "Today " + figure(Logic.dist(todayKm), 1) + " " + Logic.distUnit()
-                + "   ·   7 days " + figure(Logic.dist(weekKm), 1) + " " + Logic.distUnit()
-                + "\nAvg. speed " + Math.round(avg) + " " + Logic.speedUnit()
-                + "\nLast " + (last == null ? "—"
-                        : driveWhenShort(last.start) + " · " + figure(Logic.dist(last.km), 1)
-                        + " " + Logic.distUnit() + " · " + last.minutes() + "m"));
+        // Trip widget like Car Home: standing/just started shows the
+        // totals; driving (and just parked) shows this trip live.
+        String unit = " " + Logic.distUnit();
+        if (t.mode == Logic.Trip.READY) {
+            tripStats(figure(Logic.dist(todayKm), 1) + unit, "today",
+                    figure(Logic.dist(weekKm), 1) + unit, "last 7 days",
+                    Math.round(Logic.dist(DriveService.log(this).total)) + unit, "since installed");
+        } else {
+            tripStats(figure(Logic.dist(t.km), 1) + unit, "this trip",
+                    duration(t.minutes()), "time",
+                    figure(Logic.dist(weekKm), 1) + unit, "last 7 days");
+        }
         // Tlink widget honest state.
         if (tlinkSub != null) set(tlinkSub, Apps.tlink(this) != null ? "Tap to connect CarPlay" : "Not installed");
         // Bottom pills.
@@ -808,6 +841,14 @@ public class HomeActivity extends Activity {
         if (slashView != null) slashView.invalidate();
         set(pillDate, clockOk ? now.format(java.time.format.DateTimeFormatter.ofPattern("EEE d", Locale.ENGLISH)) : "—");
         set(pillDateSub, clockOk ? now.format(java.time.format.DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH)).toUpperCase(Locale.ENGLISH) : "WAITING FOR TIME");
+    }
+
+    private void tripStats(String... s) {
+        for (int i = 0; i < 3; i++) {
+            set(tripStat[i], s[i * 2]);
+            tripStat[i].setTextSize(TypedValue.COMPLEX_UNIT_PX, px(s[i * 2].length() > 8 ? 28 : 36));
+            set(tripStatLabel[i], s[i * 2 + 1]);
+        }
     }
 
     private void stats(String... s) {
@@ -1435,7 +1476,7 @@ public class HomeActivity extends Activity {
 
     /** Asked for each time, so new installs appear by themselves. Hold an app to hide it or bring it back. */
     private void loadApps(FrameLayout s) {
-        load(s, showHidden, a -> { closeSheet(); if (!go(a.intent())) say("Couldn't open " + a.name); }, a -> {
+        load(s, showHidden, a -> { closeSheet(); if (Apps.TLINK.equals(a.id)) openTlink(); else if (Apps.EQ.equals(a.id)) { Intent eq = Apps.equalizer(this); if (eq == null || !go(eq)) say("No equalizer found on this display"); } else if (!go(a.intent())) say("Couldn't open " + a.name); }, a -> {
             Set<String> hidden = Apps.hidden(this);
             boolean hide = hidden.add(a.id);
             if (!hide) hidden.remove(a.id);

@@ -49,7 +49,51 @@ final class Apps {
 
     private Apps() {}
 
-    static Intent intent(String id) { return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(ComponentName.unflattenFromString(id)); }
+    /** Built-in rail entries with no launcher icon of their own
+        (Johal, 30 Dec 2026: Equalizer was missing from the picker
+        because the vendor EQ app has no CATEGORY_LAUNCHER activity,
+        and the picker only listed launcher apps). */
+    static final String EQ = "builtin:equalizer", BT = "builtin:bluetooth", TLINK = "builtin:tlink";
+    static boolean builtin(String id) { return id != null && id.startsWith("builtin:"); }
+    static String builtinName(String id) { return EQ.equals(id) ? "Equalizer" : BT.equals(id) ? "Bluetooth" : "Tlink"; }
+    static int builtinIcon(String id) { return EQ.equals(id) ? R.drawable.ic_eq : BT.equals(id) ? R.drawable.ic_bluetooth : R.drawable.ic_carplay; }
+
+    static Intent intent(String id) {
+        if (EQ.equals(id)) return equalizerIntent();
+        if (BT.equals(id)) return new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS);
+        if (TLINK.equals(id)) return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(ComponentName.unflattenFromString(id));
+    }
+
+    /** System audio-effect panel; vendor EQ apps usually answer this
+        even with no launcher icon. */
+    static Intent equalizerIntent() {
+        return new Intent("android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL")
+                .putExtra("android.media.extra.AUDIO_SESSION", 0)
+                .putExtra("android.media.extra.PACKAGE_NAME", "app.lunadrive.launcher")
+                .putExtra("android.media.extra.CONTENT_TYPE", 2);
+    }
+
+    private static final String[] EQ_PKGS = {"com.android.musicfx", "com.tw.eq", "com.tw.equalizer",
+            "com.topway.eq", "com.syu.eq", "com.fyt.eq", "com.ts.eq", "com.nwd.eq", "com.junsun.eq"};
+
+    /** Equalizer intent that resolves on this unit, or null. Tries the
+        system panel, then known vendor EQ packages (launch intent, then
+        any MAIN activity in the package). */
+    static Intent equalizer(Context c) {
+        PackageManager pm = c.getPackageManager();
+        Intent panel = equalizerIntent();
+        if (pm.resolveActivity(panel, 0) != null) return panel;
+        for (String pkg : EQ_PKGS) {
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) return launch;
+            List<ResolveInfo> acts = pm.queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).setPackage(pkg), 0);
+            if (!acts.isEmpty()) return new Intent(Intent.ACTION_MAIN)
+                    .setComponent(new ComponentName(pkg, acts.get(0).activityInfo.name));
+        }
+        return null;
+    }
 
     static List<ResolveInfo> all(Context c) {
         List<ResolveInfo> out = new ArrayList<>(c.getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
@@ -77,7 +121,15 @@ final class Apps {
             out.add(a);
         }
         out.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
-        return out;
+        // Built-ins first so Equalizer/Bluetooth/Tlink are always
+        // pickable even when they have no launcher icon.
+        List<App> withBuiltins = new ArrayList<>();
+        for (String id : new String[] {EQ, BT, TLINK}) {
+            App a = new App(); a.id = id; a.name = builtinName(id); a.icon = builtinIcon(id);
+            withBuiltins.add(a);
+        }
+        withBuiltins.addAll(out);
+        return withBuiltins;
     }
 
     static String name(Context c, String pkg) {
@@ -116,6 +168,7 @@ final class Apps {
     static String rail(Context c, int slot) {
         List<ResolveInfo> all = all(c);
         String chosen = Store.prefs(c).getString("rail " + slot, null);
+        if (builtin(chosen)) return chosen;
         if (chosen != null) for (ResolveInfo r : all) if (id(r).equals(chosen)) return chosen;
         for (String pkg : RAIL_FIRST[slot]) for (ResolveInfo r : all) if (r.activityInfo.packageName.equals(pkg)) return id(r);
         for (ResolveInfo r : all) if (RAIL_LIKE[slot].matcher(r.activityInfo.packageName.toLowerCase(Locale.ROOT)).find()) return id(r);

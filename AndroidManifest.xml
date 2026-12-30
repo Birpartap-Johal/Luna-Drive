@@ -21,6 +21,15 @@
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="geo" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <package android:name="fuellog.mileage" />
+        <intent><action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" /></intent>
+        <package android:name="com.android.musicfx" />
+        <package android:name="com.tw.eq" />
+        <package android:name="com.tw.equalizer" />
+        <package android:name="com.topway.eq" />
+        <package android:name="com.syu.eq" />
+        <package android:name="com.fyt.eq" />
+        <package android:name="com.ts.eq" />
+        <package android:name="com.nwd.eq" />
     </queries>
     <application android:label="Luna Drive" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Car" android:enableOnBackInvokedCallback="false">
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true" android:resizeableActivity="true"
