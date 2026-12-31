@@ -88,7 +88,9 @@ final class Media {
                         String rawArtist = str(d.getText(MediaMetadata.METADATA_KEY_ARTIST));
                         String rawTitle = str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
                         boolean badArtist = rawArtist != null && Logic.cleanArtist(rawArtist) == null;
-                        boolean badTitle = rawTitle != null && rawTitle.matches(".*\\][a-z].*");
+                        boolean badTitle = rawTitle != null && (rawTitle.matches(".*\\][a-z].*")
+                                || Logic.isJunkIdTitle(rawTitle.trim())
+                                || Logic.isJunkIdTitle(String.valueOf(d.getText(MediaMetadata.METADATA_KEY_TITLE)).trim()));
                         if (badArtist || badTitle) Diag.log("Media raw pkg=" + m.getPackageName()
                                 + " display=" + clip(rawTitle)
                                 + " title=" + clip(str(d.getText(MediaMetadata.METADATA_KEY_TITLE)))
@@ -185,6 +187,25 @@ final class Media {
                 str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
                 str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)));
     }
+    // Last clean title per session: vendor fields flicker to a
+    // junk ID mid-track; keep showing the real name for that
+    // same session, never carry it to a different session.
+    private static MediaSession.Token cleanToken;
+    private static String cleanTitle;
+    /** Title for display: clean title, else last clean title of
+        the same session, else "Bluetooth Music" for Bluetooth
+        sessions (never the junk ID, never "Nothing playing"
+        while a session exists). Null only for non-Bluetooth
+        sessions with no clean title; callers fall back to app. */
+    static String displayTitle(MediaController m) {
+        if (m == null) return null;
+        String t = title(m);
+        if (t != null) { cleanToken = m.getSessionToken(); cleanTitle = t; return t; }
+        if (cleanTitle != null && m.getSessionToken().equals(cleanToken)) return cleanTitle;
+        String pkg = m.getPackageName();
+        if (pkg.contains("bt") || pkg.contains("bluetooth")) return "Bluetooth Music";
+        return null;
+    }
     static String artist(MediaController m) {
         MediaMetadata d = m.getMetadata();
         if (d == null) return null;
@@ -230,10 +251,19 @@ final class Media {
         return b;
     }
 
+    private static long lastBogusDur = -1;
     static long duration(MediaController m) {
         MediaMetadata d = m == null ? null : m.getMetadata();
         long v = d == null ? 0 : d.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        return v > 0 ? v : 0;
+        PlaybackState s = m == null ? null : m.getPlaybackState();
+        long pos = s == null ? 0 : Math.max(0, s.getPosition());
+        long ok = Logic.credibleDuration(v, pos);
+        if (v > 0 && ok == 0 && v != lastBogusDur) {
+            lastBogusDur = v;
+            Diag.log("Media bogus duration " + v + "ms pos=" + pos
+                    + " pkg=" + m.getPackageName() + " title=" + clip(title(m)));
+        }
+        return ok;
     }
 
     /** Position now, extrapolated from the last state update. */

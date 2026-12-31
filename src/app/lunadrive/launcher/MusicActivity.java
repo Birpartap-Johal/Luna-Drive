@@ -385,8 +385,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             snapStyle = Logic.playerStyle(Store.prefs(MusicActivity.this).getInt("player style", Logic.PLAYER_GLASS));
             snapGold = Store.prefs(MusicActivity.this).getInt("theme", 1) == 0;
             snapMc = media.allowed ? media.current() : null;
-            String t = snapMc == null ? null : Media.title(snapMc);
-            snapTitle = t == null ? "Nothing playing" : t;
+            String t = snapMc == null ? null : Media.displayTitle(snapMc);
+            snapTitle = t != null ? t : snapMc == null ? "Nothing playing"
+                    : Apps.name(MusicActivity.this, snapMc.getPackageName());
             if (snapMc == null) snapArtist = "Play music in any app";
             else {
                 String a = Media.artist(snapMc);
@@ -518,7 +519,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                         gold ? 0xE60D0B09 : 0xE60A1420, gold ? 0xF20D0B09 : 0xF2081018, Shader.TileMode.CLAMP));
                 c.drawRect(0, 0, W, H, paint);
                 paint.setShader(null);
-                text(c, "LUNA  MUSIC", sx(640), 44, 19,
+                // Top-right, opposite the Home pill: centred it
+                // drifted right (letter-spacing) into the bars.
+                text(c, "LUNA  MUSIC", sx(1128), 48, 19,
                         gold ? 0xFF9A8A72 : 0xFF7E93A3, true, 1f, 0.12f);
             }
             // Pre-rendered circular art (or sample fallback) + ring.

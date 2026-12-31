@@ -522,6 +522,25 @@ public class LogicTest {
         assertEquals("Diljit Dosanjh", Logic.cleanArtist("Diljit Dosanjh"));
         assertEquals("Real Artist", Logic.songArtist("Real Song", "96", null, "Real Artist • Album"));
         assertEquals(null, Logic.songArtist("Real Song", "96", "Real Song", null));
+        // Johal v1.5.6: vendor ID "fMP104717" as title, both
+        // widget and player. Junk IDs rejected, legit names kept.
+        assertEquals(null, Logic.cleanSongText("fMP104717"));
+        assertEquals(null, Logic.songTitle("fMP104717", "fMP104717", null, null));
+        assertEquals("Real Song", Logic.songTitle("fMP104717", "Real Song", null, null));
+        assertEquals("Blink182", Logic.cleanSongText("Blink182"));
+        assertEquals("7 Years", Logic.cleanSongText("7 Years"));
+        assertEquals("LOA", Logic.cleanSongText("LOA"));
+        assertEquals(null, Logic.cleanArtist("fMP104717"));
+    }
+
+    @Test public void credibleDuration() {
+        // Johal v1.5.6: timeline claimed 0:13 for a full song.
+        assertEquals(0, Logic.credibleDuration(13000, 13000));
+        assertEquals(0, Logic.credibleDuration(0, 0));
+        assertEquals(0, Logic.credibleDuration(-1, 0));
+        assertEquals(0, Logic.credibleDuration(180000, 200000)); // pos past end
+        assertEquals(180000, Logic.credibleDuration(180000, 60000));
+        assertEquals(30000, Logic.credibleDuration(30000, 0));
     }
 
     @Test public void playerStyleSetting() {

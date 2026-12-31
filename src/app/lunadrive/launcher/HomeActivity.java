@@ -1223,7 +1223,7 @@ public class HomeActivity extends Activity {
             set(song, "Nothing playing");
             set(songState, media.lastApp().isEmpty() ? "Play music in any app" : "Play opens " + Apps.name(this, media.lastApp()));
         } else {
-            String title = Media.title(m), app = Apps.name(this, m.getPackageName());
+            String title = Media.displayTitle(m), app = Apps.name(this, m.getPackageName());
             String artist = Media.artist(m);
             set(song, title == null ? app : title);
             set(songState, (artist != null ? artist + " \u2022 " : "")

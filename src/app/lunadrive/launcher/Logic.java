@@ -644,7 +644,33 @@ final class Logic {
                 || low.equals("unknown artist") || low.equals("<unknown>")
                 || low.equals("bluetooth") || low.equals("com.tw.bt")
                 || low.equals("no title") || low.equals("null")) return null;
+        if (isJunkIdTitle(t)) return null;
         return t;
+    }
+    /** Vendor ID leaked into the title field (Johal v1.5.6:
+        "fMP104717" in widget and player). A single spaceless
+        token mixing letters with a long digit run is an ID, not
+        a song. Legit spaceless names survive: "Blink182" (short
+        digit run), "LOA" (no digits), anything with spaces. */
+    static boolean isJunkIdTitle(String t) {
+        if (t == null || t.contains(" ") || t.length() < 7) return false;
+        int digits = 0, run = 0, maxRun = 0;
+        boolean letter = false;
+        for (char ch : t.toCharArray()) {
+            if (Character.isDigit(ch)) { digits++; maxRun = Math.max(maxRun, ++run); }
+            else { run = 0; if (Character.isLetter(ch)) letter = true; }
+        }
+        return letter && maxRun >= 4 && digits * 5 >= t.length() * 2;
+    }
+    /** Credible track length (Johal v1.5.6: timeline claimed
+        0:13 for a full song). Vendor Bluetooth metadata sends
+        bogus short durations; a sub-30s "song" or a position
+        already past the claimed end means unknown: hide the
+        timeline (0) until a credible duration arrives. */
+    static long credibleDuration(long durMs, long posMs) {
+        if (durMs < 30000) return 0;
+        if (posMs > durMs + 1500) return 0;
+        return durMs;
     }
     /** Artist must contain a letter: "96" (track/year shifted
         into the artist field, Johal photo) is not an artist. */
