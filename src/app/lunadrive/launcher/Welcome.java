@@ -457,7 +457,7 @@ final class Welcome {
         // idle) race the persisted guard; in-memory claim + live
         // audio check make exactly one greeting win, others log.
         Audio live = audio;
-        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.AUDIO_MAX_MS) {
+        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS) {
             markDecided();
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
@@ -537,13 +537,14 @@ final class Welcome {
             forever with no reference to stop it. */
         int epoch;
         boolean chimeStarted, voiceStarted, musicStarted, finished, tapFaded;
-        final int sound; final float level; final int voiceChoice;
+        final int sound; final float level; final int voiceChoice; final int style;
         Audio(Context c, Runnable failed, int gen) {
             this.c = c; this.failed = failed; this.gen = gen;
             voiceChoice = choice(c);
             // Own recording has the chime baked in: never add ours.
             sound = Logic.effectiveWelcomeSound(soundChoice(c), voiceChoice);
             level = musicLevel(c);
+            style = Logic.introStyle(Store.prefs(c).getInt("intro style", Logic.INTRO_CURRENT));
             // Focus/attrs eagerly, on the arming thread: v1.3.0
             // read am/attrs in carShown() while the logo threads
             // were still creating them — own recording then died
@@ -595,6 +596,17 @@ final class Welcome {
                     + " sound=" + Logic.WELCOME_SOUNDS[sound]
                     + " voice=" + voiceChoice + " level=" + level);
         }
+        /** Music-only (incl. voice Off): music starts as soon as
+            the whole animation starts — at arm, not after the S
+            logo (Johal, 1 Jan 2027: it was only heard after the
+            logo). logoShown's startBed then no-ops. */
+        void startMusicEarly() {
+            if (sound != Logic.SOUND_MUSIC_ONLY
+                    || !Logic.welcomeMusicPlays(voiceChoice)) return;
+            final int ep;
+            synchronized (this) { ep = epoch; }
+            new Thread(() -> { focus(); startBed(ep); }, "welcome-music-early").start();
+        }
         /** Logo on screen: chime now, and only now (never with
             Johal's own recording — its chime is baked in); the
             music intro fades in under it from the same moment. */
@@ -620,8 +632,10 @@ final class Welcome {
             // 9.0s, whatever the 5.2s animation or voice completion
             // do. Epoch check makes a re-armed replay's old timer
             // inert; finish() is idempotent.
+            // Music stays 4s after the car settles at home, then
+            // fades (per style; Current video intro is longer).
             main.postDelayed(() -> { if (current(ep)) finish(); },
-                    Logic.INTRO_MUSIC_FADE_AT_MS);
+                    Logic.musicFadeAtMs(style));
             // Music WITH the S logo, not late (Johal video
             // 31 Dec): pre-prepared players start synchronously
             // on the logo frame — start() is cheap, prepare was
@@ -671,7 +685,10 @@ final class Welcome {
             synchronized (this) { b = preparedBed; preparedBed = null; }
             if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
             if (b == null) return;
-            b.setLooping(false);
+            // Seamless instrumental loop asset (no singer): looping
+            // is the safety net for the longer Current intro; the
+            // fade timeline + watchdog always stop it.
+            b.setLooping(true);
             b.setVolume(0f, 0f);
             b.setOnCompletionListener(x -> { x.release(); synchronized (this) { if (bed == x) bed = null; } });
             b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (bed == x) bed = null; } return true; });
@@ -986,6 +1003,7 @@ final class Welcome {
             audio = a;
         }
         Diag.log("Welcome audio gen=" + a.gen + " armed, animExpected=" + animExpected);
+        if (animExpected) a.startMusicEarly();
         Handler main = new Handler(Looper.getMainLooper());
         main.postDelayed(() -> {
             if (audio == a) a.stopNow("watchdog " + Logic.AUDIO_MAX_MS + "ms");
