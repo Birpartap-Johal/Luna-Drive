@@ -25,7 +25,7 @@ base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
 base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4
 base64 -d assets-b64/vanish_end.jpg.b64 > res/drawable-nodpi/vanish_end.jpg
-mkdir -p assets/vanish_appear
+rm -rf assets/vanish_appear; mkdir -p assets/vanish_appear
 base64 -d assets-b64/vanish_appear.zip.b64 > build-appear.zip
 python3 -m zipfile -e build-appear.zip assets/vanish_appear
 rm -f build-appear.zip
