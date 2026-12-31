@@ -38,7 +38,11 @@ import java.io.File;
     logged to diagnostics; no pop-ups. */
 final class Welcome {
     static final int OFF = 0, SPOKEN = 1, OWN = 2;
-    private static final String LINE = "Welcome aboard. All systems are ready. Please fasten your seatbelt, and enjoy the drive.";
+    /** Exact words of the bundled system voice (res/raw/welcome_voice.mp3,
+        transcribed v1.3.4 after Johal spotted the settings subtitle quoting
+        a different line). Settings subtitle and the TTS fallback both use
+        this, so the three can never drift apart again. */
+    static final String LINE = "Welcome to Suzuki Swift. Please fasten your seatbelt, drive safely.";
     private static BroadcastReceiver screen;
     /** Set (elapsedRealtime) when a genuine screen-off is seen; consumed by the
         next screen-on. A new key name, so a stale flag left by v5's power-event
@@ -742,7 +746,15 @@ final class Welcome {
 
         // ---- Voice, owned by this greeting generation ----
         void playVoice(int ep, Runnable done) {
-            if (voiceChoice == SPOKEN) { speak(ep, done); return; } // TTS stays on main.
+            // System voice IS the bundled recording (the line the
+            // samples and subtitle quote); TTS speaking the same
+            // LINE is only the fallback if it will not play.
+            // Before v1.3.4 System was TTS-only saying different
+            // words — Johal: "not what you say in the intro".
+            if (voiceChoice == SPOKEN) {
+                new Thread(() -> playBundled(ep, done, true), "welcome-voice").start();
+                return;
+            }
             new Thread(() -> {
                 try {
                     if (voiceChoice == OWN) {
@@ -771,6 +783,9 @@ final class Welcome {
         /** Start a voice player only if this greeting/epoch is
             still live and no voice is already playing. */
         boolean startVoice(int ep, MediaPlayer p, Runnable done, boolean own) {
+            return startVoice(ep, p, done, own, false);
+        }
+        boolean startVoice(int ep, MediaPlayer p, Runnable done, boolean own, boolean ttsFallback) {
             p.setVolume(1f, 1f);
             boolean[] fell = {false};
             p.setOnCompletionListener(x -> {
@@ -783,6 +798,7 @@ final class Welcome {
                 x.release();
                 synchronized (this) { if (voice == x) voice = null; }
                 if (own && !fell[0] && current(ep)) { fell[0] = true; playBundled(ep, done); }
+                else if (ttsFallback && !fell[0] && current(ep)) { fell[0] = true; speak(ep, done); }
                 else if (current(ep)) done.run();
                 return true;
             });
@@ -793,15 +809,22 @@ final class Welcome {
                 return true;
             }
         }
-        void playBundled(int ep, Runnable done) {
+        void playBundled(int ep, Runnable done) { playBundled(ep, done, false); }
+        void playBundled(int ep, Runnable done, boolean ttsFallback) {
             MediaPlayer p = MediaPlayer.create(c, R.raw.welcome_voice);
             if (p == null) {
-                if (current(ep)) { if (failed != null) failed.run(); done.run(); }
+                if (!current(ep)) return;
+                if (ttsFallback) speak(ep, done);
+                else { if (failed != null) failed.run(); done.run(); }
                 return;
             }
-            startVoice(ep, p, done, false);
+            startVoice(ep, p, done, false, ttsFallback);
         }
         void speak(int ep, Runnable done) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                main.post(() -> speak(ep, done));
+                return;
+            }
             TextToSpeech[] t = new TextToSpeech[1];
             t[0] = new TextToSpeech(c, status -> main.post(() -> {
                 synchronized (this) {

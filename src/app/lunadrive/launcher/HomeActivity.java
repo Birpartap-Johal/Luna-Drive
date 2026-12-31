@@ -1414,7 +1414,9 @@ public class HomeActivity extends Activity {
         int w = grid.at[Logic.SHEET][2];
         FrameLayout b = button(in, title, 0, y, w, 140, tap);
         text(b, title, 32, 32, w - 180, 42, 34, bold, p.ink, Gravity.START);
-        text(b, sub, 32, 76, w - 180, 30, 24, medium, p.soft, Gravity.START);
+        boolean twoLines = sub.contains("\n");
+        TextView subView = text(b, sub, 32, twoLines ? 72 : 76, w - 180, twoLines ? 56 : 30, 24, medium, p.soft, Gravity.START);
+        if (twoLines) { subView.setSingleLine(false); subView.setMaxLines(2); }
         icon(b, icon, w - 100, 38, 64, p.accent);
         line(in, 0, y + 140, w, 2);
     }
@@ -1711,7 +1713,7 @@ public class HomeActivity extends Activity {
     private void openVoice() {
         FrameLayout s = openSheet("Welcome voice");
         choice(s, 98, "Off", "No voice — background music only", R.drawable.ic_muted, () -> voice(Welcome.OFF));
-        choice(s, 240, "System voice", "\u201cWelcome aboard. All systems are ready.\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
+        choice(s, 240, "System voice", "\u201c" + Welcome.LINE.replace(". ", ".\n") + "\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
         choice(s, 382, "Your own recording", "Only this plays — no chime, no music", R.drawable.ic_plus, () -> pick(SOUND, "audio/*"));
     }
 
