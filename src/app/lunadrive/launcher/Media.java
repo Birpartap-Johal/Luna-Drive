@@ -80,6 +80,21 @@ final class Media {
                 }
                 @Override public void onMetadataChanged(MediaMetadata d) {
                     metaAt.put(m.getSessionToken(), android.os.SystemClock.elapsedRealtime());
+                    // Garbled vendor fields (Johal photo v1.3.3):
+                    // log the raw fields once per change so the
+                    // next diagnostics photo shows which field lied.
+                    if (d != null) {
+                        String rawArtist = str(d.getText(MediaMetadata.METADATA_KEY_ARTIST));
+                        String rawTitle = str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+                        boolean badArtist = rawArtist != null && Logic.cleanArtist(rawArtist) == null;
+                        boolean badTitle = rawTitle != null && rawTitle.matches(".*\\][a-z].*");
+                        if (badArtist || badTitle) Diag.log("Media raw pkg=" + m.getPackageName()
+                                + " display=" + clip(rawTitle)
+                                + " title=" + clip(str(d.getText(MediaMetadata.METADATA_KEY_TITLE)))
+                                + " subtitle=" + clip(str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)))
+                                + " artist=" + clip(rawArtist)
+                                + " albumArtist=" + clip(str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))));
+                    }
                     onChange.run();
                 }
             };
@@ -145,12 +160,20 @@ final class Media {
     static String artist(MediaController m) {
         MediaMetadata d = m.getMetadata();
         if (d == null) return null;
-        String a = Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)));
-        if (a == null) a = Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)));
-        // Don't repeat the title as the artist (vendor sessions do).
-        return a != null && a.equals(title(m)) ? null : a;
+        // Validated candidates (v1.3.3: artist field held "96"):
+        // numeric/garbage artist is rejected, subtitle/writer/
+        // composer are fallbacks, title is never repeated.
+        return Logic.songArtist(title(m),
+                str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)),
+                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)),
+                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
+                str(d.getText(MediaMetadata.METADATA_KEY_WRITER)),
+                str(d.getText(MediaMetadata.METADATA_KEY_COMPOSER)));
     }
     private static String str(CharSequence t) { return t == null ? null : t.toString(); }
+    private static String clip(String s) {
+        return s == null ? "null" : s.length() > 80 ? s.substring(0, 80) + "…" : s;
+    }
 
     static boolean can(MediaController m, long action) { return m != null && m.getPlaybackState() != null && (m.getPlaybackState().getActions() & action) != 0; }
 

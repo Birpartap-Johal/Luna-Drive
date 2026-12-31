@@ -430,12 +430,12 @@ final class Welcome {
         the S logo is there — it starts on the animation's first
         drawn frame — and the welcome voice starts as the car fades
         in, over the chime's ducked tail, not after the chime ends.
-        Background music (song instrumental intro, v1.2.8) fades
-        in from the logo/chime moment (v1.2.9: arriving with the
-        voice felt late and quiet), slightly ducked under the
-        chime, up to full under the voice, loops through the
-        glide, and fades out after the voice/landing. Each
-        part has its own Settings toggle. The voice
+        Background music (song instrumental intro, v1.2.8) starts
+        at the logo moment, ducked under the chime/voice, rises
+        after the voice, then cosine-fades 6.8-9.0s and stops
+        (approved v1.3.3 timeline; never loops). Modes: Off =
+        music only, System = Chime + Music / Music only toggle,
+        Own recording = recording alone. The voice
         is the bundled recording unless Johal picked his own file /
         TTS / off. MediaPlayer.create() prepares synchronously and
         can block on the Topway unit, so prepare/play is off-main
@@ -525,6 +525,13 @@ final class Welcome {
                     + " sound=" + Logic.WELCOME_SOUNDS[sound]
                     + " music=" + Logic.welcomeMusicPlays(voiceChoice));
             if (!Logic.welcomeMusicPlays(voiceChoice)) return; // own recording alone
+            // Approved 9s timeline, anchored at the logo (v1.3.3):
+            // fade starts at 6.8s and the bed stops/releases at
+            // 9.0s, whatever the 5.2s animation or voice completion
+            // do. Epoch check makes a re-armed replay's old timer
+            // inert; finish() is idempotent.
+            main.postDelayed(() -> { if (current(ep)) finish(); },
+                    Logic.INTRO_MUSIC_FADE_AT_MS);
             // Parallel: bed prepare must not delay the chime past
             // the logo, nor the voice past the car.
             new Thread(() -> { focus(); startBed(ep); }, "welcome-music").start();
@@ -595,15 +602,15 @@ final class Welcome {
             if (!tapFaded) fadeBed(level * Logic.MUSIC_VOICE_DUCK, Logic.MUSIC_RISE_MS);
             if (Logic.welcomeMusicPlays(voiceChoice))
                 new Thread(() -> { focus(); startBed(ep); }, "welcome-music-retry").start();
-            if (voiceChoice == OFF) {
-                main.postDelayed(() -> { if (current(ep)) finish(); }, Logic.MUSIC_SOLO_MS);
-                return;
-            }
+            if (voiceChoice == OFF) return; // logo timeline fades/stops the music
             Diag.log("Welcome audio gen=" + gen + ": voice start choice=" + voiceChoice);
             playVoice(ep, () -> {
                 synchronized (this) { if (!current(ep)) return; }
                 if (!tapFaded) fadeBed(level, Logic.MUSIC_RISE_MS);
-                main.postDelayed(() -> { if (current(ep)) finish(); }, 700);
+                // Music modes end on the logo timeline (fade
+                // 6.8-9.0s); own recording alone ends after itself.
+                if (!Logic.welcomeMusicPlays(voiceChoice))
+                    main.postDelayed(() -> { if (current(ep)) finish(); }, 700);
             });
         }
         /** Fade the bed to a level; a newer fade supersedes any
@@ -673,7 +680,7 @@ final class Welcome {
                     try { b.stop(); } catch (RuntimeException ignored) {}
                     try { b.release(); } catch (RuntimeException ignored) {}
                     synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
-                }, Logic.MUSIC_FADE_OUT_COS_MS + 100);
+                }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release at 9.0s
             } else {
                 synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
             }
@@ -869,12 +876,13 @@ final class Welcome {
     /** Animation phase callbacks, wired by HomeActivity. */
     static void logoShown() { Audio a = audio; if (a != null) a.logoShown(); }
     static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
-    /** Animation ended. Complete = welcome intro over: music
-        fades out and stops now, even if the voice tail is still
-        playing — it must not loop back and back (Johal v1.3.1).
-        Replaced = a newer greeting owns the audio; the old
-        animation must not fire its callbacks. Pause-early =
-        replay re-sounds via rearm. */
+    /** Animation ended. Complete does NOT end the audio: the
+        animation lands at 5.2s but Johal's approved music runs
+        to 9.0s (fade 6.8-9.0s on the logo timeline; own
+        recording ends after itself). Cutting music at animation
+        end was the "too short" bug. Replaced = a newer greeting
+        owns the audio; the old animation must not fire its
+        callbacks. Pause-early = replay re-sounds via rearm. */
     static void animFinished() { animFinished("complete"); }
     static void animFinished(String reason) {
         Audio a = audio;
@@ -886,14 +894,7 @@ final class Welcome {
             a.tapSkip();
             if (!a.voiceStarted) a.carShown();
         } else if (!a.voiceStarted) {
-            a.carShown();
-            // No animation left to end it: finish after voice
-            // offset + a beat; voice completion may beat this.
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (audio == a) a.finish();
-            }, Logic.INTRO_VOICE_AT_MS + 4500);
-        } else {
-            a.finish();
+            a.carShown(); // timeline / voice completion ends it
         }
     }
 

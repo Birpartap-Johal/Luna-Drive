@@ -560,8 +560,10 @@ final class Logic {
     }
     /** Hard ceiling for one greeting's audio, from arming: the
         music must end just after the welcome, never loop on
-        (Johal v1.3.1). Watchdog force-stops at this point. */
-    static final long AUDIO_MAX_MS = 12000;
+        (Johal v1.3.1). 14s covers the 4s missed-logo fallback
+        plus the approved 9s timeline and a small margin; the
+        normal path stops at INTRO_AUDIO_TOTAL_MS from the logo. */
+    static final long AUDIO_MAX_MS = 14000;
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */
     static boolean audioCurrent(int gen, int currentGen, int epoch, int currentEpoch, boolean finished) {
@@ -572,15 +574,22 @@ final class Logic {
     static int migratedWelcomeSound(boolean chimeOn, boolean musicOn) {
         return chimeOn ? SOUND_CHIME_MUSIC : SOUND_MUSIC_ONLY;
     }
-    /** Chime lowered (Johal: too loud) to 0.6x, ducked to 0.18
-        under the voice — the approved sample levels. */
-    static final float CHIME_LEVEL = 0.6f;
-    static final float CHIME_DUCK_LEVEL = 0.18f;
+    /** Chime lowered again (Johal v1.3.3 approved sample) to
+        0.4x original, ducked to 0.12 under the voice. */
+    static final float CHIME_LEVEL = 0.4f;
+    static final float CHIME_DUCK_LEVEL = 0.12f;
     /** Music under the voice sits at this fraction of full
         (sample: 0.45 under voice, 0.57 full at Medium). */
     static final float MUSIC_VOICE_DUCK = 0.79f;
-    /** Proper fade-out (Johal): long cosine, both modes. */
-    static final long MUSIC_FADE_OUT_COS_MS = 2500;
+    /** Approved welcome timeline (Johal v1.3.3, 9s sample
+        "perfect"): music starts with the logo at t=0, voice
+        1.4-6.08s, music rises after the voice, cosine fade
+        6.8-9.0s, then stop/release — never loop. Applies to
+        Off and both System modes; own recording plays alone. */
+    static final long INTRO_MUSIC_FADE_AT_MS = 6800;
+    static final long MUSIC_FADE_OUT_COS_MS = 2200;
+    static final long INTRO_AUDIO_TOTAL_MS =
+            INTRO_MUSIC_FADE_AT_MS + MUSIC_FADE_OUT_COS_MS; // 9000
     /** Overspeed threshold in km/h: whitelist the STORED value
         first (mph list in mph units), then convert — converting
         first reset most mph limits to 100 km/h (audit v1.3.0). */
@@ -608,13 +617,26 @@ final class Logic {
     /** Now Playing text (v1.3.1, Johal: name not showing properly):
         vendor Bluetooth sessions often report a generic title
         ("Bluetooth", app name, "Unknown") with the real song in
-        another field, or whitespace/zero-width padding. Pick the
-        first real candidate; Unicode (Punjabi/Hindi) is kept. */
+        another field, or whitespace/zero-width padding. Unicode
+        (Punjabi/Hindi) is kept. v1.3.3 photo: title started
+        mid-word ("anyan you.) [Gtct Rex]kmli...") with artist
+        "96" — shifted/garbled vendor fields, not marquee (the
+        TextView is ellipsize-END). So candidates are scored:
+        a clean TITLE beats a garbled DISPLAY_TITLE, bracket/ID
+        junk is stripped, and a purely numeric artist is rejected. */
     static String cleanSongText(String s) {
         if (s == null) return null;
-        String t = s.replaceAll("[\\u200B-\\u200F\\uFEFF]", "")
+        String t = s.replaceAll("[\\u0000-\\u001F\\u007F\\u200B-\\u200F\\uFEFF\\uFFFD]", " ")
                 .replaceAll("\\s+", " ").trim();
-        if (t.isEmpty()) return null;
+        // Bracket/ID junk: long spaceless [id] tokens, and a
+        // bracket segment glued straight onto a lowercase fragment
+        // ("[Gtct Rex]kmli" — two fields overlapped). Legit tags
+        // like "[Remix]" / "[Official Video]" survive.
+        t = t.replaceAll("\\[[A-Za-z0-9_-]{8,}\\]", " ")
+                .replaceAll("\\[[^\\]]*\\](?=[a-z])", " ")
+                .replaceAll("\\s+", " ").trim()
+                .replaceAll("^[\\s\\-\\u2013\\u2014|\\u2022\\u00B7:;,.]+", "").trim();
+        if (t.isEmpty() || !t.matches(".*[\\p{L}\\p{N}].*")) return null;
         String low = t.toLowerCase(Locale.ROOT);
         if (low.equals("unknown") || low.equals("unknown title")
                 || low.equals("unknown artist") || low.equals("<unknown>")
@@ -622,20 +644,64 @@ final class Logic {
                 || low.equals("no title") || low.equals("null")) return null;
         return t;
     }
-    static String songTitle(String display, String title, String subtitle, String artist) {
-        String t = cleanSongText(display);
-        if (t == null) t = cleanSongText(title);
-        if (t == null) t = cleanSongText(subtitle);
-        if (t == null) t = cleanSongText(artist);
+    /** Artist must contain a letter: "96" (track/year shifted
+        into the artist field, Johal photo) is not an artist. */
+    static String cleanArtist(String s) {
+        String t = cleanSongText(s);
+        if (t == null || !t.matches(".*\\p{L}.*")) return null;
+        String low = t.toLowerCase(Locale.ROOT);
+        if (low.matches("(track|disc|cd|side)\\s*\\d+")) return null;
+        if (t.matches("\\d+:\\d{2}(:\\d{2})?")) return null; // duration
         return t;
+    }
+    private static int songScore(String t, int fieldBonus) {
+        int score = fieldBonus;
+        int open = 0, close = 0, bOpen = 0, bClose = 0;
+        for (char ch : t.toCharArray()) {
+            if (ch == '(') open++; else if (ch == ')') close++;
+            else if (ch == '[') bOpen++; else if (ch == ']') bClose++;
+        }
+        if (open != close) score -= 3;      // mid-word fragment
+        if (bOpen != bClose) score -= 3;
+        if (t.contains(".)")) score -= 2;   // tail of a cut sentence
+        if (t.matches(".*\\][a-z].*")) score -= 3; // overlapped fields
+        if (!t.matches(".*\\p{L}.*")) score -= 5;  // numeric only
+        if (t.length() > 90) score -= 1;
+        return score;
+    }
+    static String songTitle(String display, String title, String subtitle, String artist) {
+        String[] raw = {title, display, subtitle, artist};
+        int[] bonus = {2, 1, 0, -2}; // real TITLE first, artist last resort
+        String best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; i < raw.length; i++) {
+            String t = i == 3 ? cleanArtist(raw[i]) : cleanSongText(raw[i]);
+            if (t == null || t.equals(best)) continue;
+            int score = songScore(t, bonus[i]);
+            if (score > bestScore) { best = t; bestScore = score; }
+        }
+        return best;
+    }
+    /** First valid artist candidate that is not the title.
+        Subtitle often reads "Artist • Album": take the artist part. */
+    static String songArtist(String title, String... candidates) {
+        for (String raw : candidates) {
+            if (raw == null) continue;
+            String a = cleanArtist(raw.split("\\s*\\u2022\\s*")[0]);
+            if (a != null && !a.equalsIgnoreCase(title)) return a;
+        }
+        return null;
     }
     static final long MUSIC_FADE_IN_MS = 400;
     /** Bed rises from chime-duck to full as the car/voice arrive. */
     static final long MUSIC_RISE_MS = 600;
     static final long MUSIC_FADE_OUT_MS = 1200;
     static final long MUSIC_TAP_FADE_MS = 600;
-    /** Voice off: music intro plays this long, then fades. */
-    static final long MUSIC_SOLO_MS = 6500;
+    /** Voice off uses the same logo-anchored timeline: fade
+        starts INTRO_MUSIC_FADE_AT_MS after the logo, which is
+        this long after the car/voice point. */
+    static final long MUSIC_SOLO_MS =
+            INTRO_MUSIC_FADE_AT_MS - INTRO_VOICE_AT_MS; // 5400
     /** Settings sections, in order (v1.2.5: intro sound rows were
         scattered among unrelated rows; they now sit together under
         Welcome intro, first, where Johal looks for them). */

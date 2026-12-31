@@ -451,9 +451,15 @@ public class LogicTest {
         assertFalse(Logic.audioCurrent(2, 3, 1, 1, false));
         assertFalse(Logic.audioCurrent(3, 3, 0, 1, false));
         assertFalse(Logic.audioCurrent(3, 3, 1, 1, true));
-        assertEquals(12000, Logic.AUDIO_MAX_MS);
-        assertEquals(0.6f, Logic.CHIME_LEVEL, 0.001f);
-        assertEquals(2500, Logic.MUSIC_FADE_OUT_COS_MS);
+        assertEquals(14000, Logic.AUDIO_MAX_MS);
+        // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
+        // fade 6.8-9.0s, total 9s, never loop.
+        assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);
+        assertEquals(0.12f, Logic.CHIME_DUCK_LEVEL, 0.001f);
+        assertEquals(6800, Logic.INTRO_MUSIC_FADE_AT_MS);
+        assertEquals(2200, Logic.MUSIC_FADE_OUT_COS_MS);
+        assertEquals(9000, Logic.INTRO_AUDIO_TOTAL_MS);
+        assertEquals(5400, Logic.MUSIC_SOLO_MS);
         assertEquals(0f, Logic.fadeCos(0f), 0.001f);
         assertEquals(0.5f, Logic.fadeCos(0.5f), 0.001f);
         assertEquals(1f, Logic.fadeCos(1f), 0.001f);
@@ -490,5 +496,20 @@ public class LogicTest {
         assertEquals(null, Logic.songTitle("Bluetooth", "unknown", "", null));
         assertEquals("ਪੰਜਾਬੀ ਗਾਣਾ", Logic.cleanSongText("  ਪੰਜਾਬੀ   ਗਾਣਾ "));
         assertEquals(null, Logic.cleanSongText(" \u200B "));
+        // Johal photo v1.3.3: garbled DISPLAY_TITLE loses to a
+        // clean TITLE; bracket junk glued to a fragment is cut.
+        assertEquals("Real Song", Logic.songTitle(
+                "anyan you.) [Gtct Rex]kmli long tail", "Real Song", null, "96"));
+        assertEquals("anyan you.) kmli long tail",
+                Logic.cleanSongText("anyan you.) [Gtct Rex]kmli long tail"));
+        assertEquals("Song", Logic.cleanSongText("Song [dQw4w9WgXcQ]"));
+        assertEquals("Song [Remix]", Logic.cleanSongText("Song [Remix]"));
+        assertEquals("Song [Official Video]", Logic.cleanSongText("Song [Official Video]"));
+        // Numeric artist rejected; subtitle/writer fallbacks used.
+        assertEquals(null, Logic.cleanArtist("96"));
+        assertEquals(null, Logic.cleanArtist("Track 3"));
+        assertEquals("Diljit Dosanjh", Logic.cleanArtist("Diljit Dosanjh"));
+        assertEquals("Real Artist", Logic.songArtist("Real Song", "96", null, "Real Artist • Album"));
+        assertEquals(null, Logic.songArtist("Real Song", "96", "Real Song", null));
     }
 }

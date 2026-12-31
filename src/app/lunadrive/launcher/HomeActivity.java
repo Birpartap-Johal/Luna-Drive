@@ -785,7 +785,12 @@ public class HomeActivity extends Activity {
         t.setTextColor(colour);
         t.setIncludeFontPadding(false);
         t.setSingleLine(true);
+        // Static from the start, ellipsis at the end — never
+        // marquee (Johal photo: title looked mid-scroll).
         t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setHorizontallyScrolling(false);
+        t.setMarqueeRepeatLimit(0);
+        t.setSelected(false);
         t.setGravity(gravity | Gravity.CENTER_VERTICAL);
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return put(in, t, x, y, w, h);
@@ -813,7 +818,9 @@ public class HomeActivity extends Activity {
         put(in, v, x, y, w, h);
     }
 
-    private static void set(TextView t, String s) { if (!TextUtils.equals(t.getText(), s)) t.setText(s); }
+    private static void set(TextView t, String s) {
+        if (!TextUtils.equals(t.getText(), s)) { t.setText(s); t.setScrollX(0); }
+    }
 
     private static void tint(ImageView i, int colour) { i.setImageTintList(ColorStateList.valueOf(colour)); }
 
