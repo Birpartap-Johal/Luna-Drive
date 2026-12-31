@@ -9,7 +9,10 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.BitmapFactory;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -67,14 +70,14 @@ public class MusicActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         view.stopLoop();
-        stopVisualizer();
+        stopVisualizer(); stopMic();
         media.stop();
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         view.stopLoop();
-        stopVisualizer();
+        stopVisualizer(); stopMic();
         super.onDestroy();
     }
 
@@ -84,20 +87,23 @@ public class MusicActivity extends Activity {
     // behind the microphone permission even though nothing is
     // recorded; explain that plainly before asking (Johal rule).
     private void maybeVisualizer() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startVisualizer();
-            return;
-        }
-        if (Store.prefs(this).getBoolean("visualizer asked", false)) return; // idle animation instead
+        boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
+        boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        Diag.log("Music waves stage 1 permission check: dancing=" + dancing + " recordAudio=" + granted
+                + " askedV2=" + Store.prefs(this).getBoolean("visualizer asked v2", false)
+                + " micWaves=" + Store.prefs(this).getBoolean("mic waves", true));
+        if (!dancing) return;
+        if (granted) { startVisualizer(); return; }
+        if (Store.prefs(this).getBoolean("visualizer asked v2", false)) return;
         new AlertDialog.Builder(this)
                 .setTitle("Dancing bars")
-                .setMessage("To make the bars and waves move with the music, Android needs the microphone permission. Luna only reads the music playing out of the speakers — it does not record or listen to the car. Without it, the bars move gently on their own.")
+                .setMessage("To make the bars and waves move with the music, Android needs the microphone permission. First Luna reads the music output directly. Only if that is silent (Bluetooth can bypass it) does it use the microphone to hear the speakers and move the bars. Nothing is recorded or saved. Without it, the bars move gently on their own.")
                 .setPositiveButton("Allow", (d, w) -> {
-                    Store.prefs(this).edit().putBoolean("visualizer asked", true).apply();
+                    Store.prefs(this).edit().putBoolean("visualizer asked v2", true).apply();
                     requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, RECORD);
                 })
                 .setNegativeButton("Not now", (d, w) ->
-                    Store.prefs(this).edit().putBoolean("visualizer asked", true).apply())
+                    Store.prefs(this).edit().putBoolean("visualizer asked v2", true).apply())
                 .show();
     }
 
@@ -121,8 +127,9 @@ public class MusicActivity extends Activity {
             }, Visualizer.getMaxCaptureRate() / 2, false, true);
             v.setEnabled(true);
             visualizer = v;
+            Diag.log("Music waves stage 2: visualizer started, listening for FFT");
         } catch (RuntimeException e) {
-            Diag.log("visualizer unavailable: " + e);
+            Diag.log("Music waves stage 2 failed: visualizer unavailable: " + e + "; beat fallback"); startMicIfChosen();
             visualizer = null; // idle animation carries the look
         }
     }
@@ -134,6 +141,48 @@ public class MusicActivity extends Activity {
         visualizer = null;
     }
 
+    // Mic ambient fallback: ONLY if Johal turned Mic waves on
+    // (default off). Hears speakers when Bluetooth bypasses mix.
+    private volatile boolean micRunning;
+    private Thread micThread;
+    void startMicIfChosen() {
+        if (micRunning) return;
+        if (!Store.prefs(this).getBoolean("mic waves", true)) { Diag.log("Music waves stage 3 skipped: mic off in Settings"); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Diag.log("Music waves stage 3 skipped: no microphone permission"); return; }
+        micRunning = true;
+        Diag.log("Music waves stage 3: microphone fallback (visualizer silent)");
+        micThread = new Thread(() -> {
+            android.media.AudioRecord rec = null;
+            try {
+                int rate = 16000;
+                int buf = Math.max(4096, android.media.AudioRecord.getMinBufferSize(rate,
+                        android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT));
+                rec = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, rate,
+                        android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, buf);
+                short[] data = new short[1024];
+                rec.startRecording();
+                while (micRunning) {
+                    int n = rec.read(data, 0, data.length);
+                    if (n <= 0) continue;
+                    // Goertzel-lite: energy in 12 log bands via DFT bins.
+                    float[] bands = new float[12];
+                    for (int b = 0; b < 12; b++) {
+                        double freq = 60 * Math.pow(2, b * 0.55);
+                        double w = 2 * Math.PI * freq / rate, cw = Math.cos(w), coeff = 2 * cw;
+                        double s0 = 0, s1 = 0, s2 = 0;
+                        for (int i = 0; i < n; i++) { s0 = data[i] / 32768.0 + coeff * s1 - s2; s2 = s1; s1 = s0; }
+                        bands[b] = (float) Math.min(1, Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / n * 14);
+                    }
+                    view.onMicBands(bands);
+                }
+            } catch (RuntimeException e) { Diag.log("mic waves unavailable: " + e); }
+            finally { if (rec != null) { try { rec.stop(); } catch (RuntimeException ignored) {} rec.release(); } }
+        }, "luna-mic-waves");
+        micThread.start();
+    }
+    private void stopMic() { micRunning = false; }
+
     // ---- The player surface: everything drawn, touch by zones ----
     private final class PlayerView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -144,6 +193,21 @@ public class MusicActivity extends Activity {
         private float controls = 1f; // 1 shown, 0 hidden (animated)
         private boolean looping;
         private float seekTouchX = -1;
+        private float fftRms; private long silentSince; private boolean silentLogged;
+        private int pressed; // 1 prev 2 play 3 next
+        private final Bitmap icPlay = icon(R.drawable.ic_lucide_play);
+        private final Bitmap icPause = icon(R.drawable.ic_lucide_pause);
+        private final Bitmap icPrev = icon(R.drawable.ic_lucide_skip_back);
+        private final Bitmap icNext = icon(R.drawable.ic_lucide_skip_forward);
+        private final Bitmap icChevron = icon(R.drawable.ic_lucide_chevron_left);
+        private Bitmap icon(int res) { return BitmapFactory.decodeResource(getResources(), res); }
+        private void drawIcon(Canvas c, Bitmap b, float cx, float cy, float size, int colour, float alpha) {
+            if (b == null) return;
+            paint.setColorFilter(new PorterDuffColorFilter(colour, PorterDuff.Mode.SRC_IN));
+            paint.setAlpha((int) (255 * alpha));
+            c.drawBitmap(b, null, new RectF(cx - size/2, cy - size/2, cx + size/2, cy + size/2), paint);
+            paint.setColorFilter(null); paint.setAlpha(255);
+        }
 
         PlayerView() { super(MusicActivity.this); setClickable(true); }
 
@@ -165,9 +229,19 @@ public class MusicActivity extends Activity {
                 boolean wantShown = now - shownAt < Logic.PLAYER_HIDE_MS;
                 controls += ((wantShown ? 1f : 0f) - controls) * Math.min(1f, dt * 6f);
                 if (Math.abs(controls - (wantShown ? 1f : 0f)) < 0.01f) controls = wantShown ? 1f : 0f;
-                boolean live = fftLive && now - fftAt < 600 && playingNow();
+                boolean playing = playingNow();
+                boolean silent = Logic.visualizerSilent(fftRms, playing,
+                        silentSince == 0 ? 0 : now - silentSince);
+                if (silent && !silentLogged) { silentLogged = true;
+                    Diag.log("Music waves stage 2 silent >1.5s while playing (Bluetooth bypass?), trying mic");
+                    startMicIfChosen();
+                    if (!micRunning) Diag.log("Music waves stage 4: beat-synth fallback (mic unavailable/off)"); }
+                boolean live = fftLive && now - fftAt < 600 && playing && !silent;
+                MediaController mc = controller();
+                long pos = mc == null ? now : Media.position(mc);
                 for (int i = 0; i < levels.length; i++) {
                     float target = live ? targets[i]
+                            : playing ? Logic.beatLevel(pos, 120, i, levels.length)
                             : 0.16f + 0.13f * (float) Math.sin(now / 620.0 + i * 0.55)
                                     * (float) Math.sin(now / 1700.0 + i * 0.13);
                     float rate = target > levels[i] ? 14f : 5f; // fast attack, soft fall
@@ -192,7 +266,18 @@ public class MusicActivity extends Activity {
                 }
                 targets[i] = Math.min(1f, peak * 1.6f);
             }
+            float peak = 0; for (float t : targets) peak = Math.max(peak, t);
+            fftRms = peak;
+            long now = SystemClock.uptimeMillis();
+            if (peak < 0.02f) { if (silentSince == 0) silentSince = now; }
+            else { silentSince = 0; silentLogged = false; }
             fftLive = true;
+            fftAt = now;
+        }
+        void onMicBands(float[] bands) {
+            for (int i = 0; i < targets.length; i++)
+                targets[i] = bands[Math.min(bands.length - 1, i * bands.length / targets.length)];
+            fftRms = 1f; silentSince = 0; fftLive = true;
             fftAt = SystemClock.uptimeMillis();
         }
 
@@ -211,23 +296,28 @@ public class MusicActivity extends Activity {
         }
 
         private void drawBack(Canvas c) {
-            float cx = sx(56), cy = sy(56), r = sx(30);
+            // Labelled Home pill, icon+text centred as one group.
+            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            paint.setTextSize(sy(25));
+            float tw = paint.measureText("Home");
+            float icon = sx(30), gap = sx(6), pad = sx(22);
+            float w = pad * 2 + icon + gap + tw, h = sy(56);
+            float x0 = sx(28), y0 = sy(28);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.argb((int) (90 + 90 * controls), 20, 24, 34));
-            c.drawCircle(cx, cy, r, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(sx(2));
-            paint.setColor(Color.argb((int) (70 + 90 * controls), 255, 255, 255));
-            c.drawCircle(cx, cy, r, paint);
-            paint.setStrokeWidth(sx(5));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(Color.argb((int) (140 + 115 * controls), 255, 255, 255));
-            Path p = new Path();
-            p.moveTo(cx + sx(8), cy - sy(13));
-            p.lineTo(cx - sx(9), cy);
-            p.lineTo(cx + sx(8), cy + sy(13));
-            c.drawPath(p, paint);
+            paint.setColor(Color.argb((int) (120 + 80 * controls), 16, 22, 34));
+            c.drawRoundRect(new RectF(x0, y0, x0 + w, y0 + h), h / 2, h / 2, paint);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.5f));
+            paint.setColor(Color.argb((int) (90 + 90 * controls), 255, 255, 255));
+            c.drawRoundRect(new RectF(x0, y0, x0 + w, y0 + h), h / 2, h / 2, paint);
             paint.setStyle(Paint.Style.FILL);
+            float cy = y0 + h / 2;
+            drawIcon(c, icChevron, x0 + pad + icon / 2, cy, icon, Color.WHITE, 0.65f + 0.35f * controls);
+            paint.setTextAlign(Paint.Align.LEFT);
+            paint.setColor(Color.WHITE);
+            paint.setAlpha((int) (255 * (0.65f + 0.35f * controls)));
+            android.graphics.Paint.FontMetrics fm = paint.getFontMetrics();
+            c.drawText("Home", x0 + pad + icon + gap, cy - (fm.ascent + fm.descent) / 2, paint);
+            paint.setAlpha(255);
         }
 
         private String title() {
@@ -269,15 +359,21 @@ public class MusicActivity extends Activity {
         private void drawGlass(Canvas c) {
             boolean gold = golden();
             int accent = gold ? 0xFFD6BC80 : 0xFF4FD8C8;
-            c.drawColor(gold ? 0xFF0D0B09 : 0xFF0C1218);
-            RectF panel = new RectF(sx(190), sy(48), sx(1090), sy(782));
-            paint.setColor(gold ? 0xFF201A16 : 0xFF1E2A33);
-            c.drawRoundRect(panel, sx(36), sy(36), paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(sx(1.5f));
-            paint.setColor(gold ? 0xFF4A3B2A : 0xFF33434F);
-            c.drawRoundRect(panel, sx(36), sy(36), paint);
-            paint.setStyle(Paint.Style.FILL);
+            // Immersive full-bleed: blurred-art feel via scaled art
+            // + dark veil, no panel box (Johal).
+            MediaController mc = controller();
+            Bitmap bgArt = mc == null ? null : Media.art(mc);
+            if (bgArt != null && !bgArt.isRecycled()) {
+                float sc = Math.max(getWidth() / (float) bgArt.getWidth(), getHeight() / (float) bgArt.getHeight()) * 1.15f;
+                float bw = bgArt.getWidth() * sc, bh = bgArt.getHeight() * sc;
+                paint.setAlpha(120);
+                c.drawBitmap(bgArt, null, new RectF((getWidth()-bw)/2, (getHeight()-bh)/2, (getWidth()+bw)/2, (getHeight()+bh)/2), paint);
+                paint.setAlpha(255);
+            }
+            paint.setShader(new LinearGradient(0, 0, 0, getHeight(),
+                    gold ? 0xE60D0B09 : 0xE60A1420, gold ? 0xF20D0B09 : 0xF2081018, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, getWidth(), getHeight(), paint);
+            paint.setShader(null);
             text(c, "LUNA  MUSIC", sx(640), 34, 21,
                     gold ? 0xFF9A8A72 : 0xFF7E93A3, true, 1f, 0.12f);
 
@@ -465,44 +561,19 @@ public class MusicActivity extends Activity {
         }
 
         private void drawPlayPause(Canvas c, float cx, float cy, boolean playing, int colour) {
-            paint.setColor(colour);
-            paint.setAlpha((int) (255 * controls));
-            if (playing) {
-                c.drawRoundRect(new RectF(cx - sx(20), cy - sy(24), cx - sx(6), cy + sy(24)), sx(6), sy(6), paint);
-                c.drawRoundRect(new RectF(cx + sx(6), cy - sy(24), cx + sx(20), cy + sy(24)), sx(6), sy(6), paint);
-            } else {
-                Path p = new Path();
-                p.moveTo(cx - sx(14), cy - sy(26));
-                p.lineTo(cx - sx(14), cy + sy(26));
-                p.lineTo(cx + sx(28), cy);
-                p.close();
-                c.drawPath(p, paint);
-            }
-            paint.setAlpha(255);
+            float size = sx(52) * (pressed == 2 ? 0.9f : 1f);
+            drawIcon(c, playing ? icPause : icPlay, cx, cy, size, colour, controls);
         }
 
         private void drawSkip(Canvas c, float cx, float cy, int dir, int accent) {
-            if (style() == Logic.PLAYER_WAVES) {
-                paint.setColor(Color.argb((int) (110 * controls), 10, 12, 30));
-                c.drawCircle(cx, cy, sx(38), paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(sx(2));
-                paint.setColor(Color.argb((int) (150 * controls), 255, 255, 255));
-                c.drawCircle(cx, cy, sx(38), paint);
-                paint.setStyle(Paint.Style.FILL);
-            }
-            paint.setColor(style() == Logic.PLAYER_WAVES ? Color.WHITE : accent == 0xFFD6BC80 ? 0xFFF6F0EE : Color.WHITE);
-            paint.setAlpha((int) (255 * controls));
-            Path p = new Path();
-            p.moveTo(cx + dir * sx(18), cy);
-            p.lineTo(cx - dir * sx(14), cy - sy(22));
-            p.lineTo(cx - dir * sx(14), cy + sy(22));
-            p.close();
-            c.drawPath(p, paint);
-            float barX = cx + dir * sx(24);
-            c.drawRect(Math.min(barX, barX + dir * sx(7)), cy - sy(22),
-                    Math.max(barX, barX + dir * sx(7)), cy + sy(22), paint);
-            paint.setAlpha(255);
+            paint.setColor(Color.argb((int) (110 * controls), 10, 16, 28));
+            c.drawCircle(cx, cy, sx(38), paint);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.5f));
+            paint.setColor(Color.argb((int) (130 * controls), 255, 255, 255));
+            c.drawCircle(cx, cy, sx(38), paint);
+            paint.setStyle(Paint.Style.FILL);
+            boolean hit = pressed == (dir < 0 ? 1 : 3);
+            drawIcon(c, dir < 0 ? icPrev : icNext, cx, cy, sx(44) * (hit ? 0.9f : 1f), Color.WHITE, controls);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -513,13 +584,13 @@ public class MusicActivity extends Activity {
             float tlX0 = sx(waves ? 250 : 290), tlX1 = sx(waves ? 1030 : 990);
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 // Back button always works.
-                if (Math.hypot(x - sx(56), y - sy(56)) < sx(52)) { finish(); return true; }
+                if (x < sx(230) && y < sy(110)) { finish(); return true; } // Home pill
                 if (controls < 0.5f) { showControls(); return true; } // tap wakes controls
                 showControls();
                 if (Math.abs(y - controlsY) < sy(62)) {
-                    if (Math.abs(x - sx(640)) < sx(70)) media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
-                    else if (Math.abs(x - sx(510)) < sx(70)) media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
-                    else if (Math.abs(x - sx(770)) < sx(70)) media.press(KeyEvent.KEYCODE_MEDIA_NEXT);
+                    if (Math.abs(x - sx(640)) < sx(70)) { pressed = 2; media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); }
+                    else if (Math.abs(x - sx(510)) < sx(70)) { pressed = 1; media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
+                    else if (Math.abs(x - sx(770)) < sx(70)) { pressed = 3; media.press(KeyEvent.KEYCODE_MEDIA_NEXT); }
                     return true;
                 }
                 if (Math.abs(y - tlY) < sy(46) && x >= tlX0 - sx(30) && x <= tlX1 + sx(30)) {
@@ -533,6 +604,7 @@ public class MusicActivity extends Activity {
                 showControls();
                 return true;
             }
+            if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) pressed = 0;
             if (e.getAction() == MotionEvent.ACTION_UP && seekTouchX >= 0) {
                 MediaController m = controller();
                 long dur = m == null ? 0 : Media.duration(m);

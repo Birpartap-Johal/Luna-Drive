@@ -265,6 +265,7 @@ final class Welcome {
         }
         long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
         if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
+        resetClaimIfAway(awayMs);
         if (intervalAllows(app, awayMs, why)) greet(app, why);
         bringFront(app, "screen on");
     }
@@ -349,8 +350,16 @@ final class Welcome {
         if (Store.prefs(app).getLong(ARMED, 0) != 0) return; // Keep the first off time.
         // commit, not apply: power may be cut right after this. Clearing the
         // anti-double guard here is what lets a genuine short stop greet again.
-        Store.prefs(app).edit().putLong(ARMED, SystemClock.elapsedRealtime())
-                .remove(LAST_GREET).remove(LAST_GREET_BOOT).commit();
+        // v1.5.0 double-audio fix: a screen-off flicker during wake
+        // (long-idle cold start) used to clear the anti-double guard
+        // seconds after a greeting, letting BOOT/SCREEN_ON/maybe()
+        // greet again overlapping. Only clear when last greet is old.
+        long lg = Store.prefs(app).getLong(LAST_GREET, -1);
+        boolean recent = lg >= 0 && SystemClock.elapsedRealtime() - lg < NO_REPEAT;
+        android.content.SharedPreferences.Editor ed = Store.prefs(app).edit()
+                .putLong(ARMED, SystemClock.elapsedRealtime());
+        if (!recent) ed.remove(LAST_GREET).remove(LAST_GREET_BOOT);
+        ed.commit();
         Diag.log("Welcome: " + why + ", next screen-on will greet");
     }
 
@@ -367,6 +376,7 @@ final class Welcome {
             Diag.log("Welcome: stale screen-off from before a reboot ignored");
             return true;
         }
+        resetClaimIfAway(away);
         if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s");
         return true;
     }
@@ -395,6 +405,17 @@ final class Welcome {
         other never greets again this boot. A genuine screen-off clears the
         record in arm(), and an elapsed-clock reset (reboot) also clears it
         implicitly, so the next overnight start still greets. */
+    private static long lastGreetClaimAt = -1;
+    private static synchronized boolean claimGreet() {
+        long now = SystemClock.elapsedRealtime();
+        if (lastGreetClaimAt >= 0 && now - lastGreetClaimAt < NO_REPEAT) return false;
+        lastGreetClaimAt = now; return true;
+    }
+    /** Genuine stop (screen off >=3s) re-arms greeting; a wake
+        flicker (<3s off) does not — that flicker was the double. */
+    static synchronized void resetClaimIfAway(long awayMs) {
+        if (awayMs >= 3000) lastGreetClaimAt = -1;
+    }
     private static void greet(final Context c, String why, boolean bootTrigger) {
         Diag.init(c);
         migrate(c);
@@ -407,6 +428,24 @@ final class Welcome {
             greetDecidedAt = now;
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
             return;
+        }
+        // Single-instance claim (v1.5.0): concurrent triggers
+        // (BOOT_COMPLETED + SCREEN_ON + activity start after long
+        // idle) race the persisted guard; in-memory claim + live
+        // audio check make exactly one greeting win, others log.
+        Audio live = audio;
+        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.AUDIO_MAX_MS) {
+            greetDecidedAt = now;
+            Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
+            return;
+        }
+        if (!claimGreet() && !(bootTrigger && last <= 180000 && lastBoot != boot)) {
+            // claim held by a greeting <60s ago not yet in prefs read above
+            if (lastBoot == boot && last >= 0 && now - last < NO_REPEAT) {
+                greetDecidedAt = now;
+                Diag.log("Welcome suppressed (claim held): " + why);
+                return;
+            }
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
         Diag.log("Welcome greeting: " + why);

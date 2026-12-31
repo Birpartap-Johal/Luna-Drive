@@ -37,7 +37,7 @@ import android.graphics.Shader;
 final class HeroArt {
     private HeroArt() {}
 
-    static final float COMP_H = 1.14f;
+    static final float COMP_H = 1.24f;
 
     private static Bitmap cachedPlain;
     private static Bitmap cachedFloor;
@@ -98,7 +98,7 @@ final class HeroArt {
         return 0xFF000000;
     }
     private static int reflAlpha(int mode) {
-        return mode == MODE_DARK ? 34 : 40;
+        return mode == MODE_DARK ? 58 : 72;
     }
 
     /** Soft elliptical radial pool centred (cx,cy), radii (rx,ry),

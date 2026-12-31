@@ -336,7 +336,7 @@ public class LogicTest {
         // Quick return, screen on throughout: no dark delay.
         assertFalse(Logic.holdCover(true, false, false, false, false));
         assertFalse(Logic.holdCover(false, false, true, true, true));
-        assertFalse(Logic.holdCover(true, true, true, true, true));
+        assertTrue(Logic.holdCover(true, true, true, true, true)); // muted never disables cover
     }
 
     @Test public void coverWaitsOutWakeGreetingRace() {
@@ -344,11 +344,10 @@ public class LogicTest {
         // resume holds the cover briefly; cold boot waits longer for
         // BOOT_COMPLETED; quick app-switch return uncovers at once.
         assertTrue(Logic.coverGraceMs(true, false, true, false) >= 2000);
-        assertTrue(Logic.coverGraceMs(true, false, false, true)
-                > Logic.coverGraceMs(true, false, true, false));
+        assertTrue(Logic.coverGraceMs(true, false, false, true) >= 6000); // safety cap
         assertEquals(0, Logic.coverGraceMs(true, false, false, false));
         assertEquals(0, Logic.coverGraceMs(false, false, true, true));
-        assertEquals(0, Logic.coverGraceMs(true, true, true, true));
+        assertTrue(Logic.coverGraceMs(true, true, true, true) >= 6000); // muted ignored
     }
 
     @Test public void introSoundTiming() {
@@ -404,6 +403,17 @@ public class LogicTest {
         assertTrue(total < 900);
         assertEquals(1f, Logic.popScale(total, 5), 0.001f);
         assertEquals(1f, Logic.popAlpha(total, 5), 0.001f);
+    }
+
+    @Test public void visualizerSilenceAndBeatFallback() {
+        assertTrue(Logic.visualizerSilent(0f, true, 2000));
+        assertFalse(Logic.visualizerSilent(0.5f, true, 2000));
+        assertFalse(Logic.visualizerSilent(0f, false, 2000));
+        assertFalse(Logic.visualizerSilent(0f, true, 500));
+        float bass = Logic.beatLevel(0, 120, 0, 72);
+        float treble = Logic.beatLevel(0, 120, 71, 72);
+        assertTrue(bass > treble && bass <= 1f && treble >= 0.05f);
+        assertTrue(Logic.popRisePx(0, 0) > 0 && Logic.popRisePx(Logic.POP_DUR_MS, 0) < 1f);
     }
 
     @Test public void carEntranceRiseScale() {

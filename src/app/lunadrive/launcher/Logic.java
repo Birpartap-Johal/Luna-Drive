@@ -493,7 +493,7 @@ final class Logic {
         once, with no dark delay. */
     static boolean holdCover(boolean animOn, boolean muted, boolean pendingAnim,
                              boolean armedScreenOff, boolean coldBootDue) {
-        return animOn && !muted && (pendingAnim || armedScreenOff || coldBootDue);
+        return animOn && (pendingAnim || armedScreenOff || coldBootDue); // muted pref must never disable flash protection (audit v1.4.0)
     }
 
     /** v1.2.5 (Johal: intro STILL flashes home before the S logo):
@@ -509,9 +509,11 @@ final class Logic {
         uncovers at once, with no dark delay. */
     static long coverGraceMs(boolean animOn, boolean muted,
                              boolean wakeMayGreet, boolean coldBootMayGreet) {
-        if (!animOn || muted) return 0;
-        if (coldBootMayGreet) return 4000; // BOOT_COMPLETED can lag first layout badly on Topway
-        if (wakeMayGreet) return 2000;     // SCREEN_ON broadcast vs onResume race (700 was beaten on-unit, v1.3.1)
+        if (!animOn) return 0; // muted no longer zeroes grace (audit v1.4.0)
+        // Decision-driven: grace is only a long safety cap while no
+        // greeting decision has arrived; a decided-suppressed
+        // greeting uncovers at once via greetDecidedSince.
+        if (coldBootMayGreet || wakeMayGreet) return 8000;
         return 0;
     }
 
@@ -746,8 +748,8 @@ final class Logic {
         POP_STAGGER_MS after the previous one. Six cards: last one
         done at 5*60 + 480 = 780ms, under the 900ms budget. */
     static final long POP_STAGGER_MS = 60;
-    static final long POP_DUR_MS = 480;
-    static final float POP_FROM_SCALE = 0.92f;
+    static final long POP_DUR_MS = 560;
+    static final float POP_FROM_SCALE = 0.88f;
 
     private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
 
@@ -767,6 +769,27 @@ final class Logic {
 
     /** Card alpha at elapsed ms: fades in over the first 60% of
         its pop, fully opaque before the scale settles. */
+    /** Card rise remaining (design px) during pop. */
+    static float popRisePx(long elapsedMs, int index) {
+        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (float) POP_DUR_MS);
+        return 22f * (1f - easeOutBack(k));
+    }
+    /** Visualizer silence: FFT present but ~zero while playing
+        (Bluetooth sink bypasses Android mix) for over 1.5s. */
+    static boolean visualizerSilent(float rms, boolean playing, long silentForMs) {
+        return playing && rms < 0.02f && silentForMs > 1500;
+    }
+    /** Honest beat-synth fallback level for a band: pulse locked
+        to media position at estimated BPM, bass bands strongest. */
+    static float beatLevel(long posMs, int bpm, int band, int bands) {
+        double beatMs = 60000.0 / Math.max(40, Math.min(200, bpm));
+        double phase = (posMs % (long) beatMs) / beatMs;
+        double pulse = Math.exp(-phase * 5.0);
+        double frac = bands <= 1 ? 0 : band / (double) (bands - 1);
+        double shape = 0.25 + 0.75 * Math.exp(-frac * 3.0);
+        double wave = 0.5 + 0.5 * Math.sin(posMs / 480.0 + band * 0.45);
+        return (float) Math.max(0.05, Math.min(1.0, (0.18 + 0.82 * pulse) * shape * (0.55 + 0.45 * wave)));
+    }
     static float popAlpha(long elapsedMs, int index) {
         float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (POP_DUR_MS * 0.6f));
         return k * k * (3 - 2 * k); // smoothstep
@@ -793,8 +816,8 @@ final class Logic {
         that line and the car looked like it was gliding (Johal,
         30 Dec 2026). Shadow, contact patches and the sheared
         reflection all anchor to these two points. */
-    static final double FRONT_TYRE_X = 0.637, FRONT_TYRE_Y = 0.982;
-    static final double REAR_TYRE_X = 0.936, REAR_TYRE_Y = 0.678;
+    static final double FRONT_TYRE_X = 0.62, FRONT_TYRE_Y = 0.98;
+    static final double REAR_TYRE_X = 0.93, REAR_TYRE_Y = 0.77;
 
     /** Ground-line height (fraction of box height) at xFrac of box
         width: level under the front of the car, then rising along

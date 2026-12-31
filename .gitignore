@@ -8,3 +8,5 @@ res/raw/chime.mp3
 res/raw/music_bed.mp3
 res/raw/welcome_voice.mp3
 res/drawable-nodpi/suzuki_s.webp
+res/drawable-nodpi/
+tools/__pycache__/

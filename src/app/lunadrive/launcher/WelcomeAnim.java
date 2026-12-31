@@ -86,7 +86,8 @@ final class WelcomeAnim extends View {
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
     private Bitmap glowBmp;   // pre-rendered soft glow behind badge (v1.2.6)
     private final RectF glowBox = new RectF();
-    private Bitmap groundBmp; // pre-rendered dark ground (no per-frame gradient shader)
+    private Bitmap groundBmp;
+    private Bitmap plateBmp; // Johal composite plate (magic centre) // pre-rendered dark ground (no per-frame gradient shader)
     /** Shine pre-rendered masked to the badge alpha, frame by frame,
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
@@ -201,8 +202,13 @@ final class WelcomeAnim extends View {
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
         groundPaint.setShader(null);
+        if (bundled) plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
         if (car != null) {
-            fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
+            if (bundled && plateBmp != null) {
+                // Car box exactly where it sits in Johal's plate
+                // (1280x800 design coords), so glide takeover is seamless.
+                centreBox.set(W * 255f / 1280f, H * 151f / 800f, W * 1099f / 1280f, H * 632f / 800f);
+            } else fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
                     car.getWidth() / (float) car.getHeight());
             // Pre-render the car composite at centre size: the glide and
             // the home panel then reuse it, never re-rendering mid-frame.
@@ -293,6 +299,20 @@ final class WelcomeAnim extends View {
             bmpPaint.setAlpha(255);
         }
 
+        // Magic centre (v1.5.0): Johal's composite plate emerges
+        // from black — background a hair first (dim plate), then
+        // full brightening as car fades in; crossfades out on glide.
+        if (plateBmp != null) {
+            float bg = ease(seg(t, LOGO_OUT_START, CAR_IN_START));
+            float bright = ease(seg(t, CAR_IN_START, CAR_IN_END));
+            float pa = Math.max(bg * 0.35f, bright) * (1 - glide);
+            if (pa > 0.01f) {
+                bmpPaint.setAlpha(Math.round(255 * pa));
+                c.drawBitmap(plateBmp, null, new RectF(0, 0, W, H), bmpPaint);
+                bmpPaint.setAlpha(255);
+            }
+        }
+
         // Suzuki S: fades in immediately, shine L -> R, fades out as
         // the car fades in.
         float logoAlpha = Math.min(ease(seg(t, 0, LOGO_IN_END)),
@@ -321,7 +341,7 @@ final class WelcomeAnim extends View {
         // continuous glide to the exact standing home box.
         float carAlpha = ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
-            if (!bouncy && (glide <= 0 || homeBox == null)) {
+            if ((!bouncy || plateBmp != null) && (glide <= 0 || homeBox == null)) {
                 box.set(centreBox); // Current: plain fade-in, as v1.2.5
             } else if (glide <= 0 || homeBox == null) {
                 // Bouncy entrance (v1.2.6): rises + scales up into

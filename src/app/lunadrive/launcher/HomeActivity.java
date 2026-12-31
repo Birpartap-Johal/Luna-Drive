@@ -83,6 +83,7 @@ public class HomeActivity extends Activity {
     private final java.util.List<View> popCards = new java.util.ArrayList<>();
     private ValueAnimator popAnimator;
     private int popState;
+    private long popStartedAt;
     /** When the activity paused mid-animation (v1.2.3 glide fix):
         a transient pause (vendor overlay, reverse-camera check,
         system dialog) must not kill the glide and dump Johal on the
@@ -217,8 +218,7 @@ public class HomeActivity extends Activity {
         boolean decided = Welcome.greetDecidedSince(pausedAt);
         boolean wake = !decided && (Welcome.armed(this) || pausedScreenDark
                 || Welcome.screenOffSince(pausedAt));
-        long grace = Logic.coverGraceMs(true,
-                Store.prefs(this).getBoolean("muted", false),
+        long grace = Logic.coverGraceMs(true, false,
                 wake, !decided && Welcome.bootGreetPending(this));
         if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
         long base = coverBaseAt;
@@ -231,6 +231,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (coverHeld) {
+            if (grace > 0 && !decided) Diag.log("Cover safety cap hit, uncovering: " + where);
             removeCover();
             coverBaseAt = 0;
             Diag.log("Intro trace[" + Welcome.drainTrace() + "] uncovered=" + where);
@@ -382,7 +383,7 @@ public class HomeActivity extends Activity {
             animFirstFrameSeen = true;
             Welcome.trace("anim-first-frame");
             Welcome.logoShown();
-            main.post(this::removeCover);
+            frame.postOnAnimation(() -> frame.postOnAnimation(this::removeCover)); // post-draw
         };
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
@@ -424,13 +425,19 @@ public class HomeActivity extends Activity {
     private void armWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 1;
-        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(Logic.POP_FROM_SCALE); v.setScaleY(Logic.POP_FROM_SCALE); }
+        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(Logic.POP_FROM_SCALE); v.setScaleY(Logic.POP_FROM_SCALE); v.setTranslationY(22f * grid.scale); }
     }
 
     private void startWidgetPop() {
-        if (popState != 1) return;
+        // POP_START fires late-glide under the opaque ground; delay
+        // to landing so Johal actually sees the pop (audit v1.4.0).
+        main.postDelayed(() -> startWidgetPopNow(0), 500);
+    }
+    private void startWidgetPopNow(long fromElapsed) {
+        if (popState != 1 && !(popState == 2 && fromElapsed > 0)) return;
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 2;
+        popStartedAt = SystemClock.elapsedRealtime() - fromElapsed;
         long total = (Math.max(1, popCards.size()) - 1) * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
         popAnimator = ValueAnimator.ofFloat(0f, 1f);
         popAnimator.setDuration(total);
@@ -441,6 +448,7 @@ public class HomeActivity extends Activity {
                 float sc = Logic.popScale(elapsed, i);
                 v.setScaleX(sc); v.setScaleY(sc);
                 v.setAlpha(Logic.popAlpha(elapsed, i));
+                v.setTranslationY(Logic.popRisePx(elapsed, i) * grid.scale);
             }
         });
         popAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -449,12 +457,13 @@ public class HomeActivity extends Activity {
             }
         });
         popAnimator.start();
+        if (fromElapsed > 0) popAnimator.setCurrentPlayTime(Math.min(fromElapsed, total));
     }
 
     private void settleWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 3;
-        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); }
+        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); }
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -639,8 +648,7 @@ public class HomeActivity extends Activity {
         // Always when animation is on: the screen-off arm may not be
         // recorded yet at pause time, and guessing wrong is exactly
         // the home flash. Resume decides synchronously.
-        if ((!animRunning() || !animFirstFrameSeen) && Logic.holdCover(true,
-                Store.prefs(this).getBoolean("muted", false),
+        if ((!animRunning() || !animFirstFrameSeen) && Logic.holdCover(true, false,
                 true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
         DriveService.onChange = Auto.onChange = null;
@@ -835,6 +843,8 @@ public class HomeActivity extends Activity {
     }
 
     private void build() {
+        View oldRoot = root;
+        long popElapsed = popState == 2 ? SystemClock.elapsedRealtime() - popStartedAt : -1;
         popCards.clear();
         p = new Palette(Store.prefs(this).getInt("theme", 1));
         sheet = null;
@@ -845,7 +855,7 @@ public class HomeActivity extends Activity {
             GradientDrawable rg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {p.gradA, p.gradB});
             root.setBackground(rg);
         } else root.setBackgroundColor(p.bg);
-        frame.setBackgroundColor(p.bg);
+        frame.setBackgroundColor(0xFF0A0D16); // cover colour, never palette flash
 
         // The car, the meter around it, and three figures.
         int w = grid.at[Logic.CAR][2], h = grid.at[Logic.CAR][3];
@@ -964,9 +974,11 @@ public class HomeActivity extends Activity {
         // Fresh cards after a rebuild inherit the pop state: armed
         // stays hidden under the animation, anything else settled.
         if (popState == 1 && welcomeAnim != null) armWidgetPop();
+        else if (popState == 2 && popElapsed >= 0) { /* re-applied below */ }
         else if (popState != 0) settleWidgetPop();
-        frame.removeAllViews();
-        frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (oldRoot != null && oldRoot.getParent() == frame) frame.removeView(oldRoot);
+        frame.addView(root, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (popElapsed >= 0 && popState == 2) startWidgetPopNow(popElapsed); // pop survives rebuild
         if (coverHeld && cover != null) {
             if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
             frame.addView(cover, new FrameLayout.LayoutParams(
@@ -1594,6 +1606,18 @@ public class HomeActivity extends Activity {
         int playerStyle = Logic.playerStyle(Store.prefs(this).getInt("player style", Logic.PLAYER_GLASS));
         setting(list, "Player style", "Tap the music widget to open the player", Logic.PLAYER_STYLES[playerStyle], () -> {
             Store.prefs(this).edit().putInt("player style", Logic.nextPlayerStyle(playerStyle)).apply();
+            openSettings();
+        });
+
+        boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
+        setting(list, "Dancing bars", "Bars and waves move with the music", dancing ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("dancing bars", !dancing)
+                    .putBoolean("visualizer asked v2", false).apply();
+            openSettings();
+        });
+        boolean micWaves = Store.prefs(this).getBoolean("mic waves", true);
+        setting(list, "Mic waves", "Only if visualizer is silent: mic hears speakers, nothing recorded", micWaves ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("mic waves", !micWaves).apply();
             openSettings();
         });
 
