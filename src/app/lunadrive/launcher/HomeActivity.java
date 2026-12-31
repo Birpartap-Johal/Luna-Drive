@@ -521,7 +521,10 @@ public class HomeActivity extends Activity {
         (-2, or any drawn-shape choice). Decoded downscaled, cached,
         re-read only when the file changes. */
     private android.graphics.Bitmap carBitmap() {
-        if (hero == null) hero = BitmapFactory.decodeResource(getResources(), R.drawable.hero_cutout);
+        if (hero == null) {
+            hero = BitmapFactory.decodeResource(getResources(), R.drawable.hero_cutout);
+            HeroArt.setReflection(BitmapFactory.decodeResource(getResources(), R.drawable.hero_reflection));
+        }
         return hero;
     }
 

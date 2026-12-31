@@ -203,7 +203,10 @@ final class WelcomeAnim extends View {
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
         groundPaint.setShader(null);
-        if (bundled) plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
+        if (bundled) {
+            plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
+            HeroArt.setReflection(BitmapFactory.decodeResource(getResources(), R.drawable.hero_reflection));
+        }
         if (car != null) {
             if (bundled && plateBmp != null) {
                 // Plate cover-fitted (uniform scale, centred crop):
@@ -371,6 +374,12 @@ final class WelcomeAnim extends View {
             // ramp in together after arrival at home (never slide
             // with the car — Johal's rule).
             float floorAlpha = ease(seg(t, REFL_START, REFL_END));
+            // Centre reflection scales with the car, fades out as the
+            // glide starts (never slides); home reflection fades in
+            // only after landing via floorAlpha.
+            if (bundled && floorAlpha <= 0.01f)
+                HeroArt.drawReflection(c, box,
+                        carAlpha * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))));
             HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
         }
     }

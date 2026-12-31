@@ -39,6 +39,28 @@ final class HeroArt {
 
     static final float COMP_H = 1.36f;
 
+    /** Johal's own pre-made reflection layer (31 Dec 2026), keyed
+        from white; replaces the generated mirror, which he called
+        pretty bad. Same source canvas as the car cutout, so the
+        geometry below is exact, not eyeballed. */
+    private static Bitmap reflBmp;
+    static void setReflection(Bitmap b) { if (b != null && b != reflBmp) { reflBmp = b; cachedPlain = null; } }
+    // Reflection trim vs car trim in the shared 1179x664 canvas:
+    // car x258 y121 w684 h416; reflection x250 y441 w701 h217.
+    static final float REFL_DX = -8f / 684f, REFL_DY = 320f / 416f;
+    static final float REFL_W = 701f / 684f, REFL_H = 217f / 416f;
+    private static final RectF REFL_DST = new RectF();
+    /** Draw Johal's reflection under a car box, scaling with it. */
+    static void drawReflection(Canvas c, RectF box, float alpha) {
+        if (reflBmp == null || alpha <= 0.01f) return;
+        float w = box.width(), h = box.height();
+        REFL_DST.set(box.left + REFL_DX * w, box.top + REFL_DY * h,
+                box.left + (REFL_DX + REFL_W) * w, box.top + (REFL_DY + REFL_H) * h);
+        PAINT.setAlpha(Math.round(255 * Math.min(1f, alpha)));
+        c.drawBitmap(reflBmp, null, REFL_DST, PAINT);
+        PAINT.setAlpha(255);
+    }
+
     private static Bitmap cachedPlain;
     private static Bitmap cachedFloor;
     private static Bitmap cachedFor;
@@ -147,10 +169,14 @@ final class HeroArt {
         c.restore();
         pool(c, paint, w * 0.46f, h * 0.975f, w * 0.50f, h * 0.082f, shadowColour(mode), shadow(mode, 132));
 
-        // Sheared reflection: mirror squashed toward the floor and
-        // sheared so both tyre contacts reflect onto themselves on
-        // the diagonal ground line. Subtle, fading downward.
-        reflection(c, car, w, h, paint, true, mode);
+        // Johal's pre-made reflection, exact shared-canvas geometry.
+        if (reflBmp != null) {
+            RectF rb = new RectF(REFL_DX * w, REFL_DY * h,
+                    (REFL_DX + REFL_W) * w, (REFL_DY + REFL_H) * h);
+            paint.setAlpha(mode == MODE_DARK ? 205 : 242);
+            c.drawBitmap(reflBmp, null, rb, paint);
+            paint.setAlpha(255);
+        } else reflection(c, car, w, h, paint, true, mode);
 
         // Contact patches last, darkest, directly under both tyres:
         // this is what makes the tyres visibly touch the ground.
