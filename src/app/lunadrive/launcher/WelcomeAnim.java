@@ -59,7 +59,7 @@ final class WelcomeAnim extends View {
     static final long REFL_START = 4500;     // reflection fades in only
     static final long REFL_END = 5150;       // after landing, at home
     static final long DUR = 5200;
-    static final long POP_START = 3800; // widgets pop as home settles (late glide)
+    static final long POP_START = 3500; // widget entrance runs in the late glide, done by landing (no blue blank)
 
     private final Bitmap car;
     private final boolean bundled;
@@ -373,15 +373,12 @@ final class WelcomeAnim extends View {
                         lerp(centreBox.right, homeBox.right, glide),
                         lerp(centreBox.bottom, homeBox.bottom, glide));
             }
-            // Car picture only until landed; floor+shadow+reflection
+            // Car picture only until landed; black contact shadow
             // ramp in together after arrival at home (never slide
             // with the car — Johal's rule).
             float floorAlpha = ease(seg(t, REFL_START, REFL_END));
-            // Centre reflection scales with the car, fades out as the
-            // glide starts (never slides); home reflection fades in
-            // only after landing via floorAlpha.
-            // Plate already carries its reflection; no overlay
-            // (double reflection looked like a blue blob).
+            // Home shadow fades in only after landing via
+            // floorAlpha (never slides with the car).
             HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
         }
         if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }

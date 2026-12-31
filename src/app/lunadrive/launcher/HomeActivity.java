@@ -416,7 +416,9 @@ public class HomeActivity extends Activity {
 
     private void hideWelcomeAnim() {
         boolean entranceArmed = popState == 1;
-        if (!entranceArmed) settleWidgetPop();
+        // Entrance already running (started in the late glide):
+        // let it finish — settling here snapped the cards in late.
+        if (!entranceArmed && popState != 2) settleWidgetPop();
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
         if (Welcome.hasPendingAnim()) holdCover(); else removeCover();
@@ -431,13 +433,15 @@ public class HomeActivity extends Activity {
     private void armWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 1;
-        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(Logic.POP_SLIDE_PX * grid.scale); }
+        for (View v : popCards) { v.setLayerType(View.LAYER_TYPE_HARDWARE, null); v.setAlpha(0f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(Logic.POP_SLIDE_PX * grid.scale); } // layers pre-render under the opaque ground: no stall at entrance
     }
 
     private void startWidgetPop() {
-        // No-op during the animation: the overlay hides the cards
-        // and hideWelcomeAnim settled/cancelled the pop, so Johal
-        // never saw it. Entrance starts at landing instead.
+        // Late glide (POP_START): ground is lifting, dashboard is
+        // pre-built underneath, cards fade/slide in as the car
+        // lands — no blue blank after the glide, no late pop
+        // (Johal video 665c65, 31 Dec 2026).
+        startWidgetPopNow(0);
     }
     private void startWidgetPopNow(long fromElapsed) {
         if (popState != 1 && !(popState == 2 && fromElapsed > 0)) return;
@@ -1006,11 +1010,9 @@ public class HomeActivity extends Activity {
             welcomeAnim.bringToFront();
         }
         gauge.driving(movingNow(DriveService.trip.mode == Logic.Trip.DRIVE, DriveService.kmh), false);
-        showCar();
-        showWeather();
-        showMedia();
-        showMute();
-        showAuto();
+        // Pre-built under the animation: no refresh stall mid-glide;
+        // landing/tick refreshes once the entrance settles.
+        if (welcomeAnim == null) { showCar(); showWeather(); showMedia(); showMute(); showAuto(); }
     }
 
     /** Half of the space Map has when it is alone. Returns the lower line. */
