@@ -389,18 +389,19 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             snapStyle = Logic.playerStyle(Store.prefs(MusicActivity.this).getInt("player style", Logic.PLAYER_GLASS));
             snapGold = Store.prefs(MusicActivity.this).getInt("theme", 1) == 0;
             snapMc = media.allowed ? media.current() : null;
-            String t = snapMc == null ? null : Media.displayTitle(snapMc);
+            Media.Meta meta = Media.meta(MusicActivity.this, snapMc); // one session, one read
+            String t = meta.title;
             snapTitle = t != null ? t : snapMc == null ? "Nothing playing"
                     : Apps.name(MusicActivity.this, snapMc.getPackageName());
             if (snapMc == null) snapArtist = "Play music in any app";
             else {
-                String a = Media.artist(snapMc);
+                String a = meta.artist;
                 String app = Apps.name(MusicActivity.this, snapMc.getPackageName());
                 snapArtist = a == null ? app : a + "  \u2022  " + app;
             }
-            snapArt = snapMc == null ? null : Media.art(MusicActivity.this, snapMc);
+            snapArt = meta.art;
             snapPlaying = Media.playingNow(MusicActivity.this, snapMc);
-            snapDur = snapMc == null ? 0 : Media.duration(snapMc);
+            snapDur = meta.duration;
             snapPos = snapMc == null ? 0 : Media.position(snapMc);
             snapPosAt = now;
             snapTitleShort = null; snapArtistShort = null; snapWaveTitle = null; // re-ellipsize once

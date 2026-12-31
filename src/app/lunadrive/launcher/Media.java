@@ -90,7 +90,7 @@ final class Media {
         if (changed && (musicActive || playing(m))) {
             metaAt.put(tok, android.os.SystemClock.elapsedRealtime());
             newest = tok;
-            if (tok.equals(cleanToken)) { cleanToken = null; cleanTitle = null; } // old name must not stick
+            if (tok.equals(cleanToken)) { cleanToken = null; cleanTitle = null; cleanArtist = null; cleanDur = -1; } // old name must not stick
             Diag.log("Media track-change poll pkg=" + m.getPackageName() + " title=" + clip(title(m)));
             onChange.run();
         }
@@ -179,7 +179,10 @@ final class Media {
         for (MediaController m : watched) {
             pollTrackChange(m, musicActive);
             if (playing(m) || (musicActive && title(m) != null && metaAt.containsKey(m.getSessionToken()))) {
-                if (m.getSessionToken().equals(newest)) return remember(m);
+                // Newest wins outright only while actually playing:
+                // a stale paused session must not beat the session
+                // really playing (mixed/wrong song name, 31 Dec).
+                if (playing(m) && m.getSessionToken().equals(newest)) return remember(m);
                 // Several sessions can claim playing (stale vendor
                 // session + real Bluetooth one): prefer a real
                 // song title, then freshest metadata — otherwise
@@ -211,45 +214,81 @@ final class Media {
 
     static String title(MediaController m) {
         MediaMetadata d = m.getMetadata();
-        if (d == null) return null;
+        return d == null ? null : titleOf(d);
+    }
+    private static String titleOf(MediaMetadata d) {
+        // Title fields only: subtitle/artist are never spliced in.
         return Logic.songTitle(
                 str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)),
-                str(d.getText(MediaMetadata.METADATA_KEY_TITLE)),
-                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
-                str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)));
+                str(d.getText(MediaMetadata.METADATA_KEY_TITLE)), null, null);
     }
-    // Last clean title per session: vendor fields flicker to a
-    // junk ID mid-track; keep showing the real name for that
-    // same session, never carry it to a different session.
+    // Last clean title, same session AND same artist/duration:
+    // vendor fields flicker to a junk ID mid-track, but a new
+    // track on the same session must never inherit the old name.
     private static MediaSession.Token cleanToken;
-    private static String cleanTitle;
-    /** Title for display: clean title, else last clean title of
-        the same session, else "Bluetooth Music" for Bluetooth
-        sessions (never the junk ID, never "Nothing playing"
-        while a session exists). Null only for non-Bluetooth
-        sessions with no clean title; callers fall back to app. */
-    static String displayTitle(MediaController m) {
-        if (m == null) return null;
-        String t = title(m);
-        if (t != null) { cleanToken = m.getSessionToken(); cleanTitle = t; return t; }
-        if (cleanTitle != null && m.getSessionToken().equals(cleanToken)) return cleanTitle;
-        String pkg = m.getPackageName();
-        if (pkg.contains("bt") || pkg.contains("bluetooth")) return "Bluetooth Music";
-        return null;
+    private static String cleanTitle, cleanArtist;
+    private static long cleanDur = -1;
+
+    /** One atomic metadata snapshot of ONE session (Johal 31 Dec:
+        merged "Turn Mlsone you love is gone"). Title, artist,
+        duration and art all come from a single getMetadata()
+        call on the single chosen controller, so a track change
+        mid-refresh can never mix the old song's fields with the
+        new song's. Callers must use this, not separate reads. */
+    static final class Meta {
+        String title, artist;
+        long duration;
+        android.graphics.Bitmap art;
     }
-    static String artist(MediaController m) {
-        MediaMetadata d = m.getMetadata();
-        if (d == null) return null;
-        // Validated candidates (v1.3.3: artist field held "96"):
-        // numeric/garbage artist is rejected, subtitle/writer/
-        // composer are fallbacks, title is never repeated.
-        return Logic.songArtist(title(m),
+    static Meta meta(Context ctx, MediaController m) { return meta(ctx, m, true); }
+    static Meta meta(Context ctx, MediaController m, boolean wantArt) {
+        Meta out = new Meta();
+        if (m == null) return out;
+        MediaMetadata d = m.getMetadata(); // the one and only read
+        if (d == null) return out;
+        String rawTitle = str(d.getText(MediaMetadata.METADATA_KEY_TITLE));
+        String rawDisplay = str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+        out.title = titleOf(d);
+        // Artist fields only, same metadata object.
+        out.artist = Logic.songArtist(out.title,
                 str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)),
-                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)),
-                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
-                str(d.getText(MediaMetadata.METADATA_KEY_WRITER)),
-                str(d.getText(MediaMetadata.METADATA_KEY_COMPOSER)));
+                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)));
+        long rawDur = d.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        PlaybackState ps = m.getPlaybackState();
+        long pos = ps == null ? 0 : Math.max(0, ps.getPosition());
+        out.duration = Logic.credibleDuration(rawDur, pos);
+        if (rawDur > 0 && out.duration == 0 && rawDur != lastBogusDur) {
+            lastBogusDur = rawDur;
+            Diag.log("Media bogus duration " + rawDur + "ms pos=" + pos
+                    + " pkg=" + m.getPackageName() + " title=" + clip(out.title));
+        }
+        if (wantArt) out.art = artOf(ctx, d); // home widget skips art decode
+        // Merged-field evidence: title fields disagreeing is the
+        // overlap signature; log raw once per distinct pair.
+        String pair = rawTitle + "|" + rawDisplay;
+        if (rawTitle != null && rawDisplay != null && !rawTitle.equals(rawDisplay)
+                && !pair.equals(lastTitlePair)) {
+            lastTitlePair = pair;
+            Diag.log("Media title fields differ pkg=" + m.getPackageName()
+                    + " title=" + clip(rawTitle) + " display=" + clip(rawDisplay)
+                    + " chose=" + clip(out.title));
+        }
+        if (out.title != null) {
+            cleanToken = m.getSessionToken(); cleanTitle = out.title;
+            cleanArtist = out.artist; cleanDur = rawDur;
+        } else if (cleanTitle != null && m.getSessionToken().equals(cleanToken)
+                && (out.artist == null || out.artist.equals(cleanArtist))
+                && (rawDur <= 0 || cleanDur <= 0 || rawDur == cleanDur)) {
+            out.title = cleanTitle; // junk flicker, same track only
+        } else {
+            String pkg = m.getPackageName();
+            if (pkg.contains("bt") || pkg.contains("bluetooth")) out.title = "Bluetooth Music";
+        }
+        return out;
     }
+    private static String lastTitlePair;
+    static String displayTitle(MediaController m) { return meta(null, m).title; }
+    static String artist(MediaController m) { return meta(null, m).artist; }
     private static String str(CharSequence t) { return t == null ? null : t.toString(); }
     private static String clip(String s) {
         return s == null ? "null" : s.length() > 80 ? s.substring(0, 80) + "…" : s;
@@ -260,7 +299,9 @@ final class Media {
     /** Album art if the session sends any (Bluetooth often does not). */
     static android.graphics.Bitmap art(MediaController m) { return art(null, m); }
     static android.graphics.Bitmap art(Context ctx, MediaController m) {
-        MediaMetadata d = m == null ? null : m.getMetadata();
+        return m == null ? null : meta(ctx, m).art;
+    }
+    private static android.graphics.Bitmap artOf(Context ctx, MediaMetadata d) {
         if (d == null) return null;
         android.graphics.Bitmap b = d.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_ART);
@@ -283,19 +324,7 @@ final class Media {
     }
 
     private static long lastBogusDur = -1;
-    static long duration(MediaController m) {
-        MediaMetadata d = m == null ? null : m.getMetadata();
-        long v = d == null ? 0 : d.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        PlaybackState s = m == null ? null : m.getPlaybackState();
-        long pos = s == null ? 0 : Math.max(0, s.getPosition());
-        long ok = Logic.credibleDuration(v, pos);
-        if (v > 0 && ok == 0 && v != lastBogusDur) {
-            lastBogusDur = v;
-            Diag.log("Media bogus duration " + v + "ms pos=" + pos
-                    + " pkg=" + m.getPackageName() + " title=" + clip(title(m)));
-        }
-        return ok;
-    }
+    static long duration(MediaController m) { return m == null ? 0 : meta(null, m).duration; }
 
     /** Position now, extrapolated from the last state update. */
     static long position(MediaController m) {

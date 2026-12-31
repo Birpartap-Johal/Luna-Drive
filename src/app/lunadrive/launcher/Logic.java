@@ -727,20 +727,52 @@ final class Logic {
         if (t.matches(".*\\][a-z].*")) score -= 3; // overlapped fields
         if (!t.matches(".*\\p{L}.*")) score -= 5;  // numeric only
         if (t.length() > 90) score -= 1;
+        // Overlapped-field fragment token ("Mlsone" in Johal's
+        // merged "Turn Mlsone you love is gone", 31 Dec): a word
+        // with a 3+ consonant run and few vowels is vendor buffer
+        // overlap, not a word. Legit names ("Schmidt", "Flynn")
+        // take one small penalty only, never rejection.
+        for (String w : t.split(" ")) {
+            String letters = w.replaceAll("[^\\p{L}]", "");
+            if (letters.length() < 5) continue;
+            int vowels = 0, run = 0, maxRun = 0;
+            for (char ch : letters.toLowerCase(Locale.ROOT).toCharArray()) {
+                if ("aeiou".indexOf(ch) >= 0) { vowels++; run = 0; }
+                else maxRun = Math.max(maxRun, ++run);
+            }
+            if (maxRun >= 3 && vowels * 3 < letters.length()) score -= 2;
+        }
         return score;
     }
-    static String songTitle(String display, String title, String subtitle, String artist) {
-        String[] raw = {title, display, subtitle, artist};
-        int[] bonus = {2, 1, 0, -2}; // real TITLE first, artist last resort
-        String best = null;
-        int bestScore = Integer.MIN_VALUE;
-        for (int i = 0; i < raw.length; i++) {
-            String t = i == 3 ? cleanArtist(raw[i]) : cleanSongText(raw[i]);
-            if (t == null || t.equals(best)) continue;
-            int score = songScore(t, bonus[i]);
-            if (score > bestScore) { best = t; bestScore = score; }
+    private static int commonAffix(String a, String b, boolean suffix) {
+        int n = Math.min(a.length(), b.length()), i = 0;
+        while (i < n) {
+            char x = suffix ? a.charAt(a.length() - 1 - i) : a.charAt(i);
+            char y = suffix ? b.charAt(b.length() - 1 - i) : b.charAt(i);
+            if (Character.toLowerCase(x) != Character.toLowerCase(y)) break;
+            i++;
         }
-        return best;
+        return i;
+    }
+    /** Title from ONE session's title fields only (Johal 31 Dec:
+        "Turn Mlsone you love is gone" for "Someone you love is
+        gone" — fields/sessions were being mixed). Subtitle and
+        artist are NEVER title candidates. When TITLE and
+        DISPLAY_TITLE disagree and one is the other with a junk
+        prefix/suffix glued on (long shared suffix/prefix, the
+        vendor overlap signature), the shorter clean field wins
+        whole — fields are chosen, never merged or spliced. */
+    static String songTitle(String display, String title, String subtitle, String artist) {
+        String t = cleanSongText(title), d = cleanSongText(display);
+        if (t == null) return d;
+        if (d == null || t.equalsIgnoreCase(d)) return t;
+        String shorter = t.length() <= d.length() ? t : d;
+        String longer = shorter == t ? d : t;
+        int shared = Math.max(commonAffix(t, d, true), commonAffix(t, d, false));
+        if (shared >= 12 && shared * 2 >= shorter.length()) return shorter;
+        // No overlap signature: real TITLE wins unless it is
+        // clearly the garbled field and DISPLAY_TITLE is clean.
+        return songScore(d, 1) > songScore(t, 2) + 2 ? d : t;
     }
     /** First valid artist candidate that is not the title.
         Subtitle often reads "Artist • Album": take the artist part. */

@@ -479,8 +479,8 @@ public class LogicTest {
     @Test public void songTitleCleaning() {
         assertEquals("LOA", Logic.songTitle("LOA", null, null, null));
         assertEquals("Real Song", Logic.songTitle("Bluetooth", "Real Song", null, null));
-        assertEquals("Real Song", Logic.songTitle("Unknown", "", "Real Song", null));
-        assertEquals("Artist Name", Logic.songTitle(null, null, null, "Artist Name"));
+        assertEquals(null, Logic.songTitle("Unknown", "", "Real Song", null)); // subtitle never a title (no field mixing)
+        assertEquals(null, Logic.songTitle(null, null, null, "Artist Name")); // artist never a title
         assertEquals(null, Logic.songTitle("Bluetooth", "unknown", "", null));
         assertEquals("ਪੰਜਾਬੀ ਗਾਣਾ", Logic.cleanSongText("  ਪੰਜਾਬੀ   ਗਾਣਾ "));
         assertEquals(null, Logic.cleanSongText(" \u200B "));
@@ -508,6 +508,16 @@ public class LogicTest {
         assertEquals("7 Years", Logic.cleanSongText("7 Years"));
         assertEquals("LOA", Logic.cleanSongText("LOA"));
         assertEquals(null, Logic.cleanArtist("fMP104717"));
+        // Johal 31 Dec merged title: one field had the previous
+        // song glued onto this one. The clean field wins whole,
+        // whichever field it is; fields are never spliced.
+        assertEquals("Someone you love is gone", Logic.songTitle(
+                "Someone you love is gone", "Turn Mlsone you love is gone", null, null));
+        assertEquals("Someone you love is gone", Logic.songTitle(
+                "Turn Mlsone you love is gone", "Someone you love is gone", null, null));
+        // Legit differing fields with no overlap: TITLE wins.
+        assertEquals("Real Song (Remix)", Logic.songTitle(
+                "Real Song", "Real Song (Remix)", null, null));
     }
 
     @Test public void credibleDuration() {

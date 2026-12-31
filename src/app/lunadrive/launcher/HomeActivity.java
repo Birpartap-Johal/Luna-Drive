@@ -1161,8 +1161,9 @@ public class HomeActivity extends Activity {
             set(song, "Nothing playing");
             set(songState, media.lastApp().isEmpty() ? "Play music in any app" : "Play opens " + Apps.name(this, media.lastApp()));
         } else {
-            String title = Media.displayTitle(m), app = Apps.name(this, m.getPackageName());
-            String artist = Media.artist(m);
+            Media.Meta meta = Media.meta(this, m, false); // one session, one read, no field mixing
+            String title = meta.title, app = Apps.name(this, m.getPackageName());
+            String artist = meta.artist;
             set(song, title == null ? app : title);
             set(songState, (artist != null ? artist + " \u2022 " : "")
                     + (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
