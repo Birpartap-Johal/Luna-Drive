@@ -528,6 +528,26 @@ public class LogicTest {
         assertEquals(0, Logic.credibleDuration(180000, 200000)); // pos past end
         assertEquals(180000, Logic.credibleDuration(180000, 60000));
         assertEquals(30000, Logic.credibleDuration(30000, 0));
+        // Johal 31 Dec: seconds-reporting vendor stack. 213s song
+        // as raw 213 was rejected, duration 0, seek never fired.
+        assertEquals(213000, Logic.credibleDuration(213, 45));
+        assertEquals(213000, Logic.credibleDuration(213, 0));
+        assertEquals(0, Logic.credibleDuration(13, 13)); // still bogus short
+        assertEquals(45000, Logic.normalizePosition(45, 213));
+        assertEquals(45000, Logic.normalizePosition(45000, 213000)); // ms passthrough
+        assertEquals(0, Logic.normalizePosition(-1, 213));
+    }
+    @Test public void anchoredPositionNoLoop() {
+        // Frozen vendor raw at 45s, playing: display clock runs
+        // from the anchor, never resets to 45s (the 1s loop).
+        assertEquals(46000, Logic.anchoredPosition(45000, 1000, 45000, false, true, 2000, 213000));
+        assertEquals(47000, Logic.anchoredPosition(45000, 1000, 45000, false, true, 3000, 213000));
+        // Vendor changed (seek/track): re-anchor to vendor truth.
+        assertEquals(90000, Logic.anchoredPosition(45000, 1000, 90000, true, true, 3000, 213000));
+        // Paused: display freezes.
+        assertEquals(45000, Logic.anchoredPosition(45000, 1000, 45000, false, false, 9000, 213000));
+        // Capped at duration.
+        assertEquals(213000, Logic.anchoredPosition(212000, 1000, 212000, false, true, 9000, 213000));
     }
     @Test public void trackChangedPoll() {
         assertTrue(Logic.trackChanged("a|a|x|180000", "Nimbus|Nimbus|y|200000"));

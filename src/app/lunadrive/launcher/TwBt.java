@@ -219,8 +219,12 @@ final class TwBt {
             List<?> devices = (List<?>) connected.invoke(a2dpSink);
             if (devices == null || devices.isEmpty()) return false;
             Method send = a2dpSink.getClass().getMethod("sendMediaKeyEvent", BluetoothDevice.class, KeyEvent.class);
+            long now = android.os.SystemClock.uptimeMillis();
             for (Object d : devices)
-                send.invoke(a2dpSink, d, new KeyEvent(down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, key));
+                // Real event times: zero-time KeyEvents are ignored
+                // by some AVRCP stacks (seek holds never landed).
+                send.invoke(a2dpSink, d, new KeyEvent(now, now,
+                        down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, key, 0));
             return true;
         } catch (Throwable t) { return false; }
     }

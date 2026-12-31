@@ -25,7 +25,8 @@ final class Media {
     /** False until notification access is allowed; the buttons then work as plain media keys. */
     boolean allowed;
 
-    Media(Context c, Runnable onChange) { this.c = c; this.onChange = onChange; }
+    private static Context appCtx;
+    Media(Context c, Runnable onChange) { this.c = c; this.onChange = onChange; appCtx = c.getApplicationContext(); }
 
     private final MediaSessionManager.OnActiveSessionsChangedListener changed = this::watch;
 
@@ -326,18 +327,71 @@ final class Media {
     private static long lastBogusDur = -1;
     static long duration(MediaController m) { return m == null ? 0 : meta(null, m).duration; }
 
-    /** Position now, extrapolated from the last state update. */
-    static long position(MediaController m) {
+    /** Vendor raw position in ms (seconds-reporting stacks
+        normalized), extrapolated by playback speed when the
+        vendor gives one. This is evidence, not display: it can
+        sit frozen for a whole track on stale-PAUSED Bluetooth
+        sessions while the song audibly plays. */
+    static long rawPosition(MediaController m) {
         PlaybackState s = m == null ? null : m.getPlaybackState();
         if (s == null || s.getPosition() < 0) return 0;
-        long pos = s.getPosition();
-        if (playing(m) && s.getLastPositionUpdateTime() > 0) {
+        MediaMetadata d = m.getMetadata();
+        long rawDur = d == null ? 0 : d.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        long pos = Logic.normalizePosition(s.getPosition(), rawDur);
+        if (s.getPlaybackSpeed() > 0 && s.getLastPositionUpdateTime() > 0) {
             long elapsed = android.os.SystemClock.elapsedRealtime() - s.getLastPositionUpdateTime();
-            pos += (long) (elapsed * s.getPlaybackSpeed());
+            if (elapsed > 0 && elapsed < 3600000) pos += (long) (elapsed * s.getPlaybackSpeed());
         }
         long dur = duration(m);
         return dur > 0 ? Math.min(pos, dur) : Math.max(0, pos);
     }
+
+    // Display anchor (Johal 31 Dec: timeline looped inside one
+    // second, wrong timing). The vendor raw position froze
+    // while state said PAUSED, snapshot extrapolation added
+    // ~1s, next snapshot reset to the frozen value. Now: a
+    // changed vendor value re-anchors; a frozen one lets our
+    // own clock run while music is audibly playing.
+    private static MediaSession.Token anchorToken;
+    private static long anchorPos = -1, anchorAt, anchorLastRaw = -1;
+    private static boolean anchorWasPlaying;
+    static synchronized long position(MediaController m) {
+        if (m == null) return 0;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long raw = rawPosition(m);
+        PlaybackState s = m.getPlaybackState();
+        boolean audible = playing(m) || (s != null && s.getPlaybackSpeed() > 0)
+                || (appCtx != null && appCtx.getSystemService(AudioManager.class).isMusicActive());
+        MediaSession.Token tok = m.getSessionToken();
+        boolean same = tok != null && tok.equals(anchorToken) && anchorPos >= 0;
+        boolean vendorChanged = !same || raw != anchorLastRaw;
+        if (!same) { anchorToken = tok; anchorPos = raw; anchorAt = now; }
+        else if (vendorChanged) { anchorPos = raw; anchorAt = now; }
+        else if (audible && !anchorWasPlaying) {
+            // Resume after pause: displayed position froze at
+            // anchorPos; restart our clock from now, no jump.
+            anchorAt = now;
+        }
+        long pos = Logic.anchoredPosition(anchorPos, anchorAt, raw,
+                vendorChanged, audible, now, duration(m));
+        if (!audible) { anchorPos = pos; anchorAt = now; } // freeze display while paused
+        anchorLastRaw = raw;
+        anchorWasPlaying = audible;
+        return pos;
+    }
+    /** Optimistic seek anchor: timeline jumps to the target at
+        once; if the vendor later reports a changed raw value
+        elsewhere (seek ignored), position() snaps back to
+        vendor truth. Verify uses raw evidence, never this. */
+    static synchronized void noteSeek(MediaController m, long targetMs) {
+        if (m == null) return;
+        anchorToken = m.getSessionToken();
+        anchorPos = Math.max(0, targetMs);
+        anchorAt = android.os.SystemClock.elapsedRealtime();
+        anchorLastRaw = rawPosition(m);
+        anchorWasPlaying = true;
+    }
+    static synchronized void clearAnchor() { anchorPos = -1; anchorLastRaw = -1; anchorToken = null; }
 
     /** Seek working, not removed (Johal 31 Dec, still failing
         v1.6.1): routes in sequence, verifying position moved
@@ -354,19 +408,23 @@ final class Media {
         if (m == null) return;
         int seq = ++seekSeq;
         long before = position(m);
-        Diag.log("seek target=" + targetMs + " before=" + before
+        Diag.log("seek target=" + targetMs + " before=" + before + " raw=" + rawPosition(m)
+                + " dur=" + duration(m)
                 + " advertised=" + can(m, PlaybackState.ACTION_SEEK_TO) + " pkg=" + m.getPackageName());
         try { m.getTransportControls().seekTo(targetMs); } catch (Throwable ignored) {}
+        noteSeek(m, targetMs); // timeline jumps now; verify below uses raw vendor evidence
         main.postDelayed(() -> seekVerify(m, targetMs, before, 1, seq), 1200);
     }
     private void seekVerify(MediaController m, long target, long before, int route, int seq) {
         if (seq != seekSeq) return;
-        long now = position(m);
+        long now = rawPosition(m); // vendor evidence only: display anchor is optimistic
         boolean landed = Logic.seekLanded(before, now, target);
-        Diag.log("seek route" + route + " pos=" + now + " target=" + target + " landed=" + landed);
-        if (landed || route >= 5) { onChange.run(); return; }
-        int key = target > now ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
-        long hold = Logic.seekHoldMs(target - now);
+        Diag.log("seek route" + route + " rawPos=" + now + " target=" + target + " landed=" + landed);
+        if (landed) { noteSeek(m, Math.max(now, target - 1000)); onChange.run(); return; }
+        if (route >= 5) { clearAnchor(); onChange.run(); return; } // all routes failed: back to vendor truth
+        long shown = position(m);
+        int key = target > shown ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
+        long hold = Logic.seekHoldMs(target - shown);
         if (route == 1) {
             // Transport scan: fastForward/rewind starts scanning;
             // play/pause-state restore stops it at the hold end.

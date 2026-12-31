@@ -779,6 +779,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 if (dur <= 0) dur = snapDur; // vendor duration flickers bogus; snapshot had it
                 if (m != null && dur > 0) {
                     media.seekTo(m, (long) (Logic.seekFraction(seekTouchX, tlX0, tlX1) * dur));
+                    snapshotDirty = true; // timeline jumps to target at once
                 }
                 seekTouchX = -1;
                 showControls();

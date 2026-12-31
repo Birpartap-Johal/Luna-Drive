@@ -700,9 +700,43 @@ final class Logic {
         return oldPos > 20000 && newPos >= 0 && newPos < 5000;
     }
     static long credibleDuration(long durMs, long posMs) {
+        // Vendor AVRCP stacks report duration (and position) in
+        // SECONDS, not ms (Johal 31 Dec: timeline wrong/looping,
+        // seek dead — a 213s song arrived as "213", was rejected
+        // as bogus, duration stayed 0 and seek never fired).
+        // A raw duration of 30..7200 with position inside it is
+        // seconds; convert. Genuine ms durations are >=30000.
+        if (durMs >= 30 && durMs <= 7200 && posMs >= 0 && posMs <= durMs + 10)
+            return durMs * 1000;
         if (durMs < 30000) return 0;
         if (posMs > durMs + 1500) return 0;
         return durMs;
+    }
+    /** Position in ms, converting the seconds-reporting vendor
+        stack above (position and duration arrive in the same
+        unit). Milliseconds pass through unchanged. */
+    static long normalizePosition(long rawPos, long rawDur) {
+        if (rawPos < 0) return 0;
+        if (rawDur >= 30 && rawDur <= 7200 && rawPos <= rawDur + 10)
+            return rawPos * 1000;
+        return rawPos;
+    }
+    /** Displayed position when the vendor raw position is frozen
+        (stale PAUSED Bluetooth session): keep our own clock
+        anchored at the last credible vendor value instead of
+        resetting to the frozen value every snapshot — that
+        reset looped the timeline inside one second (Johal
+        31 Dec). A changed vendor value (seek/track change/
+        credible advance) re-anchors; paused freezes display. */
+    static long anchoredPosition(long anchorPos, long anchorAt, long vendorPos,
+                                 boolean vendorChanged, boolean playing,
+                                 long now, long durMs) {
+        long pos;
+        if (vendorChanged || anchorPos < 0) pos = vendorPos;
+        else if (playing) pos = Math.max(anchorPos + Math.max(0, now - anchorAt), vendorPos);
+        else pos = anchorPos;
+        if (pos < 0) pos = 0;
+        return durMs > 0 ? Math.min(pos, durMs) : pos;
     }
     /** Artist must contain a letter: "96" (track/year shifted
         into the artist field, Johal photo) is not an artist. */
