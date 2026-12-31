@@ -12,6 +12,9 @@
     <uses-permission android:name="fuellog.mileage.permission.READ_CAR" />
     <!-- For newer versions of Luna Drive and for Open Headunit, and only after a tap. Android asks again before it installs. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Music player visualizer only: Android gates reading the music output behind this. Nothing is recorded. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- Which other apps may be looked up: those with an icon, maps, voices, and Fuel log. -->
@@ -46,6 +49,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".MusicActivity" android:exported="false" android:launchMode="singleTop"
+            android:excludeFromRecents="true" android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale" />
         <!-- Follows speed and distance while a map or a video is in front. -->
         <service android:name=".DriveService" android:exported="false" android:foregroundServiceType="location" />
         <!-- Ignition on / reboot: come to the front without waiting for a button press. -->

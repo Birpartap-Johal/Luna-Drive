@@ -177,6 +177,42 @@ final class Media {
 
     static boolean can(MediaController m, long action) { return m != null && m.getPlaybackState() != null && (m.getPlaybackState().getActions() & action) != 0; }
 
+    /** Album art if the session sends any (Bluetooth often does not). */
+    static android.graphics.Bitmap art(MediaController m) {
+        MediaMetadata d = m == null ? null : m.getMetadata();
+        if (d == null) return null;
+        android.graphics.Bitmap b = d.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+        if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_ART);
+        if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+        return b;
+    }
+
+    static long duration(MediaController m) {
+        MediaMetadata d = m == null ? null : m.getMetadata();
+        long v = d == null ? 0 : d.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        return v > 0 ? v : 0;
+    }
+
+    /** Position now, extrapolated from the last state update. */
+    static long position(MediaController m) {
+        PlaybackState s = m == null ? null : m.getPlaybackState();
+        if (s == null || s.getPosition() < 0) return 0;
+        long pos = s.getPosition();
+        if (playing(m) && s.getLastPositionUpdateTime() > 0) {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - s.getLastPositionUpdateTime();
+            pos += (long) (elapsed * s.getPlaybackSpeed());
+        }
+        long dur = duration(m);
+        return dur > 0 ? Math.min(pos, dur) : Math.max(0, pos);
+    }
+
+    /** Seek only when the session advertises it; false otherwise. */
+    static boolean seek(MediaController m, long ms) {
+        if (!can(m, PlaybackState.ACTION_SEEK_TO)) return false;
+        m.getTransportControls().seekTo(ms);
+        return true;
+    }
+
     // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----
     // Johal's display shows the iPhone song ("LOA / Paused in Bluetooth") with prev/next
     // dimmed (no skip actions advertised) and play doing nothing. v1 only sent a

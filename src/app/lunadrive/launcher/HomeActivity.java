@@ -1299,8 +1299,10 @@ public class HomeActivity extends Activity {
             allowSongs();
             return;
         }
-        MediaController m = media.current();
-        openApp(m == null ? media.lastApp() : m.getPackageName());
+        // Johal, 31 Dec 2026: tapping the music widget opens Luna's
+        // own full-screen player; the widget buttons still control
+        // playback directly.
+        go(new Intent(this, MusicActivity.class));
     }
 
     private void openApp(String pkg) {
@@ -1587,8 +1589,16 @@ public class HomeActivity extends Activity {
         final int shapeShown = shape;
         setting(list, "Your car", "Shape and colour, or your own picture", shapeShown == -1 ? "Your picture" : shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
 
-        // ---- Driving ----
+        // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);
+        int playerStyle = Logic.playerStyle(Store.prefs(this).getInt("player style", Logic.PLAYER_GLASS));
+        setting(list, "Player style", "Tap the music widget to open the player", Logic.PLAYER_STYLES[playerStyle], () -> {
+            Store.prefs(this).edit().putInt("player style", Logic.nextPlayerStyle(playerStyle)).apply();
+            openSettings();
+        });
+
+        // ---- Driving ----
+        section(list, Logic.SETTINGS_SECTIONS[3]);
         setting(list, "Units", "Fuel log itself always uses km, litres and kg", Logic.UNITS[Logic.units], () -> {
             Logic.units = (Logic.units + 1) % Logic.UNITS.length;
             int oldLimit = speedLimit();
@@ -1621,7 +1631,7 @@ public class HomeActivity extends Activity {
         setting(list, "Trip history", "Each drive: when, how long, how far", "Open", this::openTripHistory);
 
         // ---- System ----
-        section(list, Logic.SETTINGS_SECTIONS[3]);
+        section(list, Logic.SETTINGS_SECTIONS[4]);
         setting(list, "Location", "For speed, distance and local weather", located() ? "On" : "Allow", () -> {
             asked = SystemClock.elapsedRealtime();
             if (!located()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);

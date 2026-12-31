@@ -706,7 +706,28 @@ final class Logic {
         scattered among unrelated rows; they now sit together under
         Welcome intro, first, where Johal looks for them). */
     static final String[] SETTINGS_SECTIONS = {
-            "Welcome intro", "Appearance", "Driving", "System" };
+            "Welcome intro", "Appearance", "Music", "Driving", "System" };
+
+    // ---- Music player styles (Johal, 31 Dec 2026) ----
+    static final int PLAYER_GLASS = 0, PLAYER_WAVES = 1;
+    static final String[] PLAYER_STYLES = {"Minimal glass", "Music waves"};
+    static int playerStyle(int saved) { return saved == PLAYER_WAVES ? PLAYER_WAVES : PLAYER_GLASS; }
+    static int nextPlayerStyle(int cur) {
+        return playerStyle(cur) == PLAYER_WAVES ? PLAYER_GLASS : PLAYER_WAVES;
+    }
+    /** Controls fade after this long untouched; a tap wakes them. */
+    static final long PLAYER_HIDE_MS = 5000;
+
+    static String fmtTime(long ms) {
+        if (ms < 0) ms = 0;
+        long s = ms / 1000;
+        return (s / 60) + ":" + String.format(java.util.Locale.ROOT, "%02d", s % 60);
+    }
+
+    static float seekFraction(float x, float x0, float x1) {
+        if (x1 <= x0) return 0f;
+        return Math.max(0f, Math.min(1f, (x - x0) / (x1 - x0)));
+    }
 
     // ---- Entrance + widget pop (v1.2.6, bouncy animation only;
     // sound/text unchanged per Johal) ----

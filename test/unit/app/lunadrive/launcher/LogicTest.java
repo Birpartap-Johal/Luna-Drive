@@ -383,8 +383,9 @@ public class LogicTest {
     @Test public void settingsSectionsGrouped() {
         assertEquals("Welcome intro", Logic.SETTINGS_SECTIONS[0]);
         assertEquals("Appearance", Logic.SETTINGS_SECTIONS[1]);
-        assertEquals("Driving", Logic.SETTINGS_SECTIONS[2]);
-        assertEquals("System", Logic.SETTINGS_SECTIONS[3]);
+        assertEquals("Music", Logic.SETTINGS_SECTIONS[2]);
+        assertEquals("Driving", Logic.SETTINGS_SECTIONS[3]);
+        assertEquals("System", Logic.SETTINGS_SECTIONS[4]);
     }
 
     @Test public void widgetPopStagger() {
@@ -511,5 +512,22 @@ public class LogicTest {
         assertEquals("Diljit Dosanjh", Logic.cleanArtist("Diljit Dosanjh"));
         assertEquals("Real Artist", Logic.songArtist("Real Song", "96", null, "Real Artist • Album"));
         assertEquals(null, Logic.songArtist("Real Song", "96", "Real Song", null));
+    }
+
+    @Test public void playerStyleSetting() {
+        assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(Logic.PLAYER_GLASS));
+        assertEquals(Logic.PLAYER_WAVES, Logic.playerStyle(Logic.PLAYER_WAVES));
+        assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(99));
+        assertEquals(Logic.PLAYER_WAVES, Logic.nextPlayerStyle(Logic.PLAYER_GLASS));
+        assertEquals(Logic.PLAYER_GLASS, Logic.nextPlayerStyle(Logic.PLAYER_WAVES));
+        assertEquals("Minimal glass", Logic.PLAYER_STYLES[Logic.PLAYER_GLASS]);
+        assertEquals("Music waves", Logic.PLAYER_STYLES[Logic.PLAYER_WAVES]);
+        assertEquals(5000, Logic.PLAYER_HIDE_MS);
+        assertEquals("0:00", Logic.fmtTime(0));
+        assertEquals("1:24", Logic.fmtTime(84000));
+        assertEquals("3:31", Logic.fmtTime(211000));
+        assertEquals(0f, Logic.seekFraction(100, 250, 1030), 0.001f);
+        assertEquals(0.5f, Logic.seekFraction(640, 250, 1030), 0.001f);
+        assertEquals(1f, Logic.seekFraction(2000, 250, 1030), 0.001f);
     }
 }
