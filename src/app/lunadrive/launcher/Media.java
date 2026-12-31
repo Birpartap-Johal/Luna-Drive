@@ -43,7 +43,7 @@ final class Media {
     }
 
     void stop() {
-        pressSeq++; // pending route fallbacks must not fire off-screen
+        pressSeq++; seekSeq++; // pending route fallbacks must not fire off-screen
         main.removeCallbacksAndMessages(null);
         if (listening) c.getSystemService(MediaSessionManager.class).removeOnActiveSessionsChangedListener(changed);
         listening = false;
@@ -310,47 +310,86 @@ final class Media {
         return dur > 0 ? Math.min(pos, dur) : Math.max(0, pos);
     }
 
-    /** Seek working, not removed (Johal 31 Dec): vendor Bluetooth
-        sessions often don't advertise ACTION_SEEK_TO yet honour
-        transport seekTo (AVRCP absolute position). Routes in
-        sequence, verifying position actually moved toward the
-        target before trying the next, so no double-seek:
-        1 transport seekTo (always, advertised or not)
-        2 FF/REW hold via session button + A2DP sink (AVRCP)
-        3 FF/REW hold via system media key
-        No toast ever; Diag records which route landed. */
+    /** Seek working, not removed (Johal 31 Dec, still failing
+        v1.6.1): routes in sequence, verifying position moved
+        toward target before trying the next, correction passes
+        for scan overshoot/undershoot, no toast ever:
+        1 transport seekTo (AVRCP absolute, advertised or not)
+        2 transport fastForward/rewind scan, stopped at hold end
+        3 session-button + A2DP FF/REW hold with repeat events
+          (a single DOWN is ignored by some AVRCP stacks)
+        4 system media-key FF/REW hold with repeats
+        Diag records which route landed. */
+    private int seekSeq;
     void seekTo(MediaController m, long targetMs) {
         if (m == null) return;
+        int seq = ++seekSeq;
         long before = position(m);
         Diag.log("seek target=" + targetMs + " before=" + before
                 + " advertised=" + can(m, PlaybackState.ACTION_SEEK_TO) + " pkg=" + m.getPackageName());
         try { m.getTransportControls().seekTo(targetMs); } catch (Throwable ignored) {}
-        main.postDelayed(() -> seekVerify(m, targetMs, before, 1), 1400);
+        main.postDelayed(() -> seekVerify(m, targetMs, before, 1, seq), 1200);
     }
-    private void seekVerify(MediaController m, long target, long before, int route) {
+    private void seekVerify(MediaController m, long target, long before, int route, int seq) {
+        if (seq != seekSeq) return;
         long now = position(m);
-        boolean landed = Math.abs(now - target) < Math.abs(before - target) - 3000
-                || Math.abs(now - target) < 6000;
+        boolean landed = Logic.seekLanded(before, now, target);
         Diag.log("seek route" + route + " pos=" + now + " target=" + target + " landed=" + landed);
-        if (landed || route >= 3) { onChange.run(); return; }
+        if (landed || route >= 5) { onChange.run(); return; }
         int key = target > now ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
-        long hold = Math.max(400, Math.min(4000, Math.abs(target - now) / 12));
+        long hold = Logic.seekHoldMs(target - now);
         if (route == 1) {
-            m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
-            TwBt.get(c).a2dpKeyDown(key, true);
+            // Transport scan: fastForward/rewind starts scanning;
+            // play/pause-state restore stops it at the hold end.
+            try {
+                if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) m.getTransportControls().fastForward();
+                else m.getTransportControls().rewind();
+            } catch (Throwable ignored) {}
             main.postDelayed(() -> {
-                m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
-                TwBt.get(c).a2dpKeyDown(key, false);
-                main.postDelayed(() -> seekVerify(m, target, before, 2), 900);
+                try { if (playingNow(c, m)) m.getTransportControls().play(); } catch (Throwable ignored) {}
+                main.postDelayed(() -> seekVerify(m, target, before, 2, seq), 800);
             }, hold);
+        } else if (route <= 3) {
+            // Session + A2DP hold, with repeats; route 3 is a
+            // correction pass for whatever distance remains.
+            holdKey(m, key, hold, true, seq,
+                    () -> main.postDelayed(() -> seekVerify(m, target, before, route + 1, seq), 800));
         } else {
-            AudioManager a = c.getSystemService(AudioManager.class);
-            a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
-            main.postDelayed(() -> {
-                a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
-                main.postDelayed(() -> seekVerify(m, target, before, 3), 900);
-            }, hold);
+            holdKey(m, key, hold, false, seq,
+                    () -> main.postDelayed(() -> seekVerify(m, target, before, 5, seq), 800));
         }
+    }
+    /** Hold FF/REW: DOWN, repeat events every 500ms (AVRCP
+        stacks that ignore a lone DOWN honour repeats), UP. */
+    private void holdKey(MediaController m, int key, long hold, boolean session, int seq, Runnable after) {
+        long t0 = android.os.SystemClock.uptimeMillis();
+        java.util.function.IntConsumer send = repeat -> {
+            KeyEvent e = new KeyEvent(t0, android.os.SystemClock.uptimeMillis(),
+                    KeyEvent.ACTION_DOWN, key, repeat);
+            if (session) {
+                m.dispatchMediaButtonEvent(e);
+                TwBt.get(c).a2dpKeyDown(key, true);
+            } else {
+                c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(e);
+            }
+        };
+        send.accept(0);
+        int repeats = (int) (hold / 500);
+        for (int i = 1; i <= repeats; i++) {
+            int r = i;
+            main.postDelayed(() -> { if (seq == seekSeq) send.accept(r); }, i * 500L);
+        }
+        main.postDelayed(() -> {
+            KeyEvent up = new KeyEvent(t0, android.os.SystemClock.uptimeMillis(),
+                    KeyEvent.ACTION_UP, key, 0);
+            if (session) {
+                m.dispatchMediaButtonEvent(up);
+                TwBt.get(c).a2dpKeyDown(key, false);
+            } else {
+                c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(up);
+            }
+            after.run();
+        }, hold);
     }
 
     // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----

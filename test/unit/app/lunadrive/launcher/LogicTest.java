@@ -387,17 +387,15 @@ public class LogicTest {
         assertEquals("System", Logic.SETTINGS_SECTIONS[4]);
     }
 
-    @Test public void widgetPopStagger() {
-        // v1.5.9: fade-in + slide from right, staggered, after
-        // landing (bounce ran hidden under the overlay).
-        assertEquals(Logic.POP_SLIDE_PX, Logic.popSlidePx(0, 0), 0.001f);
-        assertEquals(0f, Logic.popAlpha(0, 0), 0.001f);
-        assertEquals(Logic.POP_SLIDE_PX, Logic.popSlidePx(100, 5), 0.001f); // not started
-        assertTrue(Logic.popSlidePx(300, 0) < Logic.POP_SLIDE_PX);
-        assertTrue(Logic.popAlpha(300, 0) > 0f && Logic.popAlpha(300, 0) < 1f);
-        long total = 5 * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
-        assertEquals(0f, Logic.popSlidePx(total, 5), 0.001f);
-        assertEquals(1f, Logic.popAlpha(total, 5), 0.001f);
+    @Test public void seekHoldAndLanded() {
+        assertEquals(400, Logic.seekHoldMs(1000));
+        assertEquals(1000, Logic.seekHoldMs(6000));
+        assertEquals(5000, Logic.seekHoldMs(120000));
+        assertEquals(1000, Logic.seekHoldMs(-6000));
+        assertTrue(Logic.seekLanded(0, 57000, 60000));
+        assertTrue(Logic.seekLanded(0, 45000, 60000)); // moved most of way
+        assertFalse(Logic.seekLanded(0, 2000, 60000));
+        assertFalse(Logic.seekLanded(60000, 58000, 0));
     }
 
     @Test public void visualizerSilenceAndBeatFallback() {
@@ -408,19 +406,6 @@ public class LogicTest {
         float bass = Logic.beatLevel(0, 120, 0, 72);
         float treble = Logic.beatLevel(0, 120, 71, 72);
         assertTrue(bass > treble && bass <= 1f && treble >= 0.05f);
-        assertTrue(Logic.popRisePx(0, 0) > 0 && Logic.popRisePx(Logic.POP_DUR_MS, 0) < 1f);
-    }
-
-    @Test public void carEntranceRiseScale() {
-        assertEquals(0.92f, Logic.entranceScale(0f), 0.001f);
-        assertEquals(1f, Logic.entranceScale(1f), 0.001f);
-        assertEquals(24f, Logic.entranceRisePx(0f), 0.001f);
-        assertEquals(0f, Logic.entranceRisePx(1f), 0.001f);
-        // Ease-out-back overshoots a touch, never wildly.
-        float peak = 0;
-        for (float v = 0; v <= 1; v += 0.01f) peak = Math.max(peak, Logic.easeOutBack(v));
-        assertTrue(peak > 1f && peak < 1.06f);
-        assertEquals(1f, Logic.easeOutBack(1f), 0.001f);
     }
 
     @Test public void badgeGlowPulseGentle() {
@@ -479,19 +464,6 @@ public class LogicTest {
         assertEquals(64, Logic.overspeedKmh(40, true));
         assertEquals(0, Logic.overspeedKmh(0, true));
         assertEquals(100, Logic.overspeedKmh(999, false));
-    }
-
-    @Test public void animationStyleSetting() {
-        // Default (no saved pref -> ANIM_BOUNCY passed by caller) and
-        // any corrupted value fall back to Bouncy; Current is exact 0.
-        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(Logic.ANIM_BOUNCY));
-        assertEquals(Logic.ANIM_CURRENT, Logic.animStyle(Logic.ANIM_CURRENT));
-        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(99));
-        assertEquals(Logic.ANIM_BOUNCY, Logic.animStyle(-1));
-        assertEquals(Logic.ANIM_CURRENT, Logic.nextAnimStyle(Logic.ANIM_BOUNCY));
-        assertEquals(Logic.ANIM_BOUNCY, Logic.nextAnimStyle(Logic.ANIM_CURRENT));
-        assertEquals("Current", Logic.ANIM_STYLES[Logic.ANIM_CURRENT]);
-        assertEquals("Bouncy", Logic.ANIM_STYLES[Logic.ANIM_BOUNCY]);
     }
 
     @Test public void songTitleCleaning() {

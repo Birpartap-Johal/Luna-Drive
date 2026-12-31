@@ -9,10 +9,8 @@ import android.graphics.Shader;
 
 /** The car picture as two pre-rendered layers of identical
     geometry: the plain car, and a soft black contact shadow
-    beneath it, plus a faded reflection rendered offline with
-    the premium stack (scikit-image column mirror about the
-    ground line, horizontal wet streaks only — no melting;
-    v1.6.3, Johal 31 Dec 2026).
+    beneath it. No reflection at all (Johal, 31 Dec 2026:
+    "Remove the reflection too. Just a black shadow").
     The car sits in perspective, so the shadow anchors to the
     diagonal tyre line (Logic.FRONT_TYRE / REAR_TYRE): an
     elongated perspective pool along that line, a soft underbody
@@ -29,14 +27,6 @@ final class HeroArt {
     private HeroArt() {}
 
     static final float COMP_H = 1.22f;
-
-    /** Baked reflection (premium-stack render_reflection.py):
-        canvas 634x254, top at 208/379 of car height, alpha peaks
-        ~97/255 at the contact line fading with depth. */
-    private static Bitmap reflBmp;
-    static void setReflection(Bitmap b) { if (b != null && b != reflBmp) { reflBmp = b; cachedPlain = null; } }
-    static final float REFL_DY = 208f / 379f, REFL_H = 254f / 379f;
-
 
     private static Bitmap cachedPlain;
     private static Bitmap cachedFloor;
@@ -113,7 +103,7 @@ final class HeroArt {
 
     /** Black contact shadow for the bundled Swift: perspective
         pool along the tyre line, soft underbody pool, tyre contact
-        patches, faded reflection between. No sheen. */
+        patches. Black shadow only, no reflection, no sheen. */
     private static void bundledFloor(Canvas c, Bitmap car, int w, int h,
                                      int floorColour, int mode, Paint paint) {
         float fx = (float) Logic.FRONT_TYRE_X * w, fy = (float) Logic.FRONT_TYRE_Y * h;
@@ -130,14 +120,6 @@ final class HeroArt {
         // Main soft pool under the body, underlining the whole car.
         pool(c, paint, w * 0.46f, h * 0.975f, w * 0.50f, h * 0.082f, shadowColour(mode), shadow(mode, 132));
         pool(c, paint, w * 0.48f, h * 0.99f, w * 0.42f, h * 0.055f, shadowColour(mode), shadow(mode, 110));
-
-        // Faded reflection over the shadow, under the contact patches.
-        if (reflBmp != null) {
-            RectF rb = new RectF(0, REFL_DY * h, w, (REFL_DY + REFL_H) * h);
-            paint.setAlpha(mode == MODE_DARK ? 190 : 255);
-            c.drawBitmap(reflBmp, null, rb, paint);
-            paint.setAlpha(255);
-        }
 
         // Contact patches last, darkest, directly under both tyres:
         // this is what makes the tyres visibly touch the ground.

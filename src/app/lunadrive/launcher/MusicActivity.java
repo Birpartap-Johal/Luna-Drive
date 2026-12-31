@@ -768,7 +768,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) pressed = 0;
             if (e.getAction() == MotionEvent.ACTION_UP && seekTouchX >= 0) {
                 MediaController m = controller();
+                if (m == null) m = snapMc;
                 long dur = m == null ? 0 : Media.duration(m);
+                if (dur <= 0) dur = snapDur; // vendor duration flickers bogus; snapshot had it
                 if (m != null && dur > 0) {
                     media.seekTo(m, (long) (Logic.seekFraction(seekTouchX, tlX0, tlX1) * dur));
                 }

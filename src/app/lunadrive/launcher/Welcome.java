@@ -536,7 +536,9 @@ final class Welcome {
                 MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
                         ? MediaPlayer.create(c, R.raw.chime) : null;
                 synchronized (this) {
-                    if (finished || audio != this) {
+                    if (finished || audio != this || musicStarted || chimeStarted) {
+                        // Logo already started fallback players:
+                        // these prepared copies must not linger.
                         if (b != null) b.release();
                         if (ch != null) ch.release();
                         return;
@@ -596,11 +598,19 @@ final class Welcome {
             // inert; finish() is idempotent.
             main.postDelayed(() -> { if (current(ep)) finish(); },
                     Logic.INTRO_MUSIC_FADE_AT_MS);
-            // Parallel: bed prepare must not delay the chime past
-            // the logo, nor the voice past the car.
-            new Thread(() -> { focus(); startBed(ep); }, "welcome-music").start();
+            // Music WITH the S logo, not late (Johal video
+            // 31 Dec): pre-prepared players start synchronously
+            // on the logo frame — start() is cheap, prepare was
+            // the slow part and already done at arm. Only an
+            // unprepared fallback goes off-main.
+            boolean bedReady;
+            synchronized (this) { bedReady = preparedBed != null; }
+            if (bedReady) startBed(ep);
+            else new Thread(() -> { focus(); startBed(ep); }, "welcome-music").start();
             if (sound != Logic.SOUND_CHIME_MUSIC) return;
-            new Thread(() -> {
+            boolean chimeReady;
+            synchronized (this) { chimeReady = preparedChime != null; }
+            Runnable startChime = () -> {
                 focus();
                 MediaPlayer ch;
                 synchronized (this) { ch = preparedChime; preparedChime = null; }
@@ -619,7 +629,9 @@ final class Welcome {
                     Diag.log("Welcome audio gen=" + gen + ": chime start");
                     ch.start();
                 }
-            }, "welcome-chime").start();
+            };
+            if (chimeReady) startChime.run();
+            else new Thread(startChime, "welcome-chime").start();
         }
         /** Start the bed (off-main), fading in to the chime-duck
             level; carShown() raises it under the voice. NOT
@@ -631,7 +643,9 @@ final class Welcome {
                 if (musicStarted || !current(ep) || !Logic.welcomeMusicPlays(voiceChoice)) return;
                 musicStarted = true;
             }
-            MediaPlayer b = MediaPlayer.create(c, R.raw.music_bed);
+            MediaPlayer b;
+            synchronized (this) { b = preparedBed; preparedBed = null; }
+            if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
             if (b == null) return;
             b.setLooping(false);
             b.setVolume(0f, 0f);

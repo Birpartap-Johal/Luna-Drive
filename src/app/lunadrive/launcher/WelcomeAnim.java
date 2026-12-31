@@ -39,9 +39,9 @@ import android.view.View;
     Logic.AnimClock capped per frame, so a main-thread stall
     (MediaPlayer prepare, dashboard rebuild) slows the animation
     instead of wall-clock-jumping past the glide.
-    v1.2.6 (bouncy animation only, sound unchanged): badge glow
-    bloom/pulse, car rises+scales into centre, widgets pop in
-    staggered as home settles (HomeActivity, POP_START). */
+    Badge glow bloom/pulse behind the S. Widgets are static:
+    bounce/entrance removed completely (Johal, 31 Dec 2026 —
+    it blacked the screen during the glide). */
 final class WelcomeAnim extends View {
     // Phase boundaries in ms from first draw. No dark hold.
     static final long LOGO_IN_END = 400;     // S fades in at once
@@ -59,14 +59,12 @@ final class WelcomeAnim extends View {
     static final long REFL_START = 4500;     // reflection fades in only
     static final long REFL_END = 5150;       // after landing, at home
     static final long DUR = 5200;
-    static final long POP_START = 3500; // widget entrance runs in the late glide, done by landing (no blue blank)
 
     private final Bitmap car;
     private final boolean bundled;
     private final int floorColour;
     private final int floorMode;
     private final int glowColour;
-    private final boolean bouncy; // false = Current (v1.2.5 exactly)
     private RectF homeBox;
     void setHomeBox(RectF b) { homeBox = b; }
     private final Runnable done;
@@ -75,8 +73,8 @@ final class WelcomeAnim extends View {
         carIn fires when the car starts fading in (welcome voice
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
-    Runnable firstFrame, carIn, popWidgets, glideStart;
-    private boolean carInFired, popFired, glideFired, firstFired;
+    Runnable firstFrame, carIn, glideStart;
+    private boolean carInFired, glideFired, firstFired;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -111,14 +109,13 @@ final class WelcomeAnim extends View {
     };
 
     WelcomeAnim(Context c, Bitmap car, boolean bundled, int floorColour, int floorMode,
-                int glowColour, boolean bouncy, RectF homeBox, Runnable done) {
+                int glowColour, RectF homeBox, Runnable done) {
         super(c);
         this.car = car;
         this.bundled = bundled;
         this.floorColour = floorColour;
         this.floorMode = floorMode;
         this.glowColour = glowColour;
-        this.bouncy = bouncy;
         this.homeBox = homeBox;
         this.done = done;
         setClickable(true);
@@ -205,7 +202,6 @@ final class WelcomeAnim extends View {
         groundPaint.setShader(null);
         if (bundled) {
             plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
-            HeroArt.setReflection(BitmapFactory.decodeResource(getResources(), R.drawable.hero_reflection));
         }
         if (car != null) {
             if (bundled && plateBmp != null) {
@@ -218,7 +214,7 @@ final class WelcomeAnim extends View {
                 float ps = Math.max(W / 1280f, H / 800f);
                 float px = (W - 1280f * ps) / 2f, py = (H - 800f * ps) / 2f;
                 plateDst.set(px, py, px + 1280f * ps, py + 800f * ps);
-                centreBox.set(px + 268f * ps, py + 164f * ps, px + 1034f * ps, py + 630f * ps); // Johal plate, car 7% smaller
+                centreBox.set(px + 268f * ps, py + 172f * ps, px + 1034f * ps, py + 630f * ps); // plate car box, cutout aspect exact (766/458=1.673): no squeeze-pop at crossfade
             } else fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
                     car.getWidth() / (float) car.getHeight());
             // Pre-render the car composite at centre size: the glide and
@@ -236,10 +232,10 @@ final class WelcomeAnim extends View {
             int lw = Math.max(2, Math.round(logoBox.width()));
             int lh = Math.max(2, Math.round(logoBox.height()));
             chromeS = Bitmap.createScaledBitmap(badge, lw, lh, true);
-            // Soft glow bloom behind the badge (bouncy feel, v1.2.6):
+            // Soft glow bloom behind the badge:
             // radial gradient pre-rendered once, theme-tinted.
             int gw = Math.round(lw * 2.3f), gh = Math.round(lh * 2.3f);
-            glowBmp = bouncy ? Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888) : null;
+            glowBmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
             if (glowBmp != null) {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             int gc = glowColour & 0x00FFFFFF;
@@ -284,10 +280,6 @@ final class WelcomeAnim extends View {
             carInFired = true;
             if (carIn != null) carIn.run(); // car starts fading in now
         }
-        if (bouncy && !popFired && t >= POP_START) {
-            popFired = true;
-            if (popWidgets != null) popWidgets.run();
-        }
         if (phaseAt[0] < 0) phaseAt[0] = wall - firstFrameWall;
         if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
         if (phaseAt[2] < 0 && t >= GLIDE_START) phaseAt[2] = wall - firstFrameWall;
@@ -314,7 +306,7 @@ final class WelcomeAnim extends View {
         // full brightening as car fades in; crossfades out on glide.
         if (plateBmp != null) {
             float pa = ease(seg(t, CAR_IN_START, CAR_IN_END))
-                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))); // plate fades in only after S gone; out early glide
+                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 1150))); // plate out over 1.15s of glide: no car pop
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
@@ -327,7 +319,7 @@ final class WelcomeAnim extends View {
         float logoAlpha = Math.min(ease(seg(t, 0, LOGO_IN_END)),
                 1 - ease(seg(t, LOGO_OUT_START, LOGO_OUT_END)));
         if (logoAlpha > 0.01f && chromeS != null) {
-            if (bouncy && glowBmp != null) {
+            if (glowBmp != null) {
                 float bloom = 0.82f + 0.18f * ease(seg(t, 0, 750));
                 float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
                 float cx = logoBox.centerX(), cy = logoBox.centerY();
@@ -352,21 +344,11 @@ final class WelcomeAnim extends View {
         // over it double-drew a mismatched ghost that popped when the
         // plate faded. Cutout crossfades in only as plate fades out.
         float carAlpha = plateBmp != null
-                ? ease(seg(t, GLIDE_START, GLIDE_START + 720))
+                ? ease(seg(t, GLIDE_START, GLIDE_START + 1150))
                 : ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
-            if ((!bouncy || plateBmp != null) && (glide <= 0 || homeBox == null)) {
-                box.set(centreBox); // Current: plain fade-in, as v1.2.5
-            } else if (glide <= 0 || homeBox == null) {
-                // Bouncy entrance (v1.2.6): rises + scales up into
-                // centre with a slight ease-out-back settle, ending
-                // exactly on centreBox so the glide has no jump.
-                float e = Logic.easeOutBack(seg(t, CAR_IN_START, CAR_IN_END));
-                float sc = Logic.entranceScale(e);
-                float cw = centreBox.width() * sc, ch = centreBox.height() * sc;
-                float cx = centreBox.centerX();
-                float cy = centreBox.centerY() + Logic.entranceRisePx(e) * (W / 1280f);
-                box.set(cx - cw / 2, cy - ch / 2, cx + cw / 2, cy + ch / 2);
+            if (glide <= 0 || homeBox == null) {
+                box.set(centreBox); // plain fade-in at centre, no rise/scale
             } else {
                 box.set(lerp(centreBox.left, homeBox.left, glide),
                         lerp(centreBox.top, homeBox.top, glide),
