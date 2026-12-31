@@ -510,8 +510,8 @@ final class Logic {
     static long coverGraceMs(boolean animOn, boolean muted,
                              boolean wakeMayGreet, boolean coldBootMayGreet) {
         if (!animOn || muted) return 0;
-        if (coldBootMayGreet) return 2500; // BOOT_COMPLETED can lag first layout
-        if (wakeMayGreet) return 700;      // SCREEN_ON broadcast vs onResume race
+        if (coldBootMayGreet) return 4000; // BOOT_COMPLETED can lag first layout badly on Topway
+        if (wakeMayGreet) return 2000;     // SCREEN_ON broadcast vs onResume race (700 was beaten on-unit, v1.3.1)
         return 0;
     }
 
@@ -545,6 +545,28 @@ final class Logic {
     static final String[] WELCOME_SOUNDS = {"Chime + Music", "Music only"};
     static int welcomeSound(int saved) { return saved == SOUND_MUSIC_ONLY ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
     static int nextWelcomeSound(int cur) { return welcomeSound(cur) == SOUND_CHIME_MUSIC ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
+    /** Welcome voice modes (Johal, v1.3.2 amended spec):
+        0 Off — background music only, no chime, no voice.
+        1 System — system voice + music; the Chime+Music /
+          Music only toggle applies only here.
+        2 Own recording — ONLY his recording: no chime (it is
+          baked in; he heard it twice), no background music. */
+    static final int VOICE_OFF = 0, VOICE_SYSTEM = 1, VOICE_OWN = 2;
+    static int effectiveWelcomeSound(int saved, int voiceChoice) {
+        return voiceChoice == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
+    }
+    static boolean welcomeMusicPlays(int voiceChoice) {
+        return voiceChoice != VOICE_OWN;
+    }
+    /** Hard ceiling for one greeting's audio, from arming: the
+        music must end just after the welcome, never loop on
+        (Johal v1.3.1). Watchdog force-stops at this point. */
+    static final long AUDIO_MAX_MS = 12000;
+    /** A player/callback may act only for the live greeting
+        generation and epoch (rearm/stop bump the epoch). */
+    static boolean audioCurrent(int gen, int currentGen, int epoch, int currentEpoch, boolean finished) {
+        return !finished && gen == currentGen && epoch == currentEpoch;
+    }
     /** Old separate toggles -> toggle, preserving chime intent:
         chime was off means Music only, whatever music was. */
     static int migratedWelcomeSound(boolean chimeOn, boolean musicOn) {

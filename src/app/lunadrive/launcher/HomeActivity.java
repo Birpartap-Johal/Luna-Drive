@@ -89,6 +89,7 @@ public class HomeActivity extends Activity {
         home screen — the animation is kept and resumed, its frame
         clock caps the gap so it continues where it left off. */
     private long animPausedAt;
+    private Runnable animListenerRef;
     /** Opaque dark cover held while the welcome-animation decision
         is pending, so the first frame on cold start/wake is never
         the home screen flashing before the animation (Johal,
@@ -172,7 +173,8 @@ public class HomeActivity extends Activity {
         setContentView(frame);
         if (Store.prefs(this).getBoolean("muted", false)) volume(true); // The power went while muted.
         Store.prefs(this).edit().putBoolean("muted", false).apply();
-        Welcome.animListener = this::showWelcomeAnim;
+        animListenerRef = this::showWelcomeAnim;
+        Welcome.animListener = animListenerRef;
         Welcome.watch(getApplicationContext()); // Greet on wake too: this display sleeps instead of rebooting.
         Welcome.maybe(getApplicationContext());
     }
@@ -412,7 +414,7 @@ public class HomeActivity extends Activity {
         settleWidgetPop(); // tap-skip / any exit: home settled at once
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
-        removeCover();
+        if (Welcome.hasPendingAnim()) holdCover(); else removeCover();
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
         if (root != null && visible) showCar(); // stats/speed fresh at landing
         if (visible) maybeShowPendingAnim();
@@ -597,9 +599,9 @@ public class HomeActivity extends Activity {
             if (animPausedAt > 0 && SystemClock.elapsedRealtime() - animPausedAt > 45000)
                 welcomeAnim.finish("pause-expired");
             else {
-                removeCover(); // Animation ground covers; a cover left
-                               // under it would block the dashboard fade
-                               // and then vanish = sudden home screen.
+                // Cover only until the animation's first frame: a
+                // pause before that frame must not uncover home.
+                if (!animFirstFrameSeen) holdCover(); else removeCover();
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
                 welcomeAnim.invalidate();
@@ -637,7 +639,7 @@ public class HomeActivity extends Activity {
         // Always when animation is on: the screen-off arm may not be
         // recorded yet at pause time, and guessing wrong is exactly
         // the home flash. Resume decides synchronously.
-        if (!animRunning() && Logic.holdCover(true,
+        if ((!animRunning() || !animFirstFrameSeen) && Logic.holdCover(true,
                 Store.prefs(this).getBoolean("muted", false),
                 true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
@@ -655,7 +657,7 @@ public class HomeActivity extends Activity {
         Auto.stop(this);
         if (popAnimator != null) popAnimator.cancel();
         main.removeCallbacksAndMessages(null);
-        if (Welcome.animListener != null) Welcome.animListener = null;
+        if (Welcome.animListener == animListenerRef) Welcome.animListener = null;
         // Welcome's screen receiver stays registered for the life of the process,
         // so a wake is still seen if this activity was torn down in the meantime.
         background.shutdown();
@@ -1541,11 +1543,16 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         int sound = Welcome.soundChoice(this);
-        setting(list, "Welcome sound", "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
+        int voiceChoice = Welcome.choice(this);
+        setting(list, "Welcome sound", voiceChoice == Welcome.OWN
+                ? "Only your recording plays — no chime, no music"
+                : voiceChoice == Welcome.OFF
+                ? "Music only — no voice"
+                : "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
             Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).apply();
             openSettings();
         });
-        setting(list, "Welcome voice", "Starts as the car fades in", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
+        setting(list, "Welcome voice", "Off: music only · System: voice + music · Yours: recording only", new String[] {"Off", "System", "Your recording"}[Welcome.choice(this)], this::openVoice);
         int musicVol = Logic.musicVolume(Store.prefs(this).getInt("music volume", Logic.MUSIC_MEDIUM));
         setting(list, "Music volume", "How loud the background intro sits", Logic.MUSIC_VOLUMES[musicVol], () -> {
             Store.prefs(this).edit().putInt("music volume", Logic.nextMusicVolume(musicVol)).apply();
@@ -1696,15 +1703,15 @@ public class HomeActivity extends Activity {
 
     private void openVoice() {
         FrameLayout s = openSheet("Welcome voice");
-        choice(s, 98, "Off", "No welcome voice (music still plays)", R.drawable.ic_muted, () -> voice(Welcome.OFF));
-        choice(s, 240, "Spoken by this display", "\u201cWelcome aboard. All systems are ready.\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
-        choice(s, 382, "Your own recording", "Choose a short sound file", R.drawable.ic_plus, () -> pick(SOUND, "audio/*"));
+        choice(s, 98, "Off", "No voice — background music only", R.drawable.ic_muted, () -> voice(Welcome.OFF));
+        choice(s, 240, "System voice", "\u201cWelcome aboard. All systems are ready.\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
+        choice(s, 382, "Your own recording", "Only this plays — no chime, no music", R.drawable.ic_plus, () -> pick(SOUND, "audio/*"));
     }
 
     private void voice(int choice) {
         Store.prefs(this).edit().putInt("voice", choice).apply();
         openSettings();
-        if (choice != Welcome.OFF && !muted) Welcome.play(getApplicationContext(), () -> say(choice == Welcome.OWN ? "This display can't play that file" : "This display has no voice installed. Use your own recording"));
+        if (!muted) Welcome.play(getApplicationContext(), () -> say(choice == Welcome.OWN ? "This display can't play that file" : "This display has no voice installed. Use your own recording"));
     }
 
     private void openAbout() {

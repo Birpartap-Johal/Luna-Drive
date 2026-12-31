@@ -343,7 +343,7 @@ public class LogicTest {
         // v1.2.5: onResume can beat the SCREEN_ON greeting, so a wake
         // resume holds the cover briefly; cold boot waits longer for
         // BOOT_COMPLETED; quick app-switch return uncovers at once.
-        assertTrue(Logic.coverGraceMs(true, false, true, false) > 0);
+        assertTrue(Logic.coverGraceMs(true, false, true, false) >= 2000);
         assertTrue(Logic.coverGraceMs(true, false, false, true)
                 > Logic.coverGraceMs(true, false, true, false));
         assertEquals(0, Logic.coverGraceMs(true, false, false, false));
@@ -437,6 +437,21 @@ public class LogicTest {
         assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.migratedWelcomeSound(true, false));
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, true));
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, false));
+        // Amended voice modes: Off=music only, System=toggle
+        // applies, Own=recording alone (no chime, no music).
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(0, Logic.VOICE_OFF));
+        assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.effectiveWelcomeSound(0, Logic.VOICE_SYSTEM));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(1, Logic.VOICE_SYSTEM));
+        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(0, Logic.VOICE_OWN));
+        assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_OFF));
+        assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_SYSTEM));
+        assertFalse(Logic.welcomeMusicPlays(Logic.VOICE_OWN));
+        // Single-instance generation/epoch guard + hard ceiling.
+        assertTrue(Logic.audioCurrent(3, 3, 1, 1, false));
+        assertFalse(Logic.audioCurrent(2, 3, 1, 1, false));
+        assertFalse(Logic.audioCurrent(3, 3, 0, 1, false));
+        assertFalse(Logic.audioCurrent(3, 3, 1, 1, true));
+        assertEquals(12000, Logic.AUDIO_MAX_MS);
         assertEquals(0.6f, Logic.CHIME_LEVEL, 0.001f);
         assertEquals(2500, Logic.MUSIC_FADE_OUT_COS_MS);
         assertEquals(0f, Logic.fadeCos(0f), 0.001f);
