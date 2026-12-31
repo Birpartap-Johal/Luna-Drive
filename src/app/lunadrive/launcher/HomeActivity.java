@@ -373,7 +373,7 @@ public class HomeActivity extends Activity {
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
         Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
-                pal.floorColour(), pal.floorMode(), pal.glowColour(), carHomeBox(),
+                pal.floorColour(), pal.floorMode(), pal.glowColour(), carHomeBox(), Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT)),
                 () -> { Welcome.animFinished(welcomeAnim == null ? "" : welcomeAnim.finishReason); hideWelcomeAnim(); });
         // Sound follows the picture (Johal, v1.2.5): chime on the
         // first drawn frame (logo there), voice as the car fades in.
@@ -1511,6 +1511,11 @@ public class HomeActivity extends Activity {
 
         // ---- Welcome intro: five rows, nothing scattered (v1.3.0) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
+        int introStyle = Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT));
+        setting(list, "Intro style", "Current · Original OG · Vanish magic fade", Logic.INTRO_STYLES[introStyle], () -> {
+            Store.prefs(this).edit().putInt("intro style", Logic.nextIntroStyle(introStyle)).apply();
+            openSettings();
+        });
         int sound = Welcome.soundChoice(this);
         int voiceChoice = Welcome.choice(this);
         setting(list, "Welcome sound", voiceChoice == Welcome.OWN

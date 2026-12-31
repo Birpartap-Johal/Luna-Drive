@@ -849,6 +849,12 @@ final class Logic {
     static final String[] SETTINGS_SECTIONS = {
             "Welcome intro", "Appearance", "Music", "Driving", "System" };
 
+    // ---- Intro styles (Johal, 31 Dec 2026) ----
+    static final int INTRO_CURRENT = 0, INTRO_ORIGINAL = 1, INTRO_VANISH = 2;
+    static final String[] INTRO_STYLES = {"Current", "Original", "Vanish"};
+    static int introStyle(int saved) { return saved >= 0 && saved < INTRO_STYLES.length ? saved : INTRO_CURRENT; }
+    static int nextIntroStyle(int cur) { return (introStyle(cur) + 1) % INTRO_STYLES.length; }
+
     // ---- Music player styles (Johal, 31 Dec 2026) ----
     static final int PLAYER_GLASS = 0, PLAYER_WAVES = 1;
     static final String[] PLAYER_STYLES = {"Minimal glass", "Music waves"};

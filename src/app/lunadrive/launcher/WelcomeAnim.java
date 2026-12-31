@@ -62,6 +62,7 @@ final class WelcomeAnim extends View {
     static final long DUR = 5450;
 
     private final Bitmap car;
+    private final int style; // Logic.INTRO_*
     private final boolean bundled;
     private final int floorColour;
     private final int floorMode;
@@ -90,7 +91,8 @@ final class WelcomeAnim extends View {
     private Bitmap glowBmp;   // pre-rendered soft glow behind badge (v1.2.6)
     private final RectF glowBox = new RectF();
     private Bitmap groundBmp;
-    private Bitmap plateBmp; // Johal composite plate (magic centre) // pre-rendered dark ground (no per-frame gradient shader)
+    private Bitmap plateBmp;
+    private Bitmap bgBmp; // blue mist, Vanish style // Johal composite plate (magic centre) // pre-rendered dark ground (no per-frame gradient shader)
     /** Shine pre-rendered masked to the badge alpha, frame by frame,
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
@@ -113,7 +115,7 @@ final class WelcomeAnim extends View {
     };
 
     WelcomeAnim(Context c, Bitmap car, boolean bundled, int floorColour, int floorMode,
-                int glowColour, RectF homeBox, Runnable done) {
+                int glowColour, RectF homeBox, int style, Runnable done) {
         super(c);
         this.car = car;
         this.bundled = bundled;
@@ -121,6 +123,7 @@ final class WelcomeAnim extends View {
         this.floorMode = floorMode;
         this.glowColour = glowColour;
         this.homeBox = homeBox;
+        this.style = Logic.introStyle(style);
         this.done = done;
         setClickable(true);
         // No full-screen hardware layer: it forced a second
@@ -215,9 +218,10 @@ final class WelcomeAnim extends View {
                 new int[] {0x00000000, 0xFF000000, 0x00000000},
                 new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
         new Canvas(wipeBmp).drawRect(0, 0, 256, 1, wp);
-        if (bundled) {
+        if (bundled && style == Logic.INTRO_CURRENT) {
             plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
         }
+        if (style == Logic.INTRO_VANISH) { bgBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_bg); float ps = Math.max(W / 1280f, H / 800f); plateDst.set((W - 1280f * ps) / 2f, (H - 800f * ps) / 2f, (W + 1280f * ps) / 2f, (H + 800f * ps) / 2f); }
         if (car != null) {
             if (bundled && plateBmp != null) {
                 // Plate cover-fitted (uniform scale, centred crop):
@@ -304,7 +308,8 @@ final class WelcomeAnim extends View {
             if (lastT >= GLIDE_START) maxGlideStep = Math.max(maxGlideStep, t - lastT);
         }
         lastT = t;
-        if (t >= DUR) { finish("complete"); return; }
+        long dur = style == Logic.INTRO_VANISH ? 6600 : DUR;
+        if (t >= dur) { finish("complete"); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
         // Dark ground lifts FAST at glide start (first 350ms) so the
@@ -312,7 +317,7 @@ final class WelcomeAnim extends View {
         // ground over the whole 1.8s glide left a black veil over the
         // widgets for most of it (Johal, v1.6.5: "black thingy").
         // Ground stays fully opaque until glide starts: no home flash.
-        int groundAlpha = Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 350))));
+        int groundAlpha = style == Logic.INTRO_VANISH ? Math.round(255 * (1 - ease(seg(t, 4400, 4900)))) : Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 350))));
         if (groundAlpha > 0 && groundBmp != null) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
@@ -354,6 +359,44 @@ final class WelcomeAnim extends View {
                 c.drawBitmap(shineFrames[fi], null, logoBox, shinePaint);
             }
             bmpPaint.setAlpha(255);
+        }
+
+
+        if (style == Logic.INTRO_VANISH) {
+            // Vanish (Johal): mist bg + car centre, car wipes out
+            // left-to-right, empty bg, home appears with empty car
+            // space, car fades back in at home with shadow.
+            float bgA = ease(seg(t, CAR_IN_START, CAR_IN_END)) * (1 - ease(seg(t, 4400, 4900)));
+            if (bgBmp != null && bgA > 0.01f) {
+                bmpPaint.setAlpha(Math.round(255 * bgA));
+                c.drawBitmap(bgBmp, null, plateDst.width() > 0 ? plateDst : new RectF(0,0,W,H), bmpPaint);
+                bmpPaint.setAlpha(255);
+            }
+            float centreA = ease(seg(t, CAR_IN_START, CAR_IN_END));
+            if (car != null && centreA > 0.01f && t < 4400) {
+                float wipe = ease(seg(t, 3000, 4000)); // left -> right
+                c.save();
+                c.clipRect(centreBox.left + centreBox.width() * wipe, centreBox.top - 40,
+                        centreBox.right + 40, centreBox.bottom + 40);
+                HeroArt.draw(c, car, centreBox, centreA, 0f, bundled, floorColour, floorMode);
+                c.restore();
+                if (wipe > 0 && wipe < 1 && wipeBmp != null) {
+                    float cx = centreBox.left + centreBox.width() * wipe;
+                    bmpPaint.setAlpha(160);
+                    wipeDst.set(cx - 60, centreBox.top - 20, cx + 60, centreBox.bottom + 20);
+                    c.drawBitmap(wipeBmp, null, wipeDst, bmpPaint);
+                    bmpPaint.setAlpha(255);
+                }
+            }
+            if (car != null && homeBox != null && t >= 4900) {
+                float homeA = ease(seg(t, 4900, 5900)) * (1 - ease(seg(t, 6350, 6600)));
+                float shadowA = ease(seg(t, 5600, 6350)) * (1 - ease(seg(t, 6350, 6600)));
+                HeroArt.draw(c, car, homeBox, homeA, shadowA, bundled, floorColour, floorMode);
+            }
+            if (!landedFired && t >= 6350) { landedFired = true; if (landed != null) landed.run(); }
+            if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }
+            if (!glideFired && t >= 4400) { glideFired = true; if (glideStart != null) glideStart.run(); }
+            return;
         }
 
         // The car: fades in at centre (no slide-in), holds, then one
