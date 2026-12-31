@@ -500,6 +500,7 @@ final class Welcome {
         AudioAttributes attrs;
         AudioFocusRequest focus;
         MediaPlayer chime, bed, voice;
+        MediaPlayer preparedBed, preparedChime; // pre-prepared at arm (v1.5.2)
         TextToSpeech tts;
         float bedLevel;
         int bedFadeToken;
@@ -524,6 +525,26 @@ final class Welcome {
             // were still creating them — own recording then died
             // on a null AudioManager and the welcome was silent.
             focus();
+            // Pre-prepare bed+chime NOW, before the animation's
+            // first frame: MediaPlayer.create on the cold unit
+            // took ~1.5s, so music started at the car, not the
+            // logo (Johal video, v1.5.2). logoShown just starts.
+            if (Logic.welcomeMusicPlays(voiceChoice)) new Thread(() -> {
+                MediaPlayer b;
+            synchronized (this) { b = preparedBed; preparedBed = null; }
+            if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
+                MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
+                        ? MediaPlayer.create(c, R.raw.chime) : null;
+                synchronized (this) {
+                    if (finished || audio != this) {
+                        if (b != null) b.release();
+                        if (ch != null) ch.release();
+                        return;
+                    }
+                    preparedBed = b; preparedChime = ch;
+                }
+                Diag.log("Welcome audio gen=" + gen + ": bed/chime pre-prepared");
+            }, "welcome-prepare").start();
         }
         synchronized boolean current(int ep) {
             return Logic.audioCurrent(gen, audioGeneration, ep, epoch, finished) && audio == this;
@@ -581,7 +602,9 @@ final class Welcome {
             if (sound != Logic.SOUND_CHIME_MUSIC) return;
             new Thread(() -> {
                 focus();
-                MediaPlayer ch = MediaPlayer.create(c, R.raw.chime);
+                MediaPlayer ch;
+                synchronized (this) { ch = preparedChime; preparedChime = null; }
+                if (ch == null) ch = MediaPlayer.create(c, R.raw.chime);
                 if (ch == null) return;
                 synchronized (this) {
                     if (!current(ep) || chime != null) { ch.release(); return; }
@@ -712,6 +735,8 @@ final class Welcome {
                 finished = true;
                 epoch++; // stale prepares/callbacks can no longer start anything
                 b = bed; ch = chime;
+                if (preparedBed != null) { preparedBed.release(); preparedBed = null; }
+                if (preparedChime != null) { preparedChime.release(); preparedChime = null; }
             }
             trace("audio-done");
             Diag.log("Welcome audio gen=" + gen + ": finish, music fade-out then stop");
@@ -753,6 +778,8 @@ final class Welcome {
             epoch++;
             bedFadeToken++;
             MediaPlayer b = bed, ch = chime; bed = null; chime = null;
+            if (preparedBed != null) { preparedBed.release(); preparedBed = null; }
+            if (preparedChime != null) { preparedChime.release(); preparedChime = null; }
             if (b != null) try { b.release(); } catch (RuntimeException ignored) {}
             if (ch != null) try { ch.release(); } catch (RuntimeException ignored) {}
             chimeStarted = false; musicStarted = false; tapFaded = false; bedLevel = 0f;

@@ -133,8 +133,8 @@ public class HomeActivity extends Activity {
         // home-screen frame (Johal, v1.2.5).
         overridePendingTransition(0, 0);
         getWindow().setWindowAnimations(0);
-        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF0A0D16));
-        getWindow().getDecorView().setBackgroundColor(0xFF0A0D16);
+        getWindow().setBackgroundDrawable(new ColorDrawable(0xFF000000));
+        getWindow().getDecorView().setBackgroundColor(0xFF000000);
         Welcome.trace("create");
         bold = font("barlow_semibold.ttf", "sans-serif-medium");
         medium = font("barlow_medium.ttf", "sans-serif-medium");
@@ -160,7 +160,7 @@ public class HomeActivity extends Activity {
         frame.setBackgroundColor(Color.BLACK);
         cover = new View(this);
         cover.setClickable(true); // blind taps must not hit the hidden dashboard
-        cover.setBackgroundColor(0xFF0A0D16); // WelcomeAnim ground
+        cover.setBackgroundColor(0xFF000000); // pure black: no purple wash before logo (v1.5.2)
         coverHeld = true;
         frame.addView(cover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

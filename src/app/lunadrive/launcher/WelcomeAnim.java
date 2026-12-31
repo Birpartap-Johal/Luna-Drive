@@ -199,7 +199,7 @@ final class WelcomeAnim extends View {
         if (W <= 0 || H <= 0) return;
         if (W == oldW && H == oldH && groundBmp != null) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
-                new int[] {0xFF10131F, 0xFF0A0D16}, null, Shader.TileMode.CLAMP));
+                new int[] {0xFF000000, 0xFF000000}, null, Shader.TileMode.CLAMP));
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
         groundPaint.setShader(null);
@@ -313,7 +313,7 @@ final class WelcomeAnim extends View {
         if (plateBmp != null) {
             float bg = ease(seg(t, LOGO_OUT_START, CAR_IN_START));
             float bright = ease(seg(t, CAR_IN_START, CAR_IN_END));
-            float pa = Math.max(bg * 0.35f, bright) * (1 - glide);
+            float pa = Math.max(bg * 0.35f, bright) * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))); // plate (with its car) gone early in glide: no ghost double car
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
