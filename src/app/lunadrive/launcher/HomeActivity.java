@@ -551,6 +551,7 @@ public class HomeActivity extends Activity {
                 holdCover(); // under opaque ground until glideStart removes it
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
+                welcomeAnim.resumeVideo();
                 welcomeAnim.invalidate();
             }
             animPausedAt = 0;
@@ -577,7 +578,7 @@ public class HomeActivity extends Activity {
             if (welcomeAnim.shownMs() < 700) {
                 Welcome.requestAnim();
                 welcomeAnim.finish("pause-early");
-            } else animPausedAt = SystemClock.elapsedRealtime();
+            } else { animPausedAt = SystemClock.elapsedRealtime(); welcomeAnim.pauseVideo(); }
         }
         // Cover up before we leave: if the screen goes off, the wake
         // frame is dark, never the home screen flashing before the

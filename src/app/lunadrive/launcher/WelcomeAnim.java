@@ -94,7 +94,7 @@ final class WelcomeAnim extends FrameLayout {
     private long durT() { return style == Logic.INTRO_VANISH ? VANISH_DUR : glideEndT() + (DUR - GLIDE_END); }
     private TextureView videoView;
     private MediaPlayer videoPlayer;
-    private boolean videoReady, videoStarted, videoDone, videoFailed;
+    private boolean videoReady, videoStarted, videoDone, videoFailed, videoPaused;
     private long videoStartT = -1;
 
     private final Bitmap car;
@@ -219,6 +219,18 @@ final class WelcomeAnim extends FrameLayout {
         if (videoStartT > VIDEO_START) shift = videoStartT - VIDEO_START;
         try { videoPlayer.start(); } catch (RuntimeException e) { videoFailed = true; videoDone = true; }
         Diag.log("WelcomeAnim video start t=" + videoStartT + " shift=" + shift);
+    }
+    /** Reverse camera / pause wins: video (and its dings) pause
+        with the animation, resume where they left off. */
+    void pauseVideo() {
+        if (videoPlayer != null && videoStarted && !videoDone && !videoPaused) {
+            try { videoPlayer.pause(); videoPaused = true; } catch (RuntimeException ignored) {}
+        }
+    }
+    void resumeVideo() {
+        if (videoPlayer != null && videoPaused && !finished) {
+            try { videoPlayer.start(); videoPaused = false; } catch (RuntimeException ignored) {}
+        }
     }
     private void releaseVideo() {
         if (videoPlayer != null) {
@@ -412,6 +424,32 @@ final class WelcomeAnim extends FrameLayout {
         if (videoUnder && videoView != null) {
             float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                     * (1 - ease(seg(t, glideStartT(), glideStartT() + 900)));
+            // Black under the video fade-in: dashboard must never
+            // show through before the video is opaque.
+            if (t < glideStartT() && va < 1f) {
+                bmpPaint.setAlpha(Math.round(255 * (1 - va)));
+                bmpPaint.setColor(0xFF000000);
+                c.drawRect(0, 0, W, H, bmpPaint);
+                bmpPaint.setAlpha(255);
+            }
+            // Video follows the glide box exactly (scale about the
+            // car centre + translate), so its car and the cutout
+            // car coincide through the crossfade — a static video
+            // left a ghost double car 49px apart at glide+550ms
+            // (frame simulation, 1 Jan 2027).
+            if (t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
+                float g = ease(seg(t, glideStartT(), glideEndT()));
+                float bw = lerp(centreBox.width(), homeBox.width(), g);
+                float bcx = lerp(centreBox.centerX(), homeBox.centerX(), g);
+                float bcy = lerp(centreBox.centerY(), homeBox.centerY(), g);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoView.getLayoutParams();
+                videoView.setPivotX(centreBox.centerX() - lp.leftMargin);
+                videoView.setPivotY(centreBox.centerY() - lp.topMargin);
+                float sc = bw / centreBox.width();
+                videoView.setScaleX(sc); videoView.setScaleY(sc);
+                videoView.setTranslationX(bcx - centreBox.centerX());
+                videoView.setTranslationY(bcy - centreBox.centerY());
+            }
             videoView.setAlpha(Math.max(0f, Math.min(1f, va)));
             videoView.draw(c); // video first, overlay (glide car) over it
         }
@@ -457,7 +495,19 @@ final class WelcomeAnim extends FrameLayout {
                     * (1 - ease(seg(t, glideStartT(), glideStartT() + 900))); // end-frame out over 900ms of glide: no car pop
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
-                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                RectF dst = plateDst;
+                if (t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
+                    // Same glide-follow transform as the video, so
+                    // the fallback plate car never ghosts.
+                    float sc = box.width() > 0 ? lerp(centreBox.width(), homeBox.width(), glide) / centreBox.width() : 1f;
+                    float bcx = lerp(centreBox.centerX(), homeBox.centerX(), glide);
+                    float bcy = lerp(centreBox.centerY(), homeBox.centerY(), glide);
+                    dst = new RectF(bcx + (plateDst.left - centreBox.centerX()) * sc,
+                            bcy + (plateDst.top - centreBox.centerY()) * sc,
+                            bcx + (plateDst.right - centreBox.centerX()) * sc,
+                            bcy + (plateDst.bottom - centreBox.centerY()) * sc);
+                }
+                c.drawBitmap(plateBmp, null, dst, bmpPaint);
                 bmpPaint.setAlpha(255);
             }
         }
