@@ -60,6 +60,18 @@ final class WelcomeAnim extends View {
     static final long REFL_END = 5150;       // after landing, at home
     static final long HANDOFF_START = 5200; // gauge car shows, overlay fades over it
     static final long DUR = 5450;
+    // Vanish style timeline (Johal, 31 Dec 2026): car-only exact
+    // wipe, slow — 1.8s out at centre, empty mist, home revealed
+    // with empty car space, then the SAME left-to-right wipe
+    // brings the car back at home (no fade-in, no black band).
+    static final long VANISH_OUT_START = 2800;
+    static final long VANISH_OUT_END = 4600;   // 1.8s vanish
+    static final long VANISH_BG_OUT_START = 4900; // empty mist lifts
+    static final long VANISH_BG_OUT_END = 5400;
+    static final long VANISH_IN_START = 5400;
+    static final long VANISH_IN_END = 7200;    // 1.8s wipe back in
+    static final long VANISH_HANDOFF = 7200;   // gauge car under overlay
+    static final long VANISH_DUR = 7450;
 
     private final Bitmap car;
     private final int style; // Logic.INTRO_*
@@ -308,7 +320,7 @@ final class WelcomeAnim extends View {
             if (lastT >= GLIDE_START) maxGlideStep = Math.max(maxGlideStep, t - lastT);
         }
         lastT = t;
-        long dur = style == Logic.INTRO_VANISH ? 6600 : DUR;
+        long dur = style == Logic.INTRO_VANISH ? VANISH_DUR : DUR;
         if (t >= dur) { finish("complete"); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
@@ -317,7 +329,7 @@ final class WelcomeAnim extends View {
         // ground over the whole 1.8s glide left a black veil over the
         // widgets for most of it (Johal, v1.6.5: "black thingy").
         // Ground stays fully opaque until glide starts: no home flash.
-        int groundAlpha = style == Logic.INTRO_VANISH ? Math.round(255 * (1 - ease(seg(t, 4400, 4900)))) : Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 350))));
+        int groundAlpha = style == Logic.INTRO_VANISH ? Math.round(255 * (1 - ease(seg(t, VANISH_BG_OUT_START, VANISH_BG_OUT_END)))) : Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 350))));
         if (groundAlpha > 0 && groundBmp != null) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
@@ -363,39 +375,48 @@ final class WelcomeAnim extends View {
 
 
         if (style == Logic.INTRO_VANISH) {
-            // Vanish (Johal): mist bg + car centre, car wipes out
-            // left-to-right, empty bg, home appears with empty car
-            // space, car fades back in at home with shadow.
-            float bgA = ease(seg(t, CAR_IN_START, CAR_IN_END)) * (1 - ease(seg(t, 4400, 4900)));
+            // Vanish (Johal): mist bg + car centre, the CAR ONLY
+            // wipes out left-to-right — exact clip on the car box,
+            // no black band/line at the edge — empty mist holds,
+            // home appears with empty car space, then the car
+            // wipes back in at home the same way (left-to-right
+            // reveal, not a fade), shadow settling with it.
+            float bgA = ease(seg(t, CAR_IN_START, CAR_IN_END))
+                    * (1 - ease(seg(t, VANISH_BG_OUT_START, VANISH_BG_OUT_END)));
             if (bgBmp != null && bgA > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * bgA));
                 c.drawBitmap(bgBmp, null, plateDst.width() > 0 ? plateDst : new RectF(0,0,W,H), bmpPaint);
                 bmpPaint.setAlpha(255);
             }
             float centreA = ease(seg(t, CAR_IN_START, CAR_IN_END));
-            if (car != null && centreA > 0.01f && t < 4400) {
-                float wipe = ease(seg(t, 3000, 4000)); // left -> right
-                c.save();
-                c.clipRect(centreBox.left + centreBox.width() * wipe, centreBox.top - 40,
-                        centreBox.right + 40, centreBox.bottom + 40);
-                HeroArt.draw(c, car, centreBox, centreA, 0f, bundled, floorColour, floorMode);
-                c.restore();
-                if (wipe > 0 && wipe < 1 && wipeBmp != null) {
-                    float cx = centreBox.left + centreBox.width() * wipe;
-                    bmpPaint.setAlpha(160);
-                    wipeDst.set(cx - 60, centreBox.top - 20, cx + 60, centreBox.bottom + 20);
-                    c.drawBitmap(wipeBmp, null, wipeDst, bmpPaint);
-                    bmpPaint.setAlpha(255);
+            if (car != null && centreA > 0.01f && t < VANISH_OUT_END) {
+                float wipe = ease(seg(t, VANISH_OUT_START, VANISH_OUT_END)); // slow, left -> right
+                if (wipe < 1f) {
+                    c.save();
+                    c.clipRect(centreBox.left + centreBox.width() * wipe, centreBox.top,
+                            centreBox.right, centreBox.bottom);
+                    HeroArt.draw(c, car, centreBox, centreA, 0f, bundled, floorColour, floorMode);
+                    c.restore();
                 }
             }
-            if (car != null && homeBox != null && t >= 4900) {
-                float homeA = ease(seg(t, 4900, 5900)) * (1 - ease(seg(t, 6350, 6600)));
-                float shadowA = ease(seg(t, 5600, 6350)) * (1 - ease(seg(t, 6350, 6600)));
-                HeroArt.draw(c, car, homeBox, homeA, shadowA, bundled, floorColour, floorMode);
+            if (car != null && homeBox != null && t >= VANISH_IN_START) {
+                float wipe = ease(seg(t, VANISH_IN_START, VANISH_IN_END)); // same wipe, revealing
+                float homeA = 1 - ease(seg(t, VANISH_HANDOFF, VANISH_DUR)); // handoff crossfade only
+                float shadowA = ease(seg(t, VANISH_IN_START, VANISH_IN_END));
+                if (wipe > 0f && homeA > 0.01f) {
+                    c.save();
+                    // Exact car width; height includes the shadow
+                    // spill below the box so it wipes in with the car.
+                    c.clipRect(homeBox.left, homeBox.top,
+                            homeBox.left + homeBox.width() * wipe,
+                            homeBox.top + homeBox.height() * HeroArt.COMP_H);
+                    HeroArt.draw(c, car, homeBox, homeA, shadowA, bundled, floorColour, floorMode);
+                    c.restore();
+                }
             }
-            if (!landedFired && t >= 6350) { landedFired = true; if (landed != null) landed.run(); }
+            if (!landedFired && t >= VANISH_HANDOFF) { landedFired = true; if (landed != null) landed.run(); }
             if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }
-            if (!glideFired && t >= 4400) { glideFired = true; if (glideStart != null) glideStart.run(); }
+            if (!glideFired && t >= VANISH_BG_OUT_START) { glideFired = true; if (glideStart != null) glideStart.run(); }
             return;
         }
 

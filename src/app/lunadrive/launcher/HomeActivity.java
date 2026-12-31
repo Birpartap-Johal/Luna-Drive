@@ -1512,7 +1512,7 @@ public class HomeActivity extends Activity {
         // ---- Welcome intro: five rows, nothing scattered (v1.3.0) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
         int introStyle = Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT));
-        setting(list, "Intro style", "Current · Original OG · Vanish magic fade", Logic.INTRO_STYLES[introStyle], () -> {
+        setting(list, "Intro style", "Current · Original OG · Vanish magic wipe", Logic.INTRO_STYLES[introStyle], () -> {
             Store.prefs(this).edit().putInt("intro style", Logic.nextIntroStyle(introStyle)).apply();
             openSettings();
         });
