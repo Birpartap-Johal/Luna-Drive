@@ -355,7 +355,7 @@ final class Welcome {
         // seconds after a greeting, letting BOOT/SCREEN_ON/maybe()
         // greet again overlapping. Only clear when last greet is old.
         long lg = Store.prefs(app).getLong(LAST_GREET, -1);
-        boolean recent = lg >= 0 && SystemClock.elapsedRealtime() - lg < NO_REPEAT;
+        boolean recent = Logic.greetSuppressed(SystemClock.elapsedRealtime(), lg, false);
         android.content.SharedPreferences.Editor ed = Store.prefs(app).edit()
                 .putLong(ARMED, SystemClock.elapsedRealtime());
         if (!recent) ed.remove(LAST_GREET).remove(LAST_GREET_BOOT);
@@ -414,9 +414,13 @@ final class Welcome {
     /** Genuine stop (screen off >=3s) re-arms greeting; a wake
         flicker (<3s off) does not — that flicker was the double. */
     static synchronized void resetClaimIfAway(long awayMs) {
-        if (awayMs >= 3000) lastGreetClaimAt = -1;
+        if (awayMs < 3000) return;
+        // Boot-settling flicker must not re-arm (v1.6.7 double intro).
+        if (lastGreetClaimAt >= 0
+                && Logic.greetSuppressed(SystemClock.elapsedRealtime(), lastGreetClaimAt, false)) return;
+        lastGreetClaimAt = -1;
     }
-    private static void greet(final Context c, String why, boolean bootTrigger) {
+    private static synchronized void greet(final Context c, String why, boolean bootTrigger) {
         Diag.init(c);
         migrate(c);
         if (Store.prefs(c).getBoolean("muted", false)) { greetDecidedAt = SystemClock.elapsedRealtime(); Diag.log("Welcome suppressed (muted): " + why); return; }
@@ -424,7 +428,7 @@ final class Welcome {
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
-        if (lastBoot == boot && last >= 0 && now >= last && (now - last < NO_REPEAT || (bootTrigger && last <= 180000))) {
+        if (Logic.greetSuppressed(now, last, bootTrigger)) {
             greetDecidedAt = now;
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
             return;
@@ -439,13 +443,14 @@ final class Welcome {
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
         }
-        if (!claimGreet() && !(bootTrigger && last <= 180000 && lastBoot != boot)) {
-            // claim held by a greeting <60s ago not yet in prefs read above
-            if (lastBoot == boot && last >= 0 && now - last < NO_REPEAT) {
-                greetDecidedAt = now;
-                Diag.log("Welcome suppressed (claim held): " + why);
-                return;
-            }
+        if (!claimGreet()) {
+            // Claim held: ALWAYS suppress (v1.6.7). The old boot
+            // exception fell through and greeted a second time
+            // when BOOT_COUNT changed between triggers — Johal's
+            // music intro followed by a chime-only intro.
+            greetDecidedAt = now;
+            Diag.log("Welcome suppressed (claim held): " + why);
+            return;
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
         Diag.log("Welcome greeting: " + why);

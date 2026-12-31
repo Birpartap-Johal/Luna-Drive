@@ -443,6 +443,16 @@ public class LogicTest {
         assertFalse(Logic.audioCurrent(3, 3, 0, 1, false));
         assertFalse(Logic.audioCurrent(3, 3, 1, 1, true));
         assertEquals(14000, Logic.AUDIO_MAX_MS);
+        // v1.6.7 single claim across boot/wake: second trigger
+        // suppressed regardless of boot-count change; reboot
+        // (elapsed reset) and genuine later wake allowed.
+        assertTrue(Logic.greetSuppressed(90000, 60000, true));
+        assertTrue(Logic.greetSuppressed(90000, 60000, false));
+        assertTrue(Logic.greetSuppressed(200000, 60000, false)); // boot flicker
+        assertTrue(Logic.greetSuppressed(350000, 100000, true)); // slow boot
+        assertFalse(Logic.greetSuppressed(5000, 60000, true)); // reboot
+        assertFalse(Logic.greetSuppressed(900000, 60000, false));
+        assertFalse(Logic.greetSuppressed(900000, -1, true));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);

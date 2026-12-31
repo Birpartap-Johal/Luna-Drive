@@ -566,6 +566,21 @@ final class Logic {
         plus the approved 9s timeline and a small margin; the
         normal path stops at INTRO_AUDIO_TOTAL_MS from the logo. */
     static final long AUDIO_MAX_MS = 14000;
+    /** Single greeting claim across boot/wake (v1.6.7, Johal full
+        restart: music intro, then a second chime-only intro).
+        BOOT_COMPLETED, cold-boot activity start and SCREEN_ON are
+        one start however the vendor sequences them — BOOT_COUNT
+        can even increment between triggers, so the persisted
+        guard must not require the same boot count. Elapsed clock
+        resets on reboot (now < last), which re-allows greeting.
+        A boot greeting also holds the claim for 3 min against
+        wake flickers; arm() must not clear it in that window. */
+    static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
+        if (last < 0 || now < last) return false;
+        if (now - last < 60000) return true;
+        if (bootTrigger && last <= 300000 && now - last < 300000) return true;
+        return last <= 180000 && now - last < 180000;
+    }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */
     static boolean audioCurrent(int gen, int currentGen, int epoch, int currentEpoch, boolean finished) {
