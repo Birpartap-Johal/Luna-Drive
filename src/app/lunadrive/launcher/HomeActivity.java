@@ -127,6 +127,15 @@ public class HomeActivity extends Activity {
         getWindow().setBackgroundDrawable(new ColorDrawable(0xFF000000));
         getWindow().getDecorView().setBackgroundColor(0xFF000000);
         Welcome.trace("create");
+        frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.BLACK);
+        cover = new View(this);
+        cover.setClickable(true);
+        cover.setBackgroundColor(0xFF000000);
+        coverHeld = true;
+        frame.addView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(frame); // dark first frame before any init (v1.6.5 white-screen guard)
         bold = font("barlow_semibold.ttf", "sans-serif-medium");
         medium = font("barlow_medium.ttf", "sans-serif-medium");
         figures = font("barlow_semicondensed.ttf", "sans-serif-condensed");
@@ -147,14 +156,6 @@ public class HomeActivity extends Activity {
         weather = Weather.saved(this);
         DriveService.log(this);
         Auto.listen(this);
-        frame = new FrameLayout(this);
-        frame.setBackgroundColor(Color.BLACK);
-        cover = new View(this);
-        cover.setClickable(true); // blind taps must not hit the hidden dashboard
-        cover.setBackgroundColor(0xFF000000); // pure black: no purple wash before logo (v1.5.2)
-        coverHeld = true;
-        frame.addView(cover, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Newer Android draws apps behind its own bars; keep clear of them.
         frame.setOnApplyWindowInsetsListener((v, i) -> {
             // Top status bar hidden fullscreen (Johal, 30 Dec 2026); the
@@ -164,7 +165,6 @@ public class HomeActivity extends Activity {
         });
         hideStatusBar();
         frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> main.post(this::fit));
-        setContentView(frame);
         if (Store.prefs(this).getBoolean("muted", false)) volume(true); // The power went while muted.
         Store.prefs(this).edit().putBoolean("muted", false).apply();
         animListenerRef = this::showWelcomeAnim;
@@ -179,7 +179,13 @@ public class HomeActivity extends Activity {
         if (w <= 0 || h <= 0 || root != null && root.getTag().equals(w + "x" + h)) return;
         String open = sheetName;
         grid = new Logic.Grid(w, h);
-        build();
+        try { build(); } catch (Throwable e) {
+            Diag.log("build failed: " + e);
+            root = new FrameLayout(this); root.setTag(w + "x" + h);
+            root.setBackgroundColor(0xFF0A0D16);
+            frame.addView(root, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            removeCover(); return;
+        }
         root.setTag(w + "x" + h);
         if (!Store.prefs(this).getBoolean("set up", false)) openSettings();
         else if ("All apps".equals(open)) openApps();

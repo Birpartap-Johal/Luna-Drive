@@ -4,9 +4,9 @@
          the previous home screen as a starting window: both were
          home-flash sources before the S logo (Johal, v1.2.5). -->
     <style name="Car" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0A0D16</item>
+        <item name="android:windowBackground">#000000</item>
         <item name="android:windowDisablePreview">true</item>
-        <item name="android:statusBarColor">#0A0D16</item>
+        <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">@android:color/black</item>
         <item name="android:windowAnimationStyle">@style/CarWindowAnim</item>
         <item name="android:colorAccent">#E23642</item>
