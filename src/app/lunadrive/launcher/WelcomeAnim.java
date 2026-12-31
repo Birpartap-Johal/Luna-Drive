@@ -84,8 +84,6 @@ final class WelcomeAnim extends FrameLayout {
     static final int APPEAR_FRAMES = 43;           // 24fps x 1.8s
     private long vt(long x) { return x + shift; }  // vanish phases shift with late video
     private Bitmap[] appearFrames;
-    private MediaPlayer appearAudio;
-    private boolean appearAudioStarted;
     // Current style (Johal, 1 Jan 2027): S logo + chime, then his
     // 7s video (chimes/dings in its audio stay), then the SAME car
     // glides centre -> left widgets, no pop. Glide timing shifts
@@ -255,26 +253,16 @@ final class WelcomeAnim extends FrameLayout {
         if (videoPlayer != null && videoStarted && !videoDone && !videoPaused) {
             try { videoPlayer.pause(); videoPaused = true; } catch (RuntimeException ignored) {}
         }
-        if (appearAudio != null && appearAudioStarted) {
-            try { appearAudio.pause(); } catch (RuntimeException ignored) {}
-        }
     }
     void resumeVideo() {
         if (videoPlayer != null && videoPaused && !finished) {
             try { videoPlayer.start(); videoPaused = false; } catch (RuntimeException ignored) {}
-        }
-        if (appearAudio != null && appearAudioStarted && !finished) {
-            try { appearAudio.start(); } catch (RuntimeException ignored) {}
         }
     }
     private void releaseVideo() {
         if (videoPlayer != null) {
             try { videoPlayer.release(); } catch (RuntimeException ignored) {}
             videoPlayer = null;
-        }
-        if (appearAudio != null) {
-            try { appearAudio.release(); } catch (RuntimeException ignored) {}
-            appearAudio = null;
         }
     }
 
@@ -595,13 +583,8 @@ final class WelcomeAnim extends FrameLayout {
             // the gauge car has no pop. Black shadow settles under
             // it as it appears (no reflection).
             if (homeBox != null && t >= vt(VANISH_IN_START)) {
-                if (!appearAudioStarted) {
-                    appearAudioStarted = true;
-                    try {
-                        appearAudio = MediaPlayer.create(getContext(), R.raw.vanish_appear);
-                        if (appearAudio != null) { appearAudio.setVolume(0.8f, 0.8f); appearAudio.start(); }
-                    } catch (RuntimeException e) { Diag.log("WelcomeAnim appear audio failed: " + e); }
-                }
+                // Appearance video has NO sound (Johal):
+                // only disappearance/current video audio plays.
                 float handoff = 1 - ease(seg(t, vt(VANISH_HANDOFF), vt(VANISH_DUR)));
                 float shadowA = ease(seg(t, vt(VANISH_IN_START), vt(VANISH_IN_END))) * handoff;
                 if (car != null && shadowA > 0.01f)
