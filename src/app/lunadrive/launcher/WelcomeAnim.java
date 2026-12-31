@@ -150,6 +150,7 @@ final class WelcomeAnim extends View {
 
     long shownMs() { return clock.time(); }
     boolean isFinished() { return finished; }
+    boolean glideStarted() { return glideFired; }
 
     void finish() { finish("complete"); }
 
@@ -240,7 +241,7 @@ final class WelcomeAnim extends View {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             int gc = glowColour & 0x00FFFFFF;
             glowPaint.setShader(new RadialGradient(gw / 2f, gh / 2f, gw / 2f,
-                    new int[] {0xB4000000 | gc, 0x4D000000 | gc, 0x00000000 | gc},
+                    new int[] {0x59000000 | gc, 0x26000000 | gc, 0x00000000 | gc},
                     new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
             new Canvas(glowBmp).drawRect(0, 0, gw, gh, glowPaint);
             }
@@ -292,12 +293,12 @@ final class WelcomeAnim extends View {
         if (t >= DUR) { finish("complete"); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
-        // Dark ground lifts FAST at glide start (first 650ms) so the
+        // Dark ground lifts FAST at glide start (first 350ms) so the
         // real dashboard is visible under the glide. Fading the black
         // ground over the whole 1.8s glide left a black veil over the
         // widgets for most of it (Johal, v1.6.5: "black thingy").
         // Ground stays fully opaque until glide starts: no home flash.
-        int groundAlpha = Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 650))));
+        int groundAlpha = Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 350))));
         if (groundAlpha > 0 && groundBmp != null) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
@@ -309,7 +310,7 @@ final class WelcomeAnim extends View {
         // full brightening as car fades in; crossfades out on glide.
         if (plateBmp != null) {
             float pa = ease(seg(t, CAR_IN_START, CAR_IN_END))
-                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 750))); // plate out over 750ms of glide: no car pop
+                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 550))); // plate out over 550ms of glide: no car pop
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
@@ -327,7 +328,7 @@ final class WelcomeAnim extends View {
                 float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
                 float cx = logoBox.centerX(), cy = logoBox.centerY();
                 glowBox.set(cx - gw / 2, cy - gh / 2, cx + gw / 2, cy + gh / 2);
-                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.85f));
+                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.6f));
                 c.drawBitmap(glowBmp, null, glowBox, bmpPaint);
             }
             bmpPaint.setAlpha(Math.round(255 * logoAlpha));
@@ -347,7 +348,7 @@ final class WelcomeAnim extends View {
         // over it double-drew a mismatched ghost that popped when the
         // plate faded. Cutout crossfades in only as plate fades out.
         float carAlpha = plateBmp != null
-                ? ease(seg(t, GLIDE_START, GLIDE_START + 750))
+                ? ease(seg(t, GLIDE_START, GLIDE_START + 550))
                 : ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
             if (glide <= 0 || homeBox == null) {

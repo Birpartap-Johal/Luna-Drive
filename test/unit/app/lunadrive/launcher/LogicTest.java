@@ -550,6 +550,8 @@ public class LogicTest {
         assertFalse(Logic.playbackTruth(false, false, false));
         float v=0; for(int i=0;i<60;i++) v=Logic.smoothLevel(v,1f,1f/60f);
         assertTrue(v>0.95f && v<=1f);
-        assertTrue(Logic.smoothLevel(1f,0f,1f/60f)>0.85f); // soft release
+        assertTrue(Logic.smoothLevel(1f,0f,1f/60f)>0.8f); // release falls between beats
+        assertTrue(Logic.barLevel(0.2f) < Logic.barLevel(0.6f));
+        assertTrue(Logic.barLevel(2f) <= 0.92f); // loud bass compresses, never pins
     }
 }

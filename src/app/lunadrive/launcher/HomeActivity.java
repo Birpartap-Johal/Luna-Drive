@@ -209,9 +209,11 @@ public class HomeActivity extends Activity {
         until its first frame is drawn. */
     private void decideCover(String where) {
         if (animRunning()) {
-            // Cover only until the animation's first frame; after
-            // that it would block the dashboard fade-in (v1.2.3).
-            holdCover(); // under opaque ground until glideStart removes it
+            // Cover under the opaque ground until glide starts;
+            // once gliding it must NEVER come back — a re-hold
+            // mid-glide blanked the dashboard blue/black while
+            // the car travelled (Johal video f58ab, v1.6.8).
+            if (welcomeAnim.glideStarted()) removeCover(); else holdCover();
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
@@ -240,6 +242,7 @@ public class HomeActivity extends Activity {
 
     private void holdCover() {
         if (frame == null || cover == null) return;
+        if (animRunning() && welcomeAnim.glideStarted()) { removeCover(); return; }
         if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
         if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
@@ -390,7 +393,7 @@ public class HomeActivity extends Activity {
             Welcome.trace("anim-car-in");
             Welcome.carShown();
         };
-        welcomeAnim.glideStart = () -> frame.postOnAnimation(this::removeCover);
+        welcomeAnim.glideStart = () -> frame.post(this::removeCover);
         holdCover();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();

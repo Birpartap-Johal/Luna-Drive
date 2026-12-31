@@ -50,11 +50,10 @@ final class Palette {
         golden, never teal on Classic. */
     int floorColour() { return Logic.floorColour(gradB, lit, accent); }
 
-    /** Soft glow behind the S badge (v1.2.6): NaviBar cyan-teal,
-        Classic golden — theme-tinted, never white-hot. */
-    int glowColour() {
-        return gradA != 0 ? Logic.blend(lit, gradB, 0.45f) : accent;
-    }
+    /** Soft glow behind the S badge: neutral silver on pure black
+        in both themes — theme tint washed the S ground purple on
+        Johal's unit (video f58ab, 31 Dec 2026). */
+    int glowColour() { return 0xFF9AA3AD; }
 
     /** Which grounding profile (HeroArt MODE_*): floor/shadow/
         reflection strengths differ per Light mode. */

@@ -191,7 +191,7 @@ public class MusicActivity extends Activity {
                         double w = 2 * Math.PI * freq / rate, cw = Math.cos(w), coeff = 2 * cw;
                         double s0 = 0, s1 = 0, s2 = 0;
                         for (int i = 0; i < n; i++) { s0 = data[i] / 32768.0 + coeff * s1 - s2; s2 = s1; s1 = s0; }
-                        bands[b] = (float) Math.min(1, Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / n * 14);
+                        bands[b] = (float) Math.min(1, Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / n * 6); // lower mic gain: was saturating every band
                     }
                     view.onMicBands(bands);
                 }
@@ -241,7 +241,7 @@ public class MusicActivity extends Activity {
         private float controls = 1f; // 1 shown, 0 hidden (animated)
         private boolean looping;
         private float seekTouchX = -1;
-        private float fftRms; private long silentSince; private boolean silentLogged;
+        private float fftRms; private float agcGain = 1f; private long silentSince; private boolean silentLogged;
         private int pressed; // 1 prev 2 play 3 next
         private final Bitmap icPlay = icon(R.drawable.ic_lucide_play);
         private final Bitmap icPause = icon(R.drawable.ic_lucide_pause);
@@ -352,13 +352,18 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     float mag = (float) Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128f;
                     if (mag > peak) peak = mag;
                 }
-                float bassBoost = 1.9f - 1.1f * i / (float) targets.length; targets[i] = Math.min(1f, peak * bassBoost);
+                float bassBoost = 1.25f - 0.5f * i / (float) targets.length; targets[i] = peak * bassBoost;
             }
             float peak = 0; for (float t : targets) peak = Math.max(peak, t);
             fftRms = peak;
-            // AGC: quiet sources still dance, loud ones don't pin.
-            if (peak > 0.03f) { float g = Math.min(2.2f, 0.85f / peak);
-                for (int i = 0; i < targets.length; i++) targets[i] = Math.min(1f, targets[i] * g); }
+            // Slow AGC toward a 0.55 peak (was instant 0.85 every
+            // frame: bars pinned at max, no bass variation).
+            if (peak > 0.03f) {
+                float want = Math.max(0.35f, Math.min(1.4f, 0.55f / peak));
+                agcGain += (want - agcGain) * (want < agcGain ? 0.25f : 0.03f);
+            }
+            for (int i = 0; i < targets.length; i++)
+                targets[i] = Logic.barLevel(targets[i] * agcGain);
             long now = SystemClock.uptimeMillis();
             if (peak < 0.02f) { if (silentSince == 0) silentSince = now; }
             else { silentSince = 0; silentLogged = false; }
@@ -369,7 +374,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         private void onMicLocked(float[] bands) {
             shiftTargets();
             for (int i = 0; i < targets.length; i++)
-                targets[i] = Math.min(1f, bands[Math.min(bands.length - 1, i * bands.length / targets.length)] * (1.5f - 0.7f * i / (float) targets.length));
+                targets[i] = Logic.barLevel(bands[Math.min(bands.length - 1, i * bands.length / targets.length)] * (1.15f - 0.4f * i / (float) targets.length));
             fftRms = 1f; silentSince = 0; fftLive = true;
             fftAt = SystemClock.uptimeMillis();
         }

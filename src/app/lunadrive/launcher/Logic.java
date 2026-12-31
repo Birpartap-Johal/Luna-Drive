@@ -813,8 +813,15 @@ final class Logic {
     }
     /** Frame-rate independent smoothing: fast attack, soft release. */
     static float smoothLevel(float cur, float target, float dtSeconds) {
-        float rate = target > cur ? 18f : 6.5f;
+        float rate = target > cur ? 18f : 9f; // release fast enough to fall between bass beats
         return cur + (target - cur) * Math.min(1f, Math.max(0f, dtSeconds) * rate);
+    }
+    /** Soft-knee bar level: loud bass compresses instead of
+        clipping at max, so beat-to-beat variation stays visible
+        (Johal: Minimal glass bars always max, 31 Dec 2026). */
+    static float barLevel(float raw) {
+        float r = Math.max(0f, raw);
+        return Math.min(0.92f, r / (r + 0.55f) * 1.25f);
     }
     static boolean visualizerSilent(float rms, boolean playing, long silentForMs) {
         return playing && rms < 0.02f && silentForMs > 1500;
@@ -828,7 +835,7 @@ final class Logic {
         double frac = bands <= 1 ? 0 : band / (double) (bands - 1);
         double shape = 0.25 + 0.75 * Math.exp(-frac * 3.0);
         double wave = 0.5 + 0.5 * Math.sin(posMs / 480.0 + band * 0.45);
-        return (float) Math.max(0.05, Math.min(1.0, (0.18 + 0.82 * pulse) * shape * (0.55 + 0.45 * wave)));
+        return (float) Math.max(0.05, Math.min(0.88, (0.12 + 0.68 * pulse) * shape * (0.55 + 0.45 * wave)));
     }
     /** Badge glow pulse: gentle breathing 0.72..1.0 over the logo
         phase, never strobing. t in animation ms. */
