@@ -80,6 +80,7 @@ final class Media {
                 }
                 @Override public void onMetadataChanged(MediaMetadata d) {
                     metaAt.put(m.getSessionToken(), android.os.SystemClock.elapsedRealtime());
+                    newest = m.getSessionToken(); // track change: this session is freshest, reject stale
                     // Garbled vendor fields (Johal photo v1.3.3):
                     // log the raw fields once per change so the
                     // next diagnostics photo shows which field lied.
@@ -112,15 +113,26 @@ final class Media {
         Bluetooth sessions often report NONE/null while music is
         audibly playing, which left the button a triangle forever.
         Unknown state falls back to whether music is active. */
+    // Position-advancing detector: vendor BT sessions can report
+    // PAUSED forever while the song audibly plays (Johal v1.5.2:
+    // bars only moved in "play mode", button showed paused).
+    private static long lastPosSample = -1, lastPosAt;
+    private static boolean posAdvancing;
+    static boolean positionAdvancing(MediaController m) {
+        if (m == null) return false;
+        long now = android.os.SystemClock.elapsedRealtime();
+        long pos = position(m);
+        if (lastPosSample >= 0 && now - lastPosAt >= 450) {
+            long d = pos - lastPosSample;
+            posAdvancing = d > 200 && d < (now - lastPosAt) * 2 + 1500;
+            lastPosSample = pos; lastPosAt = now;
+        } else if (lastPosSample < 0) { lastPosSample = pos; lastPosAt = now; }
+        return posAdvancing;
+    }
     static boolean playingNow(Context c, MediaController m) {
-        PlaybackState s = m == null ? null : m.getPlaybackState();
-        if (s != null) {
-            int st = s.getState();
-            if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) return true;
-            if (st == PlaybackState.STATE_PAUSED || st == PlaybackState.STATE_STOPPED) return false;
-        }
         AudioManager am = c.getSystemService(AudioManager.class);
-        return am != null && am.isMusicActive();
+        boolean active = am != null && am.isMusicActive();
+        return Logic.playbackTruth(playing(m), active, positionAdvancing(m));
     }
 
     /** The phone in Android Auto was the last one playing. */
@@ -131,8 +143,9 @@ final class Media {
         MediaController first = null, paused = null, phone = null;
         String last = lastApp();
         long firstMeta = -1;
+        boolean musicActive = c.getSystemService(AudioManager.class).isMusicActive();
         for (MediaController m : watched) {
-            if (playing(m)) {
+            if (playing(m) || (musicActive && title(m) != null && metaAt.containsKey(m.getSessionToken()))) {
                 if (m.getSessionToken().equals(newest)) return remember(m);
                 // Several sessions can claim playing (stale vendor
                 // session + real Bluetooth one): prefer a real
@@ -193,12 +206,27 @@ final class Media {
     static boolean can(MediaController m, long action) { return m != null && m.getPlaybackState() != null && (m.getPlaybackState().getActions() & action) != 0; }
 
     /** Album art if the session sends any (Bluetooth often does not). */
-    static android.graphics.Bitmap art(MediaController m) {
+    static android.graphics.Bitmap art(MediaController m) { return art(null, m); }
+    static android.graphics.Bitmap art(Context ctx, MediaController m) {
         MediaMetadata d = m == null ? null : m.getMetadata();
         if (d == null) return null;
         android.graphics.Bitmap b = d.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_ART);
         if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+        if (b != null && (b.getWidth() < 32 || b.getHeight() < 32)) b = null; // placeholder
+        if (b == null && ctx != null) {
+            // Bluetooth/vendor sessions often send art only as a URI.
+            for (String key : new String[] {MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
+                    MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI}) {
+                String uri = d.getString(key);
+                if (uri == null || uri.isEmpty()) continue;
+                try (java.io.InputStream in = ctx.getContentResolver().openInputStream(android.net.Uri.parse(uri))) {
+                    if (in != null) b = android.graphics.BitmapFactory.decodeStream(in);
+                } catch (Exception ignored) {}
+                if (b != null && b.getWidth() >= 32) break;
+                b = null;
+            }
+        }
         return b;
     }
 
@@ -363,7 +391,7 @@ final class Media {
             if (!sent) { systemKey(key); sent = true; }
             return active || sent; // a command went out: don't also open the player
         }
-        boolean wasPlaying = playing(m);
+        boolean wasPlaying = playingNow(c, m);
         // Explicit play/pause beats toggle for AVRCP to an iPhone; toggle is a later route.
         int explicit = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
                 ? (wasPlaying ? KeyEvent.KEYCODE_MEDIA_PAUSE : KeyEvent.KEYCODE_MEDIA_PLAY) : key;

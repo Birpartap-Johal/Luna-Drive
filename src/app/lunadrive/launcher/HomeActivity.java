@@ -54,7 +54,7 @@ import java.util.concurrent.Executors;
 
 /** The home screen. All positions are in the units of {@link Logic.Grid}, which fits them to any display. */
 public class HomeActivity extends Activity {
-    private static final int LOCATION = 1, PICTURE = 2, SOUND = 3, BLUETOOTH = 4;
+    private static final int LOCATION = 1, SOUND = 3, BLUETOOTH = 4;
     private static final int[] LIMITS = {0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130};
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -110,8 +110,6 @@ public class HomeActivity extends Activity {
     private boolean animFirstFrameSeen;
     private final Runnable uncoverCheck = () -> decideCover("grace-end");
     private android.graphics.Bitmap hero;
-    private android.graphics.Bitmap ownCar;
-    private long ownCarStamp = -1;
     private boolean movingShown;
     private long stillSince;
     private String sheetName;
@@ -523,33 +521,11 @@ public class HomeActivity extends Activity {
         (-2, or any drawn-shape choice). Decoded downscaled, cached,
         re-read only when the file changes. */
     private android.graphics.Bitmap carBitmap() {
-        if (Store.prefs(this).getInt("car shape", 0) == -1) {
-            File f = CarArt.file(this);
-            long stamp = f.exists() ? f.lastModified() : -1;
-            if (stamp < 0) { ownCar = null; ownCarStamp = -1; }
-            if (stamp > 0 && stamp != ownCarStamp) {
-                ownCarStamp = stamp;
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(f.getPath(), o);
-                o.inSampleSize = 1;
-                while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > 1024) o.inSampleSize *= 2;
-                o.inJustDecodeBounds = false;
-                ownCar = BitmapFactory.decodeFile(f.getPath(), o);
-            }
-            if (ownCar != null) return ownCar;
-        }
         if (hero == null) hero = BitmapFactory.decodeResource(getResources(), R.drawable.hero_cutout);
         return hero;
     }
 
-    /** True when the bundled Swift cutout is the car picture (its
-        floor anchors to the diagonal tyre line); Johal's own
-        picture gets the generic contact shadow instead. */
-    private boolean bundledCar() {
-        android.graphics.Bitmap car = carBitmap();
-        return hero != null && car == hero;
-    }
+    private boolean bundledCar() { return true; }
 
     private Typeface font(String file, String otherwise) {
         try { return Typeface.createFromAsset(getAssets(), file); } catch (RuntimeException e) { return Typeface.create(otherwise, otherwise.endsWith("condensed") ? Typeface.BOLD : Typeface.NORMAL); }
@@ -1632,7 +1608,7 @@ public class HomeActivity extends Activity {
         if (shape >= CarArt.SHAPE.length) shape = 0; // Corrupted pref must not crash Settings.
         int colourPref = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1)));
         final int shapeShown = shape;
-        setting(list, "Your car", "Shape and colour, or your own picture", shapeShown == -1 ? "Your picture" : shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
+        setting(list, "Your car", "Shape and colour", shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
 
         // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);
@@ -1729,7 +1705,7 @@ public class HomeActivity extends Activity {
 
     private void openCar() {
         int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], raw = Store.prefs(this).getInt("car shape", 0), shape = Math.min(CarArt.SHAPE.length - 1, Math.max(0, raw)), colour = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1))), third = w / 3;
-        boolean own = raw == -1, bundled = raw == -2;
+        boolean own = false, bundled = raw == -2 || raw == -1;
         FrameLayout s = openSheet("Your car");
         for (int i = 0; i < 3; i++) {
             int n = i;
@@ -1758,14 +1734,8 @@ public class HomeActivity extends Activity {
             if (!own && !bundled && n == colour) mark(s, 20 + i * step + step / 2 - 30, 456, 60);
         }
         line(s, 0, 464, w, 2);
-        // Own picture replaces the car in the animation and on the home
-        // screen; the Swift picture row is the clear way back.
-        int rowH = Math.max(64, Math.min(80, (h - 466) / 2));
-        FrameLayout b = button(s, "Use your own picture", 0, 466, w, rowH, () -> pick(PICTURE, "image/*"));
-        text(b, "Use your own picture", 32, 10, w - 180, 36, 28, bold, p.ink, Gravity.START);
-        text(b, own ? "In use now, in the animation and at home. Tap to change it" : "Shows in the animation and at home. A clear background looks best", 32, 46, w - 180, 26, 20, medium, p.soft, Gravity.START);
-        icon(b, R.drawable.ic_plus, w - 84, 14, 52, p.accent);
-        FrameLayout b2 = button(s, "Use the Swift picture", 0, 466 + rowH, w, rowH, () -> saveCar(-2, colour));
+        int rowH = Math.max(64, Math.min(80, h - 466));
+        FrameLayout b2 = button(s, "Use the Swift picture", 0, 466, w, rowH, () -> saveCar(-2, colour));
         text(b2, "Use the Swift picture", 32, 10, w - 180, 36, 28, bold, p.ink, Gravity.START);
         text(b2, bundled ? "In use now" : "The picture that came with Luna Drive", 32, 46, w - 180, 26, 20, medium, p.soft, Gravity.START);
         icon(b2, R.drawable.ic_car, w - 84, 14, 52, p.accent);
@@ -1821,46 +1791,13 @@ public class HomeActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         android.net.Uri from = data.getData();
         background.execute(() -> {
-            boolean ok = what == PICTURE ? copyPicture(from) : copySound(from);
+boolean ok = copySound(from);
             main.post(() -> {
                 if (root == null) build(); // Android closed the app while the file was being chosen.
-                if (!ok) say(what == PICTURE ? "Couldn't open that picture" : "Couldn't use that file. Choose a sound under 5 MB");
-                else if (what == PICTURE) saveCar(-1, Store.prefs(this).getInt("car colour", 1));
+                if (!ok) say("Couldn't use that file. Choose a sound under 5 MB");
                 else voice(Welcome.OWN);
             });
         });
-    }
-
-    private boolean copyPicture(android.net.Uri from) {
-        try {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            try (InputStream in = getContentResolver().openInputStream(from)) { BitmapFactory.decodeStream(in, null, o); }
-            if (o.outWidth <= 0) return false;
-            o.inJustDecodeBounds = false;
-            o.inSampleSize = 1;
-            while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > 1400) o.inSampleSize *= 2;
-            Bitmap b;
-            try (InputStream in = getContentResolver().openInputStream(from)) { b = BitmapFactory.decodeStream(in, null, o); }
-            if (b == null) return false;
-            try (InputStream in = getContentResolver().openInputStream(from)) {
-                int rot = new android.media.ExifInterface(in)
-                        .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
-                int deg = rot == 6 ? 90 : rot == 3 ? 180 : rot == 8 ? 270 : 0;
-                if (deg != 0) {
-                    android.graphics.Matrix m = new android.graphics.Matrix();
-                    m.postRotate(deg);
-                    b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
-                }
-            } catch (IOException | RuntimeException ignored) {}
-            float k = Math.min(1, 700f / Math.max(b.getWidth(), b.getHeight()));
-            b = Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * k)), Math.max(1, Math.round(b.getHeight() * k)), true);
-            File part = new File(getFilesDir(), "part");
-            try (OutputStream out = new FileOutputStream(part)) { b.compress(Bitmap.CompressFormat.PNG, 100, out); }
-            return part.renameTo(CarArt.file(this));
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
     }
 
     private boolean copySound(android.net.Uri from) {

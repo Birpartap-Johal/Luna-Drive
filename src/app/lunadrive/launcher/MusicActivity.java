@@ -255,7 +255,7 @@ public class MusicActivity extends Activity {
                     Diag.log("Music waves stage 2 silent >1.5s while playing (Bluetooth bypass?), trying mic");
                     startMicIfChosen();
                     if (!micRunning) Diag.log("Music waves stage 4: beat-synth fallback (mic unavailable/off)"); }
-                boolean live = fftLive && now - fftAt < 600 && playing && !silent;
+                boolean live = fftLive && now - fftAt < 600 && !silent; // decoupled from play/pause icon state
                 MediaController mc = controller();
                 long pos = mc == null ? now : Media.position(mc);
                 for (int i = 0; i < levels.length; i++) {
@@ -263,11 +263,10 @@ public class MusicActivity extends Activity {
                             : playing ? Logic.beatLevel(pos, 120, i, levels.length)
                             : 0.16f + 0.13f * (float) Math.sin(now / 620.0 + i * 0.55)
                                     * (float) Math.sin(now / 1700.0 + i * 0.13);
-                    float rate = target > levels[i] ? 14f : 5f; // fast attack, soft fall
-                    levels[i] += (target - levels[i]) * Math.min(1f, dt * rate);
+levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 }
                 invalidate();
-                main.postDelayed(this, 33);
+                main.postDelayed(this, 16); // ~60fps, no choppy 30fps steps
             }
         };
 
@@ -283,10 +282,13 @@ public class MusicActivity extends Activity {
                     float mag = (float) Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128f;
                     if (mag > peak) peak = mag;
                 }
-                targets[i] = Math.min(1f, peak * 1.6f);
+                float bassBoost = 1.9f - 1.1f * i / (float) targets.length; targets[i] = Math.min(1f, peak * bassBoost);
             }
             float peak = 0; for (float t : targets) peak = Math.max(peak, t);
             fftRms = peak;
+            // AGC: quiet sources still dance, loud ones don't pin.
+            if (peak > 0.03f) { float g = Math.min(2.2f, 0.85f / peak);
+                for (int i = 0; i < targets.length; i++) targets[i] = Math.min(1f, targets[i] * g); }
             long now = SystemClock.uptimeMillis();
             if (peak < 0.02f) { if (silentSince == 0) silentSince = now; }
             else { silentSince = 0; silentLogged = false; }
@@ -295,7 +297,7 @@ public class MusicActivity extends Activity {
         }
         void onMicBands(float[] bands) {
             for (int i = 0; i < targets.length; i++)
-                targets[i] = bands[Math.min(bands.length - 1, i * bands.length / targets.length)];
+                targets[i] = Math.min(1f, bands[Math.min(bands.length - 1, i * bands.length / targets.length)] * (1.5f - 0.7f * i / (float) targets.length));
             fftRms = 1f; silentSince = 0; fftLive = true;
             fftAt = SystemClock.uptimeMillis();
         }
@@ -385,7 +387,7 @@ public class MusicActivity extends Activity {
             // Immersive full-bleed: blurred-art feel via scaled art
             // + dark veil, no panel box (Johal).
             MediaController mc = controller();
-            Bitmap bgArt = mc == null ? null : Media.art(mc);
+            Bitmap bgArt = mc == null ? null : Media.art(MusicActivity.this, mc);
             if (bgArt != null && !bgArt.isRecycled()) {
                 float sc = Math.max(getWidth() / (float) bgArt.getWidth(), getHeight() / (float) bgArt.getHeight()) * 1.15f;
                 float bw = bgArt.getWidth() * sc, bh = bgArt.getHeight() * sc;
@@ -397,20 +399,20 @@ public class MusicActivity extends Activity {
                     gold ? 0xE60D0B09 : 0xE60A1420, gold ? 0xF20D0B09 : 0xF2081018, Shader.TileMode.CLAMP));
             c.drawRect(0, 0, getWidth(), getHeight(), paint);
             paint.setShader(null);
-            text(c, "LUNA  MUSIC", sx(640), 34, 21,
+            text(c, "LUNA  MUSIC", sx(640), 30, 19,
                     gold ? 0xFF9A8A72 : 0xFF7E93A3, true, 1f, 0.12f);
 
             // Circle: up top with controls, centre when they hide.
             float cx = sx(640);
-            float cyShown = sy(238), cyHidden = sy(330);
+            float cyShown = sy(222), cyHidden = sy(298);
             float cy = cyHidden + (cyShown - cyHidden) * controls;
-            float r = sx(102);
+            float r = sx(92);
             // Radial bars, big around the smaller circle.
             paint.setStrokeCap(Paint.Cap.ROUND);
             for (int i = 0; i < levels.length; i++) {
                 double a = i * 2 * Math.PI / levels.length - Math.PI / 2;
                 float inner = r + sx(14);
-                float outer = inner + sx(18 + 78 * levels[i]);
+                float outer = inner + sx(14 + 58 * levels[i]);
                 int col = blend(0xFFFFFFFF, accent, i / (float) levels.length);
                 paint.setColor(col);
                 paint.setStrokeWidth(sx(4));
@@ -419,7 +421,7 @@ public class MusicActivity extends Activity {
             }
             drawArt(c, cx, cy, r, accent);
             // Name + artist underneath, always.
-            float nameY = 478 + (560 - 478) * (1 - controls);
+            float nameY = 452 + (512 - 452) * (1 - controls); // clear below bars
             text(c, title(), cx, nameY, 46, 0xFFFFFFFF, true, 1f, 0f);
             text(c, artistLine(), cx, nameY + 42, 26,
                     gold ? 0xFFCBC0BC : 0xFF9FB4C2, false, 1f, 0f);
@@ -431,7 +433,7 @@ public class MusicActivity extends Activity {
 
         private void drawArt(Canvas c, float cx, float cy, float r, int accent) {
             MediaController m = controller();
-            Bitmap art = m == null ? null : Media.art(m);
+            Bitmap art = m == null ? null : Media.art(MusicActivity.this, m);
             c.save();
             Path clip = new Path();
             clip.addCircle(cx, cy, r, Path.Direction.CW);
@@ -441,18 +443,22 @@ public class MusicActivity extends Activity {
                 float w = art.getWidth() * scale, h = art.getHeight() * scale;
                 c.drawBitmap(art, null, new RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), paint);
             } else {
-                // Premium Luna fallback: moon over soft waves.
+                // Sample fallback (glass-shown): dark navy, stars, crescent.
                 paint.setShader(new LinearGradient(cx, cy - r, cx, cy + r,
-                        0xFF7FA8BC, 0xFF2E4A5E, Shader.TileMode.CLAMP));
+                        0xFF0B2440, 0xFF0E3A4A, Shader.TileMode.CLAMP));
                 c.drawCircle(cx, cy, r, paint);
                 paint.setShader(null);
-                paint.setColor(Color.argb(70, 255, 255, 255));
-                c.drawCircle(cx - r * 0.35f, cy + r * 0.3f, r * 0.42f, paint);
-                c.drawCircle(cx + r * 0.25f, cy + r * 0.45f, r * 0.5f, paint);
-                paint.setColor(accent);
-                c.drawCircle(cx + r * 0.48f, cy - r * 0.52f, r * 0.2f, paint);
-                paint.setColor(0xFFDCEEF2);
-                c.drawCircle(cx + r * 0.4f, cy - r * 0.58f, r * 0.17f, paint);
+                paint.setColor(0xFFFFFFFF);
+                for (int i = 0; i < 46; i++) {
+                    float a = i * 2.399f, rr = r * (0.15f + 0.8f * ((i * 37 % 100) / 100f));
+                    paint.setAlpha(90 + (i * 53 % 150));
+                    c.drawCircle(cx + (float) Math.cos(a) * rr, cy + (float) Math.sin(a) * rr, sx(1.8f), paint);
+                }
+                paint.setAlpha(255);
+                paint.setColor(0xFFF4F7FA);
+                c.drawCircle(cx + r * 0.42f, cy - r * 0.48f, r * 0.20f, paint);
+                paint.setColor(0xFF0D2C46);
+                c.drawCircle(cx + r * 0.52f, cy - r * 0.56f, r * 0.18f, paint);
             }
             c.restore();
             paint.setStyle(Paint.Style.STROKE);

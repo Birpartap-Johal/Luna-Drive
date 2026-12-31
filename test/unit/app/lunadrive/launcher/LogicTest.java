@@ -540,4 +540,13 @@ public class LogicTest {
         assertEquals(0.5f, Logic.seekFraction(640, 250, 1030), 0.001f);
         assertEquals(1f, Logic.seekFraction(2000, 250, 1030), 0.001f);
     }
+
+    @Test public void playbackTruthAndSmoothing() {
+        assertTrue(Logic.playbackTruth(false, true, false)); // stale PAUSED, music audible
+        assertTrue(Logic.playbackTruth(false, false, true)); // position advancing
+        assertFalse(Logic.playbackTruth(false, false, false));
+        float v=0; for(int i=0;i<60;i++) v=Logic.smoothLevel(v,1f,1f/60f);
+        assertTrue(v>0.95f && v<=1f);
+        assertTrue(Logic.smoothLevel(1f,0f,1f/60f)>0.85f); // soft release
+    }
 }

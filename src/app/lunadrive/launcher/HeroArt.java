@@ -37,7 +37,7 @@ import android.graphics.Shader;
 final class HeroArt {
     private HeroArt() {}
 
-    static final float COMP_H = 1.24f;
+    static final float COMP_H = 1.36f;
 
     private static Bitmap cachedPlain;
     private static Bitmap cachedFloor;
@@ -98,7 +98,7 @@ final class HeroArt {
         return 0xFF000000;
     }
     private static int reflAlpha(int mode) {
-        return mode == MODE_DARK ? 58 : 72;
+        return mode == MODE_DARK ? 82 : 112;
     }
 
     /** Soft elliptical radial pool centred (cx,cy), radii (rx,ry),
@@ -205,10 +205,10 @@ final class HeroArt {
         c.restore();
         paint.setAlpha(255);
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-        float fadeTop = sheared ? h * 0.74f : h * 0.985f;
+        float fadeTop = sheared ? h * 0.70f : h * 0.985f;
         paint.setShader(new LinearGradient(0, fadeTop, 0, h * COMP_H,
                 new int[] {0xE6FFFFFF, 0x66FFFFFF, 0x00FFFFFF},
-                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+                new float[] {0f, 0.68f, 1f}, Shader.TileMode.CLAMP));
         c.drawRect(strip, paint);
         paint.setShader(null);
         paint.setXfermode(null);

@@ -776,6 +776,16 @@ final class Logic {
     }
     /** Visualizer silence: FFT present but ~zero while playing
         (Bluetooth sink bypasses Android mix) for over 1.5s. */
+    /** Playback truth: audible music or advancing position beats a
+        stale PAUSED state from a vendor Bluetooth session. */
+    static boolean playbackTruth(boolean explicitPlaying, boolean musicActive, boolean positionAdvancing) {
+        return explicitPlaying || musicActive || positionAdvancing;
+    }
+    /** Frame-rate independent smoothing: fast attack, soft release. */
+    static float smoothLevel(float cur, float target, float dtSeconds) {
+        float rate = target > cur ? 18f : 6.5f;
+        return cur + (target - cur) * Math.min(1f, Math.max(0f, dtSeconds) * rate);
+    }
     static boolean visualizerSilent(float rms, boolean playing, long silentForMs) {
         return playing && rms < 0.02f && silentForMs > 1500;
     }
@@ -816,8 +826,8 @@ final class Logic {
         that line and the car looked like it was gliding (Johal,
         30 Dec 2026). Shadow, contact patches and the sheared
         reflection all anchor to these two points. */
-    static final double FRONT_TYRE_X = 0.596, FRONT_TYRE_Y = 0.954;
-    static final double REAR_TYRE_X = 0.927, REAR_TYRE_Y = 0.805;
+    static final double FRONT_TYRE_X = 0.60, FRONT_TYRE_Y = 0.99;
+    static final double REAR_TYRE_X = 0.91, REAR_TYRE_Y = 0.76;
 
     /** Ground-line height (fraction of box height) at xFrac of box
         width: level under the front of the car, then rising along
@@ -833,7 +843,7 @@ final class Logic {
         box of aspect w/h): the mirror is squashed by REFL_SQUASH and
         sheared so both tyre contact points reflect onto themselves
         on the diagonal ground line instead of a horizontal strip. */
-    static final double REFL_SQUASH = 0.38;
+    static final double REFL_SQUASH = 0.45;
     static double reflectionShear(double aspect) {
         double dy = REAR_TYRE_Y - FRONT_TYRE_Y;
         double dx = REAR_TYRE_X - FRONT_TYRE_X;
