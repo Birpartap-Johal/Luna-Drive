@@ -169,6 +169,7 @@ public class HomeActivity extends Activity {
         Store.prefs(this).edit().putBoolean("muted", false).apply();
         animListenerRef = this::showWelcomeAnim;
         Welcome.animListener = animListenerRef;
+        Welcome.decidedListener = () -> decideCover("greet-decided");
         Welcome.watch(getApplicationContext()); // Greet on wake too: this display sleeps instead of rebooting.
         Welcome.maybe(getApplicationContext());
     }
@@ -597,7 +598,7 @@ public class HomeActivity extends Activity {
         getSystemService(AudioManager.class).abandonAudioFocus(focus);
         Auto.stop(this);
         main.removeCallbacksAndMessages(null);
-        if (Welcome.animListener == animListenerRef) Welcome.animListener = null;
+        if (Welcome.animListener == animListenerRef) { Welcome.animListener = null; Welcome.decidedListener = null; }
         // Welcome's screen receiver stays registered for the life of the process,
         // so a wake is still seen if this activity was torn down in the meantime.
         background.shutdown();

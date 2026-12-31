@@ -448,7 +448,7 @@ public class LogicTest {
         // (elapsed reset) and genuine later wake allowed.
         assertTrue(Logic.greetSuppressed(90000, 60000, true));
         assertTrue(Logic.greetSuppressed(90000, 60000, false));
-        assertTrue(Logic.greetSuppressed(200000, 60000, false)); // boot flicker
+        assertFalse(Logic.greetSuppressed(200000, 60000, false)); // wake after boot greet: MUST greet (v1.6.8)
         assertTrue(Logic.greetSuppressed(350000, 100000, true)); // slow boot
         assertFalse(Logic.greetSuppressed(5000, 60000, true)); // reboot
         assertFalse(Logic.greetSuppressed(900000, 60000, false));

@@ -578,8 +578,13 @@ final class Logic {
     static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
         if (last < 0 || now < last) return false;
         if (now - last < 60000) return true;
-        if (bootTrigger && last <= 300000 && now - last < 300000) return true;
-        return last <= 180000 && now - last < 180000;
+        // Slow-boot second BOOT trigger only. A WAKE greeting must
+        // never be suppressed for minutes after a boot greeting:
+        // v1.6.7 did that and Johal's ignition-on intro vanished
+        // (black cover, then home, no animation, no sound).
+        // Genuine screen-off clears the guard in arm(); a <3s
+        // flicker is stopped by the in-memory claim instead.
+        return bootTrigger && last <= 300000 && now - last < 300000;
     }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */

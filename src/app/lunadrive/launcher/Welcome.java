@@ -69,6 +69,15 @@ final class Welcome {
         (interval/muted) instead of waiting out the grace. */
     private static long greetDecidedAt = -1;
     static boolean greetDecidedSince(long t) { return greetDecidedAt > t; }
+    /** HomeActivity re-decides the dark cover the moment a greeting
+        is decided/suppressed; without this a suppressed wake sat
+        black for the whole 8s cover grace (Johal, v1.6.7). */
+    static Runnable decidedListener;
+    private static void markDecided() {
+        greetDecidedAt = SystemClock.elapsedRealtime();
+        Runnable r = decidedListener;
+        if (r != null) new Handler(Looper.getMainLooper()).post(r);
+    }
     /** One-line intro trace (v1.2.5): cover/anim/audio events with
         elapsed offsets, flushed as a single Diag line at animation
         finish or uncover — Diag.log commits prefs synchronously, so
@@ -178,7 +187,7 @@ final class Welcome {
         if (awayMs >= m * 60000L) return true;
         Diag.log("Welcome suppressed (interval " + m + " min, off " +
                 (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + "): " + why);
-        greetDecidedAt = SystemClock.elapsedRealtime();
+        markDecided();
         return false;
     }
 
@@ -354,12 +363,15 @@ final class Welcome {
         // (long-idle cold start) used to clear the anti-double guard
         // seconds after a greeting, letting BOOT/SCREEN_ON/maybe()
         // greet again overlapping. Only clear when last greet is old.
-        long lg = Store.prefs(app).getLong(LAST_GREET, -1);
-        boolean recent = Logic.greetSuppressed(SystemClock.elapsedRealtime(), lg, false);
-        android.content.SharedPreferences.Editor ed = Store.prefs(app).edit()
-                .putLong(ARMED, SystemClock.elapsedRealtime());
-        if (!recent) ed.remove(LAST_GREET).remove(LAST_GREET_BOOT);
-        ed.commit();
+        // Genuine screen-off ALWAYS re-arms (Johal spec: greet on
+        // every wake). v1.6.7 kept the guard for 3 min after a
+        // boot greeting, so ignition off/on soon after boot got
+        // no intro at all. A <3s wake flicker is still stopped
+        // by the in-memory claim + live-audio check in greet().
+        Store.prefs(app).edit()
+                .putLong(ARMED, SystemClock.elapsedRealtime())
+                .remove(LAST_GREET).remove(LAST_GREET_BOOT)
+                .commit();
         Diag.log("Welcome: " + why + ", next screen-on will greet");
     }
 
@@ -414,22 +426,18 @@ final class Welcome {
     /** Genuine stop (screen off >=3s) re-arms greeting; a wake
         flicker (<3s off) does not — that flicker was the double. */
     static synchronized void resetClaimIfAway(long awayMs) {
-        if (awayMs < 3000) return;
-        // Boot-settling flicker must not re-arm (v1.6.7 double intro).
-        if (lastGreetClaimAt >= 0
-                && Logic.greetSuppressed(SystemClock.elapsedRealtime(), lastGreetClaimAt, false)) return;
-        lastGreetClaimAt = -1;
+        if (awayMs >= 3000) lastGreetClaimAt = -1;
     }
     private static synchronized void greet(final Context c, String why, boolean bootTrigger) {
         Diag.init(c);
         migrate(c);
-        if (Store.prefs(c).getBoolean("muted", false)) { greetDecidedAt = SystemClock.elapsedRealtime(); Diag.log("Welcome suppressed (muted): " + why); return; }
+        if (Store.prefs(c).getBoolean("muted", false)) { markDecided(); Diag.log("Welcome suppressed (muted): " + why); return; }
         long now = SystemClock.elapsedRealtime();
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger)) {
-            greetDecidedAt = now;
+            markDecided();
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
             return;
         }
@@ -439,7 +447,7 @@ final class Welcome {
         // audio check make exactly one greeting win, others log.
         Audio live = audio;
         if (live != null && !live.finished && now - lastGreetClaimAt < Logic.AUDIO_MAX_MS) {
-            greetDecidedAt = now;
+            markDecided();
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
         }
@@ -448,7 +456,7 @@ final class Welcome {
             // exception fell through and greeted a second time
             // when BOOT_COUNT changed between triggers — Johal's
             // music intro followed by a chime-only intro.
-            greetDecidedAt = now;
+            markDecided();
             Diag.log("Welcome suppressed (claim held): " + why);
             return;
         }
