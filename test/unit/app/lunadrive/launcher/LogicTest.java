@@ -448,11 +448,24 @@ public class LogicTest {
         // (elapsed reset) and genuine later wake allowed.
         assertTrue(Logic.greetSuppressed(90000, 60000, true));
         assertTrue(Logic.greetSuppressed(90000, 60000, false));
-        assertFalse(Logic.greetSuppressed(200000, 60000, false)); // wake after boot greet: MUST greet (v1.6.8)
+        // Wake after boot greet with a genuine screen-off (off at
+        // 100s, after the intro, away 100s): MUST greet (v1.6.8).
+        assertFalse(Logic.greetSuppressed(200000, 60000, false, 100000));
+        // Same wake but no recorded screen-off: slow-boot second
+        // trigger, same start — suppressed (v1.6.13 double intro).
+        assertTrue(Logic.greetSuppressed(200000, 60000, false, -1));
         assertTrue(Logic.greetSuppressed(350000, 100000, true)); // slow boot
         assertFalse(Logic.greetSuppressed(5000, 60000, true)); // reboot
         assertFalse(Logic.greetSuppressed(900000, 60000, false));
         assertFalse(Logic.greetSuppressed(900000, -1, true));
+        // v1.6.13 long-idle flicker: greet at 60s, screen off at
+        // 62s (during intro), back on at 67s — suppressed even
+        // though away >3s (old resetClaimIfAway let it greet).
+        assertTrue(Logic.greetSuppressed(67000, 60000, false, 5000));
+        // Genuine short stop: off at 80s (intro done), away 5s.
+        assertFalse(Logic.greetSuppressed(85000, 60000, false, 5000));
+        // Flicker off during intro but away 10 min: new start.
+        assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);

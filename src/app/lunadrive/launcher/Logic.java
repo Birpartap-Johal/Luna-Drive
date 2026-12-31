@@ -576,15 +576,30 @@ final class Logic {
         A boot greeting also holds the claim for 3 min against
         wake flickers; arm() must not clear it in that window. */
     static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
+        return greetSuppressed(now, last, bootTrigger, -1);
+    }
+    /** v1.6.13 (Johal: still 2 intro sounds turning on after a
+        long idle). The loopholes were arm() clearing the persisted
+        guard on ANY screen-off and a >3s wake flicker resetting
+        the in-memory claim: cold-boot greet, vendor screen
+        off/on settling flicker, second greet. Now the guard is
+        never cleared by screen-off; a re-greet inside the window
+        needs a GENUINE re-arm — screen went off only after the
+        previous intro had finished (last + AUDIO_MAX_MS) and
+        stayed off >=3s (ignition off/on after the intro: greet,
+        v1.6.8). A flicker off during the intro, or a second
+        trigger with no recorded screen-off at all (slow boot:
+        BOOT_COMPLETED then SCREEN_ON minutes later), is the same
+        start and is suppressed. awayMs < 0 = off duration
+        unknown / no screen-off recorded. */
+    static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs) {
         if (last < 0 || now < last) return false;
-        if (now - last < 60000) return true;
-        // Slow-boot second BOOT trigger only. A WAKE greeting must
-        // never be suppressed for minutes after a boot greeting:
-        // v1.6.7 did that and Johal's ignition-on intro vanished
-        // (black cover, then home, no animation, no sound).
-        // Genuine screen-off clears the guard in arm(); a <3s
-        // flicker is stopped by the in-memory claim instead.
-        return bootTrigger && last <= 300000 && now - last < 300000;
+        boolean genuineRearm = awayMs >= 3000 && now - awayMs >= last + AUDIO_MAX_MS;
+        if (genuineRearm) return false;
+        if (now - last < 90000) return true;
+        // Slow-boot second trigger (boot or wake with no genuine
+        // screen-off since an early-boot greeting): same start.
+        return last <= 300000 && now - last < 300000;
     }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */

@@ -55,7 +55,6 @@ final class Welcome {
         two through. 60s covers a whole boot sequence. A genuine recorded
         screen-off clears the guard (see arm), so Johal's spec — greet on
         every wake, however short the stop — still holds. */
-    private static final long NO_REPEAT = 60000;
     private static final String LAST_GREET = "last greet elapsed";
     private static final String LAST_GREET_BOOT = "last greet boot";
     private static long lastScreenOn = -1;
@@ -274,8 +273,8 @@ final class Welcome {
         }
         long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
         if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
-        resetClaimIfAway(awayMs);
-        if (intervalAllows(app, awayMs, why)) greet(app, why);
+        armStopToken++; // wake: cancel arm()'s delayed intro stop
+        if (intervalAllows(app, awayMs, why)) greet(app, why, false, awayMs);
         bringFront(app, "screen on");
     }
 
@@ -351,28 +350,38 @@ final class Welcome {
         }, 700);
     }
 
+    /** Cancels arm()'s delayed intro stop when the screen returns. */
+    private static int armStopToken;
     private static void arm(Context app, String why) {
         lastScreenOff = SystemClock.elapsedRealtime();
-        Audio a = audio; if (a != null) a.stopNow(); // no intro to a dark screen
         trace("screen-off");
         Diag.init(app);
-        if (Store.prefs(app).getLong(ARMED, 0) != 0) return; // Keep the first off time.
-        // commit, not apply: power may be cut right after this. Clearing the
-        // anti-double guard here is what lets a genuine short stop greet again.
-        // v1.5.0 double-audio fix: a screen-off flicker during wake
-        // (long-idle cold start) used to clear the anti-double guard
-        // seconds after a greeting, letting BOOT/SCREEN_ON/maybe()
-        // greet again overlapping. Only clear when last greet is old.
-        // Genuine screen-off ALWAYS re-arms (Johal spec: greet on
-        // every wake). v1.6.7 kept the guard for 3 min after a
-        // boot greeting, so ignition off/on soon after boot got
-        // no intro at all. A <3s wake flicker is still stopped
-        // by the in-memory claim + live-audio check in greet().
-        Store.prefs(app).edit()
-                .putLong(ARMED, SystemClock.elapsedRealtime())
-                .remove(LAST_GREET).remove(LAST_GREET_BOOT)
-                .commit();
-        Diag.log("Welcome: " + why + ", next screen-on will greet");
+        // v1.6.13: arm() must NEVER clear the anti-double guard.
+        // Clearing it on any screen-off was the double intro after
+        // long idle: cold-boot greet, vendor off/on settling
+        // flicker, guard gone, second greet. Logic.greetSuppressed
+        // now decides from the recorded off time instead — a
+        // genuine off after the intro finished re-greets, a flicker
+        // during it does not.
+        if (Store.prefs(app).getLong(ARMED, 0) == 0) {
+            // commit, not apply: power may be cut right after this.
+            Store.prefs(app).edit()
+                    .putLong(ARMED, SystemClock.elapsedRealtime())
+                    .commit();
+            Diag.log("Welcome: " + why + ", next screen-on will greet");
+        }
+        // No intro to a dark screen — but not instantly: a settling
+        // flicker back on within a few seconds must not kill the
+        // intro and then replay it (two intro sounds). Stop only
+        // if the screen is still off after the grace.
+        Audio a = audio;
+        if (a != null && !a.finished) {
+            int token = ++armStopToken;
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (token == armStopToken && audio == a
+                        && Store.prefs(app).getLong(ARMED, 0) != 0) a.stopNow("screen off");
+            }, 3500);
+        }
     }
 
     /** If a screen-off is recorded and the screen is on now, consume it and
@@ -388,8 +397,8 @@ final class Welcome {
             Diag.log("Welcome: stale screen-off from before a reboot ignored");
             return true;
         }
-        resetClaimIfAway(away);
-        if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s");
+        armStopToken++;
+        if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s", false, away);
         return true;
     }
 
@@ -409,7 +418,9 @@ final class Welcome {
 
     /** Play the greeting, unless off or muted. The reason is logged either way,
         so a screenshot of Music diagnostics shows what fired it. */
-    private static void greet(Context c, String why) { greet(c, why, false); }
+    private static void greet(Context c, String why, boolean bootTrigger) {
+        greet(c, why, bootTrigger, -1);
+    }
 
     /** bootTrigger: cold-boot/activity-start and BOOT_COMPLETED are the same
         start, however far apart a slow boot puts them. If either already
@@ -418,17 +429,17 @@ final class Welcome {
         record in arm(), and an elapsed-clock reset (reboot) also clears it
         implicitly, so the next overnight start still greets. */
     private static long lastGreetClaimAt = -1;
-    private static synchronized boolean claimGreet() {
-        long now = SystemClock.elapsedRealtime();
-        if (lastGreetClaimAt >= 0 && now - lastGreetClaimAt < NO_REPEAT) return false;
+    /** In-memory mirror of the persisted guard (v1.6.13): a claim
+        is only re-taken inside the window on a genuine re-arm
+        (off after the intro finished, away >=3s). The old
+        resetClaimIfAway cleared the claim for ANY >3s flicker —
+        exactly the long-idle double intro. */
+    private static synchronized boolean claimGreet(long now, long awayMs) {
+        if (lastGreetClaimAt >= 0
+                && Logic.greetSuppressed(now, lastGreetClaimAt, false, awayMs)) return false;
         lastGreetClaimAt = now; return true;
     }
-    /** Genuine stop (screen off >=3s) re-arms greeting; a wake
-        flicker (<3s off) does not — that flicker was the double. */
-    static synchronized void resetClaimIfAway(long awayMs) {
-        if (awayMs >= 3000) lastGreetClaimAt = -1;
-    }
-    private static synchronized void greet(final Context c, String why, boolean bootTrigger) {
+    private static synchronized void greet(final Context c, String why, boolean bootTrigger, long awayMs) {
         Diag.init(c);
         migrate(c);
         if (Store.prefs(c).getBoolean("muted", false)) { markDecided(); Diag.log("Welcome suppressed (muted): " + why); return; }
@@ -436,7 +447,7 @@ final class Welcome {
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
-        if (Logic.greetSuppressed(now, last, bootTrigger)) {
+        if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
             return;
@@ -451,7 +462,7 @@ final class Welcome {
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
         }
-        if (!claimGreet()) {
+        if (!claimGreet(now, awayMs)) {
             // Claim held: ALWAYS suppress (v1.6.7). The old boot
             // exception fell through and greeted a second time
             // when BOOT_COUNT changed between triggers — Johal's
@@ -801,7 +812,11 @@ final class Welcome {
             v1.3.1 let that thread start an orphan looping bed
             under the replay's bed (music twice, looping on). */
         synchronized void rearm() {
-            if (finished || voiceStarted) return;
+            // Pause-early replay must never re-sound an intro that
+            // already started: resetting chimeStarted here played
+            // chime+music a second time on the replay (v1.6.13).
+            // Keep the live audio; carShown() still adds the voice.
+            if (finished || voiceStarted || chimeStarted) return;
             epoch++;
             bedFadeToken++;
             MediaPlayer b = bed, ch = chime; bed = null; chime = null;
