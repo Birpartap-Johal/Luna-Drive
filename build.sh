@@ -23,6 +23,13 @@ base64 -d assets-b64/chime.mp3.b64         > res/raw/chime.mp3
 base64 -d assets-b64/music_bed.mp3.b64     > res/raw/music_bed.mp3
 base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
+base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4
+base64 -d assets-b64/vanish_appear.mp3.b64 > res/raw/vanish_appear.mp3
+base64 -d assets-b64/vanish_end.jpg.b64 > res/drawable-nodpi/vanish_end.jpg
+mkdir -p assets/vanish_appear
+base64 -d assets-b64/vanish_appear.zip.b64 > build-appear.zip
+python3 -m zipfile -e build-appear.zip assets/vanish_appear
+rm -f build-appear.zip
 base64 -d docs/home-mockup.jpg.b64         > docs/home-mockup.jpg
 rm -rf build; mkdir -p build/classes build/gen
 sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.xml > build/AndroidManifest.xml
@@ -31,7 +38,7 @@ sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.
   --rename-manifest-package "app.lunadrive.launcher" \
   --min-sdk-version 26 --target-sdk-version 36 \
   --version-code "$CODE" --version-name "$VERSION" \
-  --java build/gen -o build/base.apk build/res.zip
+  --java build/gen -A assets -o build/base.apk build/res.zip
 javac -encoding UTF-8 -Xlint:all -nowarn --release 11 -cp "$JAR" -d build/classes \
   build/gen/app/lunadrive/launcher/R.java src/app/lunadrive/launcher/*.java
 "$BT/d8" --release --min-api 26 --lib "$JAR" --output build build/classes/app/lunadrive/launcher/*.class

@@ -66,18 +66,26 @@ final class WelcomeAnim extends FrameLayout {
     static final long REFL_END = 5150;       // after landing, at home
     static final long HANDOFF_START = 5200; // gauge car shows, overlay fades over it
     static final long DUR = 5450;
-    // Vanish style timeline (Johal, 31 Dec 2026): car-only exact
-    // wipe, slow — 1.8s out at centre, empty mist, home revealed
-    // with empty car space, then the SAME left-to-right wipe
-    // brings the car back at home (no fade-in, no black band).
-    static final long VANISH_OUT_START = 2800;
-    static final long VANISH_OUT_END = 4600;   // 1.8s vanish
-    static final long VANISH_BG_OUT_START = 4900; // empty mist lifts
-    static final long VANISH_BG_OUT_END = 5400;
-    static final long VANISH_IN_START = 5400;
-    static final long VANISH_IN_END = 7200;    // 1.8s wipe back in
-    static final long VANISH_HANDOFF = 7200;   // gauge car under overlay
-    static final long VANISH_DUR = 7450;
+    // Vanish style (Johal videos, 1 Jan 2027): S logo, then his
+    // 9s disappearance video (car in, lights, vanishes, empty
+    // blue-mist background left), background lifts revealing home
+    // with EMPTY left car space, then his ProRes 4444 appearance
+    // (alpha preserved as a WebP frame sequence — Android video
+    // alpha is unreliable on vendor decoders) reappears the car
+    // exactly in the home box, black shadow settling under it.
+    // Appearance animates 0-1.5s then holds static; 1.8s used.
+    static final long VANISH_VIDEO_DUR = 9000;
+    static final long VANISH_BG_OUT_START = 10400; // 1.4 S + 9 video
+    static final long VANISH_BG_OUT_END = 10900;   // empty home revealed
+    static final long VANISH_IN_START = 10900;
+    static final long VANISH_IN_END = 12700;       // 1.8s appearance
+    static final long VANISH_HANDOFF = 12700;      // gauge car under overlay
+    static final long VANISH_DUR = 12950;
+    static final int APPEAR_FRAMES = 54;           // 30fps x 1.8s
+    private long vt(long x) { return x + shift; }  // vanish phases shift with late video
+    private Bitmap[] appearFrames;
+    private MediaPlayer appearAudio;
+    private boolean appearAudioStarted;
     // Current style (Johal, 1 Jan 2027): S logo + chime, then his
     // 7s video (chimes/dings in its audio stay), then the SAME car
     // glides centre -> left widgets, no pop. Glide timing shifts
@@ -91,7 +99,9 @@ final class WelcomeAnim extends FrameLayout {
     private long reflStartT() { return glideEndT() + (REFL_START - GLIDE_END); }
     private long reflEndT() { return glideEndT() + (REFL_END - GLIDE_END); }
     private long handoffT() { return glideEndT() + (HANDOFF_START - GLIDE_END); }
-    private long durT() { return style == Logic.INTRO_VANISH ? VANISH_DUR : glideEndT() + (DUR - GLIDE_END); }
+    private long durT() { return style == Logic.INTRO_VANISH ? vt(VANISH_DUR) : glideEndT() + (DUR - GLIDE_END); }
+    private long videoDur() { return style == Logic.INTRO_VANISH ? VANISH_VIDEO_DUR : VIDEO_DUR; }
+    private long carInT() { return style == Logic.INTRO_VANISH ? 3900 : CAR_IN_START; }
     private TextureView videoView;
     private MediaPlayer videoPlayer;
     private boolean videoReady, videoStarted, videoDone, videoFailed, videoPaused;
@@ -162,7 +172,7 @@ final class WelcomeAnim extends FrameLayout {
         this.style = Logic.introStyle(style);
         this.done = done;
         setClickable(true);
-        if (style == Logic.INTRO_CURRENT) {
+        if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             videoView = new TextureView(c);
             videoView.setOpaque(true);
             videoView.setAlpha(0f); // VISIBLE so its surface exists to prepare during the S logo
@@ -174,6 +184,25 @@ final class WelcomeAnim extends FrameLayout {
                 @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
             });
         }
+        if (style == Logic.INTRO_VANISH) {
+            // Pre-decode appearance frames during the 9s
+            // disappearance video so reappearance never pays a
+            // decode stall. Scaled to ~448px wide (home box size).
+            new Thread(() -> {
+                Bitmap[] frames = new Bitmap[APPEAR_FRAMES];
+                try {
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inScaled = true; o.inDensity = 720; o.inTargetDensity = 448;
+                    for (int i = 0; i < APPEAR_FRAMES; i++) {
+                        java.io.InputStream in = getContext().getAssets().open(
+                                String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1));
+                        frames[i] = BitmapFactory.decodeStream(in, null, o);
+                        in.close();
+                    }
+                } catch (Exception e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
+                appearFrames = frames;
+            }, "vanish-appear-decode").start();
+        }
         // No full-screen hardware layer: it forced a second
         // full-screen render+composite every frame on the vendor
         // GPU. Everything drawn here is a pre-rendered bitmap, so
@@ -184,7 +213,7 @@ final class WelcomeAnim extends FrameLayout {
         if (videoPlayer != null || finished) return;
         try {
             MediaPlayer mp = new MediaPlayer();
-            AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.welcome_video);
+            AssetFileDescriptor afd = getResources().openRawResourceFd(style == Logic.INTRO_VANISH ? R.raw.vanish_disappear : R.raw.welcome_video);
             mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
             afd.close();
             mp.setSurface(new Surface(st));
@@ -195,7 +224,7 @@ final class WelcomeAnim extends FrameLayout {
                 // Glide from the actual end frame: shift the rest
                 // of the timeline if the video ran late.
                 long t = clock.time();
-                long want = VIDEO_START + VIDEO_DUR;
+                long want = VIDEO_START + videoDur();
                 if (t > want) shift = t - want;
                 Diag.log("WelcomeAnim video complete t=" + t + " shift=" + shift);
             });
@@ -226,16 +255,26 @@ final class WelcomeAnim extends FrameLayout {
         if (videoPlayer != null && videoStarted && !videoDone && !videoPaused) {
             try { videoPlayer.pause(); videoPaused = true; } catch (RuntimeException ignored) {}
         }
+        if (appearAudio != null && appearAudioStarted) {
+            try { appearAudio.pause(); } catch (RuntimeException ignored) {}
+        }
     }
     void resumeVideo() {
         if (videoPlayer != null && videoPaused && !finished) {
             try { videoPlayer.start(); videoPaused = false; } catch (RuntimeException ignored) {}
+        }
+        if (appearAudio != null && appearAudioStarted && !finished) {
+            try { appearAudio.start(); } catch (RuntimeException ignored) {}
         }
     }
     private void releaseVideo() {
         if (videoPlayer != null) {
             try { videoPlayer.release(); } catch (RuntimeException ignored) {}
             videoPlayer = null;
+        }
+        if (appearAudio != null) {
+            try { appearAudio.release(); } catch (RuntimeException ignored) {}
+            appearAudio = null;
         }
     }
 
@@ -250,6 +289,7 @@ final class WelcomeAnim extends FrameLayout {
     @Override protected void onDetachedFromWindow() {
         driving = false;
         releaseVideo();
+        if (appearFrames != null) { for (Bitmap f : appearFrames) if (f != null) f.recycle(); appearFrames = null; }
         Choreographer.getInstance().removeFrameCallback(frameCb);
         super.onDetachedFromWindow();
     }
@@ -332,6 +372,10 @@ final class WelcomeAnim extends FrameLayout {
             // exact frame the glide crossfades from.
             plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_video_end);
         }
+        if (style == Logic.INTRO_VANISH) {
+            // Empty-mist end frame: fallback if video fails.
+            plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.vanish_end);
+        }
         if (videoView != null) {
             // Cover-fit 16:9 video on the 16:10 unit: uniform
             // scale, centred crop, never stretched.
@@ -341,7 +385,7 @@ final class WelcomeAnim extends FrameLayout {
             lp.leftMargin = (W - vw) / 2; lp.topMargin = (H - vh) / 2;
             videoView.setLayoutParams(lp);
         }
-        if (style == Logic.INTRO_VANISH) { bgBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_bg); float ps = Math.max(W / 1280f, H / 800f); plateDst.set((W - 1280f * ps) / 2f, (H - 800f * ps) / 2f, (W + 1280f * ps) / 2f, (H + 800f * ps) / 2f); }
+        if (style == Logic.INTRO_VANISH) { float ps = Math.max(W / 1280f, H / 720f); plateDst.set((W - 1280f * ps) / 2f, (H - 720f * ps) / 2f, (W + 1280f * ps) / 2f, (H + 720f * ps) / 2f); }
         if (car != null) {
             if (bundled && plateBmp != null) {
                 // Plate cover-fitted (uniform scale, centred crop):
@@ -418,15 +462,17 @@ final class WelcomeAnim extends FrameLayout {
         long wall = SystemClock.elapsedRealtime();
         if (firstFrameWall < 0) firstFrameWall = wall;
         long t = clock.frame(wall);
-        if (style == Logic.INTRO_CURRENT && t >= VIDEO_START) maybeStartVideo();
-        boolean videoUnder = style == Logic.INTRO_CURRENT && videoStarted && !videoFailed
-                && t >= VIDEO_START && t < glideStartT() + 900;
+        if (style != Logic.INTRO_ORIGINAL && t >= VIDEO_START) maybeStartVideo();
+        long videoOutStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
+        long videoOutEnd = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_END) : glideStartT() + 900;
+        boolean videoUnder = style != Logic.INTRO_ORIGINAL && videoStarted && !videoFailed
+                && t >= VIDEO_START && t < videoOutEnd;
         if (videoUnder && videoView != null) {
             float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
-                    * (1 - ease(seg(t, glideStartT(), glideStartT() + 900)));
+                    * (1 - ease(seg(t, videoOutStart, videoOutEnd)));
             // Black under the video fade-in: dashboard must never
             // show through before the video is opaque.
-            if (t < glideStartT() && va < 1f) {
+            if (t < videoOutStart && va < 1f) {
                 bmpPaint.setAlpha(Math.round(255 * (1 - va)));
                 bmpPaint.setColor(0xFF000000);
                 c.drawRect(0, 0, W, H, bmpPaint);
@@ -437,7 +483,7 @@ final class WelcomeAnim extends FrameLayout {
             // car coincide through the crossfade — a static video
             // left a ghost double car 49px apart at glide+550ms
             // (frame simulation, 1 Jan 2027).
-            if (t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
+            if (style == Logic.INTRO_CURRENT && t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
                 float g = ease(seg(t, glideStartT(), glideEndT()));
                 float bw = lerp(centreBox.width(), homeBox.width(), g);
                 float bcx = lerp(centreBox.centerX(), homeBox.centerX(), g);
@@ -458,12 +504,12 @@ final class WelcomeAnim extends FrameLayout {
 
     private void drawOverlay(Canvas c, long t, boolean videoUnder, long wall) {
         int W = getWidth(), H = getHeight();
-        if (!carInFired && t >= CAR_IN_START) {
+        if (!carInFired && t >= carInT()) {
             carInFired = true;
             if (carIn != null) carIn.run(); // car starts fading in now
         }
         if (phaseAt[0] < 0) phaseAt[0] = wall - firstFrameWall;
-        if (phaseAt[1] < 0 && t >= CAR_IN_START) phaseAt[1] = wall - firstFrameWall;
+        if (phaseAt[1] < 0 && t >= carInT()) phaseAt[1] = wall - firstFrameWall;
         if (phaseAt[2] < 0 && t >= glideStartT()) phaseAt[2] = wall - firstFrameWall;
         if (phaseAt[3] < 0 && t >= glideEndT()) phaseAt[3] = wall - firstFrameWall;
         if (t >= glideStartT() && t <= glideEndT()) {
@@ -480,7 +526,7 @@ final class WelcomeAnim extends FrameLayout {
         // ground over the whole 1.8s glide left a black veil over the
         // widgets for most of it (Johal, v1.6.5: "black thingy").
         // Ground stays fully opaque until glide starts: no home flash.
-        int groundAlpha = style == Logic.INTRO_VANISH ? Math.round(255 * (1 - ease(seg(t, VANISH_BG_OUT_START, VANISH_BG_OUT_END)))) : Math.round(255 * (1 - ease(seg(t, glideStartT(), glideStartT() + 350))));
+        int groundAlpha = style == Logic.INTRO_VANISH ? Math.round(255 * (1 - ease(seg(t, vt(VANISH_BG_OUT_START), vt(VANISH_BG_OUT_END))))) : Math.round(255 * (1 - ease(seg(t, glideStartT(), glideStartT() + 350))));
         if (!videoUnder && groundAlpha > 0 && groundBmp != null) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
@@ -490,13 +536,15 @@ final class WelcomeAnim extends FrameLayout {
         // Magic centre (v1.5.0): Johal's composite plate emerges
         // from black — background a hair first (dim plate), then
         // full brightening as car fades in; crossfades out on glide.
-        if (!videoUnder && plateBmp != null) {
-            float pa = ease(seg(t, CAR_IN_START, CAR_IN_END))
+        if (!videoUnder && plateBmp != null && (style != Logic.INTRO_VANISH || videoFailed || (!videoStarted && t > VIDEO_START + 1000))) {
+            float pa = style == Logic.INTRO_VANISH
+                    ? ease(seg(t, VIDEO_START, VIDEO_START + 250)) * (1 - ease(seg(t, vt(VANISH_BG_OUT_START), vt(VANISH_BG_OUT_END))))
+                    : ease(seg(t, CAR_IN_START, CAR_IN_END))
                     * (1 - ease(seg(t, glideStartT(), glideStartT() + 900))); // end-frame out over 900ms of glide: no car pop
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 RectF dst = plateDst;
-                if (t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
+                if (style == Logic.INTRO_CURRENT && t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
                     // Same glide-follow transform as the video, so
                     // the fallback plate car never ghosts.
                     float sc = box.width() > 0 ? lerp(centreBox.width(), homeBox.width(), glide) / centreBox.width() : 1f;
@@ -538,48 +586,54 @@ final class WelcomeAnim extends FrameLayout {
 
 
         if (style == Logic.INTRO_VANISH) {
-            // Vanish (Johal): mist bg + car centre, the CAR ONLY
-            // wipes out left-to-right — exact clip on the car box,
-            // no black band/line at the edge — empty mist holds,
-            // home appears with empty car space, then the car
-            // wipes back in at home the same way (left-to-right
-            // reveal, not a fade), shadow settling with it.
-            float bgA = ease(seg(t, CAR_IN_START, CAR_IN_END))
-                    * (1 - ease(seg(t, VANISH_BG_OUT_START, VANISH_BG_OUT_END)));
-            if (bgBmp != null && bgA > 0.01f) {
-                bmpPaint.setAlpha(Math.round(255 * bgA));
-                c.drawBitmap(bgBmp, null, plateDst.width() > 0 ? plateDst : new RectF(0,0,W,H), bmpPaint);
-                bmpPaint.setAlpha(255);
-            }
-            float centreA = ease(seg(t, CAR_IN_START, CAR_IN_END));
-            if (car != null && centreA > 0.01f && t < VANISH_OUT_END) {
-                float wipe = ease(seg(t, VANISH_OUT_START, VANISH_OUT_END)); // slow, left -> right
-                if (wipe < 1f) {
-                    c.save();
-                    c.clipRect(centreBox.left + centreBox.width() * wipe, centreBox.top,
-                            centreBox.right, centreBox.bottom);
-                    HeroArt.draw(c, car, centreBox, centreA, 0f, bundled, floorColour, floorMode);
-                    c.restore();
+            // Vanish videos (Johal): disappearance video plays
+            // above (videoUnder) / empty-mist plate fallback, its
+            // background lifts revealing home with empty car space
+            // (gauge car hidden), then the alpha appearance frames
+            // reappear the car exactly in the home box — final
+            // frame car bbox mapped onto homeBox, so handoff to
+            // the gauge car has no pop. Black shadow settles under
+            // it as it appears (no reflection).
+            if (homeBox != null && t >= vt(VANISH_IN_START)) {
+                if (!appearAudioStarted) {
+                    appearAudioStarted = true;
+                    try {
+                        appearAudio = MediaPlayer.create(getContext(), R.raw.vanish_appear);
+                        if (appearAudio != null) { appearAudio.setVolume(0.8f, 0.8f); appearAudio.start(); }
+                    } catch (RuntimeException e) { Diag.log("WelcomeAnim appear audio failed: " + e); }
+                }
+                float handoff = 1 - ease(seg(t, vt(VANISH_HANDOFF), vt(VANISH_DUR)));
+                float shadowA = ease(seg(t, vt(VANISH_IN_START), vt(VANISH_IN_END))) * handoff;
+                if (car != null && shadowA > 0.01f)
+                    HeroArt.drawFloor(c, car, homeBox, shadowA, bundled, floorColour, floorMode);
+                Bitmap[] frames = appearFrames;
+                if (frames == null && car != null && handoff > 0.01f) {
+                    // Frames still decoding: fade the cutout in
+                    // rather than popping when they land.
+                    HeroArt.drawCar(c, car, homeBox,
+                            ease(seg(t, vt(VANISH_IN_START), vt(VANISH_IN_END))) * handoff,
+                            bundled, floorColour, floorMode);
+                }
+                if (frames != null && handoff > 0.01f) {
+                    int fi = (int) Math.min(APPEAR_FRAMES - 1,
+                            Math.max(0, (t - vt(VANISH_IN_START)) * APPEAR_FRAMES
+                                    / (VANISH_IN_END - VANISH_IN_START)));
+                    Bitmap f = frames[fi];
+                    if (f != null && !f.isRecycled()) {
+                        // Crop 440,210 1080x650; final car bbox in
+                        // crop 20,17-1054,629 maps onto homeBox.
+                        float sx = homeBox.width() / 1034f, sy = homeBox.height() / 612f;
+                        box.set(homeBox.left - 20f * sx, homeBox.top - 17f * sy,
+                                homeBox.left + 1060f * sx, homeBox.top + 633f * sy);
+                        bmpPaint.setAlpha(Math.round(255 * handoff));
+                        c.drawBitmap(f, null, box, bmpPaint);
+                        bmpPaint.setAlpha(255);
+                    }
                 }
             }
-            if (car != null && homeBox != null && t >= VANISH_IN_START) {
-                float wipe = ease(seg(t, VANISH_IN_START, VANISH_IN_END)); // same wipe, revealing
-                float homeA = 1 - ease(seg(t, VANISH_HANDOFF, VANISH_DUR)); // handoff crossfade only
-                float shadowA = ease(seg(t, VANISH_IN_START, VANISH_IN_END));
-                if (wipe > 0f && homeA > 0.01f) {
-                    c.save();
-                    // Exact car width; height includes the shadow
-                    // spill below the box so it wipes in with the car.
-                    c.clipRect(homeBox.left, homeBox.top,
-                            homeBox.left + homeBox.width() * wipe,
-                            homeBox.top + homeBox.height() * HeroArt.COMP_H);
-                    HeroArt.draw(c, car, homeBox, homeA, shadowA, bundled, floorColour, floorMode);
-                    c.restore();
-                }
-            }
-            if (!landedFired && t >= VANISH_HANDOFF) { landedFired = true; if (landed != null) landed.run(); }
+            if (!landedFired && t >= vt(VANISH_HANDOFF)) { landedFired = true; if (landed != null) landed.run(); }
             if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }
-            if (!glideFired && t >= VANISH_BG_OUT_START) { glideFired = true; if (glideStart != null) glideStart.run(); }
+            if (!glideFired && t >= vt(VANISH_BG_OUT_START)) { glideFired = true; if (glideStart != null) glideStart.run(); }
             return;
         }
 

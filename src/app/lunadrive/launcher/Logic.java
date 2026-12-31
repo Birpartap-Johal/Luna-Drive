@@ -565,13 +565,13 @@ final class Logic {
         (Johal v1.3.1). 14s covers the 4s missed-logo fallback
         plus the approved 9s timeline and a small margin; the
         normal path stops at INTRO_AUDIO_TOTAL_MS from the logo. */
-    static final long AUDIO_MAX_MS = 20000;
+    static final long AUDIO_MAX_MS = 22000;
     /** Intro picture finished (Current video intro lands ~10.2s,
         done 11.2s): a genuine screen-off after this re-greets,
         even while the music tail is still fading. Decoupled from
         AUDIO_MAX_MS (watchdog) so the longer music cannot
         suppress a genuine short stop. */
-    static final long INTRO_DONE_MS = 12500;
+    static final long INTRO_DONE_MS = 14000;
     /** Single greeting claim across boot/wake (v1.6.7, Johal full
         restart: music intro, then a second chime-only intro).
         BOOT_COMPLETED, cold-boot activity start and SCREEN_ON are
@@ -637,12 +637,12 @@ final class Logic {
         fades (Johal, 1 Jan 2027). Settled = glide end per style:
         Current video intro 1.4s S + 7s video + 1.8s glide =
         10.2s; Original 4.45s (fade 8.45s, total ~10.65s — the
-        normal length); Vanish wipe-in ends 7.2s. The bed asset
+        normal length); Vanish appearance ends 12.7s. The bed asset
         is a seamless-crossfade instrumental loop (no singer),
         player looping as a safety net, hard-stopped by finish. */
     static long introSettledMs(int style) {
         switch (introStyle(style)) {
-            case INTRO_VANISH: return 7200;
+            case INTRO_VANISH: return 12700;
             case INTRO_ORIGINAL: return 4450;
             default: return 10200;
         }

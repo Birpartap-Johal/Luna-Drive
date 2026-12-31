@@ -442,12 +442,12 @@ public class LogicTest {
         assertFalse(Logic.audioCurrent(2, 3, 1, 1, false));
         assertFalse(Logic.audioCurrent(3, 3, 0, 1, false));
         assertFalse(Logic.audioCurrent(3, 3, 1, 1, true));
-        assertEquals(20000, Logic.AUDIO_MAX_MS);
-        assertEquals(12500, Logic.INTRO_DONE_MS);
+        assertEquals(22000, Logic.AUDIO_MAX_MS);
+        assertEquals(14000, Logic.INTRO_DONE_MS);
         // Music stays 4s after settled, per style (1 Jan 2027).
         assertEquals(14200, Logic.musicFadeAtMs(Logic.INTRO_CURRENT));
         assertEquals(8450, Logic.musicFadeAtMs(Logic.INTRO_ORIGINAL));
-        assertEquals(11200, Logic.musicFadeAtMs(Logic.INTRO_VANISH));
+        assertEquals(16700, Logic.musicFadeAtMs(Logic.INTRO_VANISH));
         // v1.6.7 single claim across boot/wake: second trigger
         // suppressed regardless of boot-count change; reboot
         // (elapsed reset) and genuine later wake allowed.
