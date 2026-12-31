@@ -773,8 +773,8 @@ final class Logic {
         0.92 -> 1.0 with a slight overshoot and fades in, starting
         POP_STAGGER_MS after the previous one. Six cards: last one
         done at 5*60 + 480 = 780ms, under the 900ms budget. */
-    static final long POP_STAGGER_MS = 60;
-    static final long POP_DUR_MS = 560;
+    static final long POP_STAGGER_MS = 90;
+    static final long POP_DUR_MS = 650;
     static final float POP_FROM_SCALE = 0.88f;
 
     private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
@@ -799,6 +799,16 @@ final class Logic {
     static float popRisePx(long elapsedMs, int index) {
         float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (float) POP_DUR_MS);
         return 22f * (1f - easeOutBack(k));
+    }
+    /** Widget entrance v1.5.9 (bounce never showed on unit):
+        fade-in + slight slide from the right, staggered, started
+        after landing with the overlay gone — visible, reliable.
+        Remaining X offset in design px, ease-out cubic. */
+    static final float POP_SLIDE_PX = 42f;
+    static float popSlidePx(long elapsedMs, int index) {
+        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (float) POP_DUR_MS);
+        float u = 1f - k;
+        return POP_SLIDE_PX * u * u * u;
     }
     /** Visualizer silence: FFT present but ~zero while playing
         (Bluetooth sink bypasses Android mix) for over 1.5s. */
@@ -827,7 +837,7 @@ final class Logic {
         return (float) Math.max(0.05, Math.min(1.0, (0.18 + 0.82 * pulse) * shape * (0.55 + 0.45 * wave)));
     }
     static float popAlpha(long elapsedMs, int index) {
-        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (POP_DUR_MS * 0.6f));
+        float k = clamp01((elapsedMs - index * POP_STAGGER_MS) / (float) POP_DUR_MS);
         return k * k * (3 - 2 * k); // smoothstep
     }
 

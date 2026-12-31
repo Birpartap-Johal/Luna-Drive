@@ -388,20 +388,15 @@ public class LogicTest {
     }
 
     @Test public void widgetPopStagger() {
-        // v1.2.6: cards pop staggered, overshoot slightly, settle at 1.
-        assertEquals(Logic.POP_FROM_SCALE, Logic.popScale(0, 0), 0.001f);
+        // v1.5.9: fade-in + slide from right, staggered, after
+        // landing (bounce ran hidden under the overlay).
+        assertEquals(Logic.POP_SLIDE_PX, Logic.popSlidePx(0, 0), 0.001f);
         assertEquals(0f, Logic.popAlpha(0, 0), 0.001f);
-        // Later cards have not started while the first is mid-pop.
-        assertEquals(Logic.POP_FROM_SCALE, Logic.popScale(100, 5), 0.001f);
-        // Overshoot: somewhere mid-pop the scale passes 1.0 gently.
-        boolean overshot = false;
-        for (long t = 0; t <= Logic.POP_DUR_MS; t += 16)
-            if (Logic.popScale(t, 0) > 1.0f && Logic.popScale(t, 0) < 1.03f) overshot = true;
-        assertTrue(overshot);
-        // All six done inside the 900ms budget, exactly settled.
+        assertEquals(Logic.POP_SLIDE_PX, Logic.popSlidePx(100, 5), 0.001f); // not started
+        assertTrue(Logic.popSlidePx(300, 0) < Logic.POP_SLIDE_PX);
+        assertTrue(Logic.popAlpha(300, 0) > 0f && Logic.popAlpha(300, 0) < 1f);
         long total = 5 * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
-        assertTrue(total < 900);
-        assertEquals(1f, Logic.popScale(total, 5), 0.001f);
+        assertEquals(0f, Logic.popSlidePx(total, 5), 0.001f);
         assertEquals(1f, Logic.popAlpha(total, 5), 0.001f);
     }
 

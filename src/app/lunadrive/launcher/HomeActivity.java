@@ -412,12 +412,15 @@ public class HomeActivity extends Activity {
     }
 
     private void hideWelcomeAnim() {
-        settleWidgetPop(); // tap-skip / any exit: home settled at once
+        boolean entranceArmed = popState == 1;
+        if (!entranceArmed) settleWidgetPop();
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
         if (Welcome.hasPendingAnim()) holdCover(); else removeCover();
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
         if (root != null && visible) showCar(); // stats/speed fresh at landing
+        if (entranceArmed && visible) startWidgetPopNow(0); // fade+slide, overlay gone
+        else if (entranceArmed) settleWidgetPop();
         if (visible) maybeShowPendingAnim();
     }
 
@@ -425,13 +428,13 @@ public class HomeActivity extends Activity {
     private void armWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 1;
-        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(Logic.POP_FROM_SCALE); v.setScaleY(Logic.POP_FROM_SCALE); v.setTranslationY(22f * grid.scale); }
+        for (View v : popCards) { v.setAlpha(0f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(Logic.POP_SLIDE_PX * grid.scale); }
     }
 
     private void startWidgetPop() {
-        // POP_START fires late-glide under the opaque ground; delay
-        // to landing so Johal actually sees the pop (audit v1.4.0).
-        main.postDelayed(() -> startWidgetPopNow(0), 500);
+        // No-op during the animation: the overlay hides the cards
+        // and hideWelcomeAnim settled/cancelled the pop, so Johal
+        // never saw it. Entrance starts at landing instead.
     }
     private void startWidgetPopNow(long fromElapsed) {
         if (popState != 1 && !(popState == 2 && fromElapsed > 0)) return;
@@ -445,10 +448,8 @@ public class HomeActivity extends Activity {
             long elapsed = a.getCurrentPlayTime();
             for (int i = 0; i < popCards.size(); i++) {
                 View v = popCards.get(i);
-                float sc = Logic.popScale(elapsed, i);
-                v.setScaleX(sc); v.setScaleY(sc);
                 v.setAlpha(Logic.popAlpha(elapsed, i));
-                v.setTranslationY(Logic.popRisePx(elapsed, i) * grid.scale);
+                v.setTranslationX(Logic.popSlidePx(elapsed, i) * grid.scale);
             }
         });
         popAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -463,7 +464,7 @@ public class HomeActivity extends Activity {
     private void settleWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 3;
-        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); }
+        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(0f); }
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -1572,7 +1573,7 @@ public class HomeActivity extends Activity {
         // ---- Welcome intro: five rows, nothing scattered (v1.3.0) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
         int animStyle = Logic.animStyle(Store.prefs(this).getInt("anim style", Logic.ANIM_BOUNCY));
-        setting(list, "Animation style", "Bouncy: glow, rising car, popping widgets", Logic.ANIM_STYLES[animStyle], () -> {
+        setting(list, "Animation style", "Bouncy: glow, rising car, sliding widgets", Logic.ANIM_STYLES[animStyle], () -> {
             Store.prefs(this).edit().putInt("anim style", Logic.nextAnimStyle(animStyle)).apply();
             openSettings();
         });
