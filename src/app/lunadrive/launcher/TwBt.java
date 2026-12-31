@@ -211,6 +211,20 @@ final class TwBt {
         send(GET_AV_INFO, -1, 0, 1);
     }
 
+    /** A2DP-sink key down/up separately, for FF/REW seek holds. */
+    boolean a2dpKeyDown(int key, boolean down) {
+        try {
+            if (a2dpSink == null) return false;
+            Method connected = a2dpSink.getClass().getMethod("getConnectedDevices");
+            List<?> devices = (List<?>) connected.invoke(a2dpSink);
+            if (devices == null || devices.isEmpty()) return false;
+            Method send = a2dpSink.getClass().getMethod("sendMediaKeyEvent", BluetoothDevice.class, KeyEvent.class);
+            for (Object d : devices)
+                send.invoke(a2dpSink, d, new KeyEvent(down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, key));
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
     /** Hidden A2DP-sink media key, for units using Android's Bluetooth stack. */
     boolean a2dpKey(int key) {
         try {

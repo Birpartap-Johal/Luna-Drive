@@ -26,7 +26,6 @@ import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.Toast;
 import java.util.Locale;
 
 /** Full-screen music player (Johal, 31 Dec 2026): two styles in
@@ -756,7 +755,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     return true;
                 }
                 if (Math.abs(y - tlY) < sy(46) && x >= tlX0 - sx(30) && x <= tlX1 + sx(30)) {
-                    seekTouchX = x;
+                    seekTouchX = x; // seek always attempted via all routes, no toast
                     return true;
                 }
                 return true;
@@ -771,8 +770,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 MediaController m = controller();
                 long dur = m == null ? 0 : Media.duration(m);
                 if (m != null && dur > 0) {
-                    if (!Media.seek(m, (long) (Logic.seekFraction(seekTouchX, tlX0, tlX1) * dur)))
-                        Toast.makeText(MusicActivity.this, "This player does not allow seeking", Toast.LENGTH_SHORT).show();
+                    media.seekTo(m, (long) (Logic.seekFraction(seekTouchX, tlX0, tlX1) * dur));
                 }
                 seekTouchX = -1;
                 showControls();

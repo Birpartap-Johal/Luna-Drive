@@ -66,6 +66,35 @@ final class Media {
 
     private final java.util.Map<MediaController, MediaController.Callback> callbacks = new java.util.HashMap<>();
     private final java.util.Map<MediaSession.Token, Long> metaAt = new java.util.HashMap<>();
+    private final java.util.Map<MediaSession.Token, String> fingerprints = new java.util.HashMap<>();
+    private final java.util.Map<MediaSession.Token, Long> lastPositions = new java.util.HashMap<>();
+
+    /** Poll-based track-change detection (see Logic.trackChanged):
+        called from current() on every refresh, so a song change
+        with no metadata callback still refreshes within a second
+        and the changed session wins over any stale one. */
+    private void pollTrackChange(MediaController m, boolean musicActive) {
+        MediaMetadata d = m.getMetadata();
+        if (d == null) return;
+        String fp = str(d.getText(MediaMetadata.METADATA_KEY_TITLE)) + "|"
+                + str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)) + "|"
+                + str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)) + "|"
+                + d.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        MediaSession.Token tok = m.getSessionToken();
+        String old = fingerprints.put(tok, fp);
+        PlaybackState ps = m.getPlaybackState();
+        long pos = ps == null ? -1 : ps.getPosition();
+        Long oldPos = lastPositions.put(tok, pos);
+        boolean changed = Logic.trackChanged(old, fp)
+                || (oldPos != null && Logic.positionReset(oldPos, pos));
+        if (changed && (musicActive || playing(m))) {
+            metaAt.put(tok, android.os.SystemClock.elapsedRealtime());
+            newest = tok;
+            if (tok.equals(cleanToken)) { cleanToken = null; cleanTitle = null; } // old name must not stick
+            Diag.log("Media track-change poll pkg=" + m.getPackageName() + " title=" + clip(title(m)));
+            onChange.run();
+        }
+    }
 
     private MediaController.Callback callback(MediaController m) {
         MediaController.Callback k = callbacks.get(m);
@@ -73,6 +102,7 @@ final class Media {
             k = new MediaController.Callback() {
                 private boolean was = playing(m);
                 @Override public void onPlaybackStateChanged(PlaybackState s) {
+                    pollTrackChange(m, true); // position/duration jump = re-read metadata
                     boolean is = playing(m);
                     if (is && !was) newest = m.getSessionToken();
                     was = is;
@@ -147,6 +177,7 @@ final class Media {
         long firstMeta = -1;
         boolean musicActive = c.getSystemService(AudioManager.class).isMusicActive();
         for (MediaController m : watched) {
+            pollTrackChange(m, musicActive);
             if (playing(m) || (musicActive && title(m) != null && metaAt.containsKey(m.getSessionToken()))) {
                 if (m.getSessionToken().equals(newest)) return remember(m);
                 // Several sessions can claim playing (stale vendor
@@ -279,11 +310,47 @@ final class Media {
         return dur > 0 ? Math.min(pos, dur) : Math.max(0, pos);
     }
 
-    /** Seek only when the session advertises it; false otherwise. */
-    static boolean seek(MediaController m, long ms) {
-        if (!can(m, PlaybackState.ACTION_SEEK_TO)) return false;
-        m.getTransportControls().seekTo(ms);
-        return true;
+    /** Seek working, not removed (Johal 31 Dec): vendor Bluetooth
+        sessions often don't advertise ACTION_SEEK_TO yet honour
+        transport seekTo (AVRCP absolute position). Routes in
+        sequence, verifying position actually moved toward the
+        target before trying the next, so no double-seek:
+        1 transport seekTo (always, advertised or not)
+        2 FF/REW hold via session button + A2DP sink (AVRCP)
+        3 FF/REW hold via system media key
+        No toast ever; Diag records which route landed. */
+    void seekTo(MediaController m, long targetMs) {
+        if (m == null) return;
+        long before = position(m);
+        Diag.log("seek target=" + targetMs + " before=" + before
+                + " advertised=" + can(m, PlaybackState.ACTION_SEEK_TO) + " pkg=" + m.getPackageName());
+        try { m.getTransportControls().seekTo(targetMs); } catch (Throwable ignored) {}
+        main.postDelayed(() -> seekVerify(m, targetMs, before, 1), 1400);
+    }
+    private void seekVerify(MediaController m, long target, long before, int route) {
+        long now = position(m);
+        boolean landed = Math.abs(now - target) < Math.abs(before - target) - 3000
+                || Math.abs(now - target) < 6000;
+        Diag.log("seek route" + route + " pos=" + now + " target=" + target + " landed=" + landed);
+        if (landed || route >= 3) { onChange.run(); return; }
+        int key = target > now ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
+        long hold = Math.max(400, Math.min(4000, Math.abs(target - now) / 12));
+        if (route == 1) {
+            m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+            TwBt.get(c).a2dpKeyDown(key, true);
+            main.postDelayed(() -> {
+                m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                TwBt.get(c).a2dpKeyDown(key, false);
+                main.postDelayed(() -> seekVerify(m, target, before, 2), 900);
+            }, hold);
+        } else {
+            AudioManager a = c.getSystemService(AudioManager.class);
+            a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+            main.postDelayed(() -> {
+                a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+                main.postDelayed(() -> seekVerify(m, target, before, 3), 900);
+            }, hold);
+        }
     }
 
     // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----

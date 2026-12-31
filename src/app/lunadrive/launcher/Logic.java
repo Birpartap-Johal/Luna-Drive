@@ -667,6 +667,18 @@ final class Logic {
         bogus short durations; a sub-30s "song" or a position
         already past the claimed end means unknown: hide the
         timeline (0) until a credible duration arrives. */
+    /** Track-change fingerprint: vendor Bluetooth sessions often
+        change the song WITHOUT onMetadataChanged (Johal 31 Dec:
+        playing Nimbus, screen stale garbled previous title).
+        Title/artist/duration change, or position resetting near
+        zero from deep in a track, means re-read metadata and
+        treat that session as freshest; the other session is stale. */
+    static boolean trackChanged(String oldFp, String newFp) {
+        return oldFp != null && newFp != null && !oldFp.equals(newFp);
+    }
+    static boolean positionReset(long oldPos, long newPos) {
+        return oldPos > 20000 && newPos >= 0 && newPos < 5000;
+    }
     static long credibleDuration(long durMs, long posMs) {
         if (durMs < 30000) return 0;
         if (posMs > durMs + 1500) return 0;

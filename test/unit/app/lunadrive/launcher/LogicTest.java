@@ -537,6 +537,13 @@ public class LogicTest {
         assertEquals(180000, Logic.credibleDuration(180000, 60000));
         assertEquals(30000, Logic.credibleDuration(30000, 0));
     }
+    @Test public void trackChangedPoll() {
+        assertTrue(Logic.trackChanged("a|a|x|180000", "Nimbus|Nimbus|y|200000"));
+        assertFalse(Logic.trackChanged("a|a|x|180000", "a|a|x|180000"));
+        assertFalse(Logic.trackChanged(null, "a"));
+        assertTrue(Logic.positionReset(120000, 2000));
+        assertFalse(Logic.positionReset(10000, 2000));
+    }
 
     @Test public void playerStyleSetting() {
         assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(Logic.PLAYER_GLASS));
