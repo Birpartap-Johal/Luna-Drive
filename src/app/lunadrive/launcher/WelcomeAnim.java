@@ -81,7 +81,7 @@ final class WelcomeAnim extends FrameLayout {
     static final long VANISH_IN_END = 12700;       // 1.8s appearance
     static final long VANISH_HANDOFF = 12700;      // gauge car under overlay
     static final long VANISH_DUR = 12950;
-    static final int APPEAR_FRAMES = 54;           // 30fps x 1.8s
+    static final int APPEAR_FRAMES = 43;           // 24fps x 1.8s
     private long vt(long x) { return x + shift; }  // vanish phases shift with late video
     private Bitmap[] appearFrames;
     private MediaPlayer appearAudio;
@@ -192,7 +192,7 @@ final class WelcomeAnim extends FrameLayout {
                 Bitmap[] frames = new Bitmap[APPEAR_FRAMES];
                 try {
                     BitmapFactory.Options o = new BitmapFactory.Options();
-                    o.inScaled = true; o.inDensity = 720; o.inTargetDensity = 448;
+                    o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
                     for (int i = 0; i < APPEAR_FRAMES; i++) {
                         java.io.InputStream in = getContext().getAssets().open(
                                 String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1));
