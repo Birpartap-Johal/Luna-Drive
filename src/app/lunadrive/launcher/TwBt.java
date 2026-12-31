@@ -199,6 +199,18 @@ final class TwBt {
         return true;
     }
 
+    /** Make Bluetooth the unit's audio source again — the same
+        nudge opening the factory Bluetooth app gives. Phone
+        music can play silently after welcome/mute focus changes
+        until this is sent (Johal v1.3.0). No play/pause command,
+        so playback itself is never toggled. */
+    void selectSource() {
+        if (!used() || !openState) return;
+        Diag.log("TW select Bluetooth audio source");
+        send(MSG_ACTIVITY, 192, 8, 3);
+        send(GET_AV_INFO, -1, 0, 1);
+    }
+
     /** Hidden A2DP-sink media key, for units using Android's Bluetooth stack. */
     boolean a2dpKey(int key) {
         try {

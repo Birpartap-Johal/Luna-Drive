@@ -459,6 +459,11 @@ final class Welcome {
         Audio(Context c, Runnable failed) {
             this.c = c; this.failed = failed;
             sound = soundChoice(c); level = musicLevel(c); voiceChoice = choice(c);
+            // Focus/attrs eagerly, on the arming thread: v1.3.0
+            // read am/attrs in carShown() while the logo threads
+            // were still creating them — own recording then died
+            // on a null AudioManager and the welcome was silent.
+            focus();
         }
 
         boolean audible() {
@@ -470,11 +475,14 @@ final class Welcome {
             if (am != null) return;
             am = c.getSystemService(AudioManager.class);
             attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
-            if (am == null) return;
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+            if (am == null) { Diag.log("Welcome audio: no AudioManager"); return; }
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(attrs).build();
-            am.requestAudioFocus(focus);
+            int r = am.requestAudioFocus(focus);
+            Diag.log("Welcome audio: focus request result=" + r
+                    + " sound=" + Logic.WELCOME_SOUNDS[sound]
+                    + " voice=" + voiceChoice + " level=" + level);
         }
         /** Logo on screen: chime now, and only now; the music
             intro fades in under it from the same moment (v1.2.9),
@@ -483,7 +491,12 @@ final class Welcome {
         synchronized void logoShown() {
             if (chimeStarted || finished) return;
             chimeStarted = true;
-            if (!audible()) return;
+            if (!audible()) {
+                Diag.log("Welcome audio: logo shown but not audible (muted="
+                        + Store.prefs(c).getBoolean("muted", false) + ")");
+                chimeStarted = false; // a replay can still sound
+                return;
+            }
             trace(sound == Logic.SOUND_CHIME_MUSIC ? "chime+music" : "music-only");
             // Parallel: bed prepare must not delay the chime past
             // the logo, nor the voice past the car.
@@ -535,6 +548,7 @@ final class Welcome {
             if (voiceStarted || finished) return;
             voiceStarted = true;
             trace("voice");
+            focus();
             if (!audible()) { finish(); return; }
             MediaPlayer ch;
             synchronized (Audio.this) { ch = chime; }
@@ -603,6 +617,31 @@ final class Welcome {
         }
         synchronized void abandonFocus() {
             if (am != null && focus != null) { am.abandonAudioFocusRequest(focus); focus = null; }
+            // A stuck stream mute (mute tile / power cut while
+            // muted) leaves phone music playing silently until
+            // the Bluetooth app is opened (Johal v1.3.0). If Luna
+            // is not deliberately muted, clear it after welcome.
+            try {
+                if (am != null && am.isStreamMute(AudioManager.STREAM_MUSIC)
+                        && !Store.prefs(c).getBoolean("muted", false)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_UNMUTE, 0);
+                    Diag.log("Welcome audio: cleared stuck STREAM_MUSIC mute");
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        /** Pause-early (reverse camera / overlay <700ms): the
+            animation replays, so the audio must re-arm with it.
+            v1.3.0 stopNow() here left the replay talking to a
+            finished Audio — no welcome sound in either mode. */
+        synchronized void rearm() {
+            if (finished || voiceStarted) return;
+            bedFadeToken++;
+            MediaPlayer b = bed, ch = chime; bed = null; chime = null;
+            if (b != null) try { b.release(); } catch (RuntimeException ignored) {}
+            if (ch != null) try { ch.release(); } catch (RuntimeException ignored) {}
+            chimeStarted = false; musicStarted = false; tapFaded = false; bedLevel = 0f;
+            Diag.log("Welcome audio: re-armed for animation replay");
         }
         /** Screen off / replaced: stop everything now. */
         synchronized void stopNow() {
@@ -612,6 +651,7 @@ final class Welcome {
             MediaPlayer b = bed, ch = chime; bed = null; chime = null;
             if (b != null) try { b.release(); } catch (RuntimeException ignored) {}
             if (ch != null) try { ch.release(); } catch (RuntimeException ignored) {}
+            if (playing != null) { try { playing.release(); } catch (RuntimeException ignored) {} playing = null; }
             abandonFocus();
             if (audio == this) audio = null;
         }
@@ -631,12 +671,10 @@ final class Welcome {
         Handler main = new Handler(Looper.getMainLooper());
         if (animExpected) {
             main.postDelayed(() -> {
-                if (audio == a && !a.chimeStarted && hasPendingAnim()) {
-                    main.postDelayed(() -> {
-                        if (audio == a && !a.chimeStarted) { a.logoShown(); main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS); }
-                    }, 4000);
-                } else if (audio == a && !a.chimeStarted) {
-                    Diag.log("Welcome: animation never showed, playing intro sound anyway");
+                if (audio == a && !a.chimeStarted) {
+                    // Never silence: logo callback missed (pending
+                    // or not), play the sequence anyway.
+                    Diag.log("Welcome: logo callback missed, playing intro sound anyway");
                     a.logoShown();
                     main.postDelayed(a::carShown, Logic.INTRO_VOICE_AT_MS);
                 }
@@ -660,7 +698,7 @@ final class Welcome {
         // animation must not fire the next greeting's audio early —
         // its own phase callbacks (or the fallback timer) will.
         if (a == null) return;
-        if ("pause-early".equals(reason)) { a.stopNow(); return; } // replay gets fresh audio
+        if ("pause-early".equals(reason)) { a.rearm(); return; } // replay re-sounds
         if (!a.chimeStarted) return;
         if ("tap".equals(reason)) {
             if (!a.voiceStarted) { a.tapSkip(); a.carShown(); }
@@ -692,18 +730,43 @@ final class Welcome {
     }
 
     private static void playVoice(Context c, AudioAttributes a, AudioManager am, AudioFocusRequest f, Runnable failed, Runnable done, int voiceChoice) {
-        if (voiceChoice == OFF) { done.run(); return; } // v1.2.5: Off means no voice, even with chime/music on
-        if (voiceChoice == OWN && file(c).exists()) {
-            MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(file(c)), null, a, am.generateAudioSessionId());
-            if (p == null) { Diag.log("Welcome: recording file would not play, bundled voice instead"); playBundled(c, failed, done); return; }
-            p.setOnErrorListener((x, what, extra) -> { Diag.log("Welcome: recording error what=" + what + " extra=" + extra); x.release(); if (playing == x) playing = null; done.run(); return true; });
-            p.setOnCompletionListener(x -> { x.release(); if (playing == x) playing = null; done.run(); });
-            if (playing != null) { try { playing.release(); } catch (RuntimeException ignored) { } }
-            playing = p;
-            p.start();
-            return;
+        if (voiceChoice == OFF) { done.run(); return; }
+        try {
+            if (voiceChoice == OWN) {
+                File own = file(c);
+                if (own.exists() && own.length() > 0) {
+                    // Plain create(): the session-id overload died
+                    // silently when am/attrs raced (v1.3.0).
+                    MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(own));
+                    if (p != null) {
+                        boolean[] fell = {false};
+                        p.setVolume(1f, 1f);
+                        p.setOnErrorListener((x, what, extra) -> {
+                            Diag.log("Welcome: own recording error what=" + what + " extra=" + extra
+                                    + ", bundled voice instead");
+                            x.release(); if (playing == x) playing = null;
+                            if (!fell[0]) { fell[0] = true; playBundled(c, failed, done); }
+                            return true;
+                        });
+                        p.setOnCompletionListener(x -> { x.release(); if (playing == x) playing = null; done.run(); });
+                        if (playing != null) { try { playing.release(); } catch (RuntimeException ignored) { } }
+                        playing = p;
+                        Diag.log("Welcome: own recording playing, " + own.length()
+                                + " bytes, " + p.getDuration() + "ms");
+                        p.start();
+                        return;
+                    }
+                    Diag.log("Welcome: own recording would not decode, bundled voice instead");
+                } else {
+                    Diag.log("Welcome: own recording missing/empty, bundled voice instead");
+                }
+                playBundled(c, failed, done);
+                return;
+            }
+            if (voiceChoice == SPOKEN) { speak(c, a, am, f, failed, done); return; }
+        } catch (RuntimeException e) {
+            Diag.log("Welcome: voice start failed " + e + ", bundled voice instead");
         }
-        if (voiceChoice == SPOKEN) { speak(c, a, am, f, failed, done); return; }
         playBundled(c, failed, done);
     }
     private static void playBundled(Context c, Runnable failed, Runnable done) {

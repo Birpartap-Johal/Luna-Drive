@@ -65,6 +65,7 @@ final class Media {
     }
 
     private final java.util.Map<MediaController, MediaController.Callback> callbacks = new java.util.HashMap<>();
+    private final java.util.Map<MediaSession.Token, Long> metaAt = new java.util.HashMap<>();
 
     private MediaController.Callback callback(MediaController m) {
         MediaController.Callback k = callbacks.get(m);
@@ -77,7 +78,10 @@ final class Media {
                     was = is;
                     onChange.run();
                 }
-                @Override public void onMetadataChanged(MediaMetadata d) { onChange.run(); }
+                @Override public void onMetadataChanged(MediaMetadata d) {
+                    metaAt.put(m.getSessionToken(), android.os.SystemClock.elapsedRealtime());
+                    onChange.run();
+                }
             };
             callbacks.put(m, k);
         }
@@ -96,10 +100,21 @@ final class Media {
     MediaController current() {
         MediaController first = null, paused = null, phone = null;
         String last = lastApp();
+        long firstMeta = -1;
         for (MediaController m : watched) {
             if (playing(m)) {
                 if (m.getSessionToken().equals(newest)) return remember(m);
-                if (first == null) first = m;
+                // Several sessions can claim playing (stale vendor
+                // session + real Bluetooth one): prefer a real
+                // song title, then freshest metadata — otherwise
+                // the name shown is the wrong/stale one.
+                long at = metaAt.containsKey(m.getSessionToken())
+                        ? metaAt.get(m.getSessionToken()) : 0;
+                if (first == null
+                        || (title(first) == null && title(m) != null)
+                        || (title(m) != null && at > firstMeta)) {
+                    first = m; firstMeta = at;
+                }
             } else if (m.getPackageName().equals(Auto.APP)) {
                 if (Auto.live || phoneLast) phone = m; // It also has a player while it waits for a phone.
             } else if (paused == null && m.getPackageName().equals(last) && title(m) != null) {
@@ -121,10 +136,21 @@ final class Media {
     static String title(MediaController m) {
         MediaMetadata d = m.getMetadata();
         if (d == null) return null;
-        CharSequence t = d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
-        if (TextUtils.isEmpty(t)) t = d.getText(MediaMetadata.METADATA_KEY_TITLE);
-        return TextUtils.isEmpty(t) ? null : t.toString();
+        return Logic.songTitle(
+                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)),
+                str(d.getText(MediaMetadata.METADATA_KEY_TITLE)),
+                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
+                str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)));
     }
+    static String artist(MediaController m) {
+        MediaMetadata d = m.getMetadata();
+        if (d == null) return null;
+        String a = Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)));
+        if (a == null) a = Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)));
+        // Don't repeat the title as the artist (vendor sessions do).
+        return a != null && a.equals(title(m)) ? null : a;
+    }
+    private static String str(CharSequence t) { return t == null ? null : t.toString(); }
 
     static boolean can(MediaController m, long action) { return m != null && m.getPlaybackState() != null && (m.getPlaybackState().getActions() & action) != 0; }
 

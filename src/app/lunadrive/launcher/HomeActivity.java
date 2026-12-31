@@ -556,6 +556,19 @@ public class HomeActivity extends Activity {
         DriveService.start(this);
         DriveService.onChange = () -> { if (!animRunning()) showCar(); };
         media.start();
+        // Stuck mute/focus reconciliation: if Luna is not
+        // deliberately muted but the stream is, phone music
+        // plays silently until the Bluetooth app is opened.
+        if (!muted && Store.prefs(this).getBoolean("muted", false)) {
+            Store.prefs(this).edit().putBoolean("muted", false).apply();
+            volume(true);
+            getSystemService(AudioManager.class).abandonAudioFocus(focus);
+            Diag.log("Resume: cleared stuck muted state");
+        }
+        MediaController cur = media.allowed ? media.current() : null;
+        if (cur != null && Media.playing(cur)
+                && "com.tw.bt".equals(cur.getPackageName()) && TwBt.used())
+            TwBt.get(this).selectSource();
         boolean had = fuelLog;
         fuelLog = Fuel.installed(this);
         boolean other = had != fuelLog || autoText != null && !autoName.equals(Auto.name(this)); // An app came or went.
@@ -1187,8 +1200,10 @@ public class HomeActivity extends Activity {
             set(songState, media.lastApp().isEmpty() ? "Play music in any app" : "Play opens " + Apps.name(this, media.lastApp()));
         } else {
             String title = Media.title(m), app = Apps.name(this, m.getPackageName());
+            String artist = Media.artist(m);
             set(song, title == null ? app : title);
-            set(songState, (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
+            set(songState, (artist != null ? artist + " \u2022 " : "")
+                    + (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
         }
         play.setImageResource(on && !muted ? R.drawable.ic_pause : R.drawable.ic_play);
         // v2: prev/next stay bright whenever a session exists; media-key fallbacks can

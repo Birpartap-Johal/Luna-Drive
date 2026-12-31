@@ -466,4 +466,14 @@ public class LogicTest {
         assertEquals("Current", Logic.ANIM_STYLES[Logic.ANIM_CURRENT]);
         assertEquals("Bouncy", Logic.ANIM_STYLES[Logic.ANIM_BOUNCY]);
     }
+
+    @Test public void songTitleCleaning() {
+        assertEquals("LOA", Logic.songTitle("LOA", null, null, null));
+        assertEquals("Real Song", Logic.songTitle("Bluetooth", "Real Song", null, null));
+        assertEquals("Real Song", Logic.songTitle("Unknown", "", "Real Song", null));
+        assertEquals("Artist Name", Logic.songTitle(null, null, null, "Artist Name"));
+        assertEquals(null, Logic.songTitle("Bluetooth", "unknown", "", null));
+        assertEquals("ਪੰਜਾਬੀ ਗਾਣਾ", Logic.cleanSongText("  ਪੰਜਾਬੀ   ਗਾਣਾ "));
+        assertEquals(null, Logic.cleanSongText(" \u200B "));
+    }
 }

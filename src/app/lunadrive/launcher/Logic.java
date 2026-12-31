@@ -583,6 +583,30 @@ final class Logic {
     static int nextMusicVolume(int cur) {
         return (musicVolume(cur) + 1) % MUSIC_VOLUMES.length;
     }
+    /** Now Playing text (v1.3.1, Johal: name not showing properly):
+        vendor Bluetooth sessions often report a generic title
+        ("Bluetooth", app name, "Unknown") with the real song in
+        another field, or whitespace/zero-width padding. Pick the
+        first real candidate; Unicode (Punjabi/Hindi) is kept. */
+    static String cleanSongText(String s) {
+        if (s == null) return null;
+        String t = s.replaceAll("[\\u200B-\\u200F\\uFEFF]", "")
+                .replaceAll("\\s+", " ").trim();
+        if (t.isEmpty()) return null;
+        String low = t.toLowerCase(Locale.ROOT);
+        if (low.equals("unknown") || low.equals("unknown title")
+                || low.equals("unknown artist") || low.equals("<unknown>")
+                || low.equals("bluetooth") || low.equals("com.tw.bt")
+                || low.equals("no title") || low.equals("null")) return null;
+        return t;
+    }
+    static String songTitle(String display, String title, String subtitle, String artist) {
+        String t = cleanSongText(display);
+        if (t == null) t = cleanSongText(title);
+        if (t == null) t = cleanSongText(subtitle);
+        if (t == null) t = cleanSongText(artist);
+        return t;
+    }
     static final long MUSIC_FADE_IN_MS = 400;
     /** Bed rises from chime-duck to full as the car/voice arrive. */
     static final long MUSIC_RISE_MS = 600;
