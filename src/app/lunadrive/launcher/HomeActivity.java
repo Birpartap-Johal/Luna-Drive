@@ -122,6 +122,8 @@ public class HomeActivity extends Activity {
     private boolean fuelLog;
     private boolean visible, fetching, reading, muted, showHidden;
     private long nextWeather, fuelRead, asked;
+    private boolean playOverride; private long playOverrideUntil;
+    static final int RECORD_AUDIO = 71;
 
     // ---- Life ----
     @Override protected void onCreate(Bundle state) {
@@ -479,9 +481,9 @@ public class HomeActivity extends Activity {
         float gx = (w - 440 * g) / 2;
         android.graphics.Bitmap car = carBitmap();
         float aspect = car == null ? 416f / 270f : car.getWidth() / (float) car.getHeight();
-        float cw = Math.min(416, 276 * aspect), ch = cw / aspect;
+        float cw = Math.min(416, 232 * aspect), ch = cw / aspect;
         float x = frame.getPaddingLeft() + px(a[0] + gx + (220 - cw / 2) * g);
-        float y = frame.getPaddingTop() + px(a[1] + top + (200 - ch / 2) * g); // 200: car lowered 4px onto its floor (v1.2.3)
+        float y = frame.getPaddingTop() + px(a[1] + top + (192 - ch / 2) * g); // matches Gauge standing box
         return new android.graphics.RectF(x, y, x + px(cw * g), y + px(ch * g));
     }
 
@@ -680,6 +682,29 @@ public class HomeActivity extends Activity {
         }
         nextWeather = 0;
         if ("Settings".equals(sheetName)) openSettings();
+    }
+
+    /** Settings -> Dancing bars turned on: explain, then ask
+        again even if refused before (Johal, v1.5.1). */
+    private void askDancingPermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            Diag.log("Music waves permission already granted (Settings re-ask)");
+            openSettings(); return;
+        }
+        Diag.log("Music waves permission explanation shown from Settings");
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Dancing bars")
+                .setMessage("To make the bars and waves move with the music, Android needs the microphone permission. Luna reads the music output first; only if that is silent does it use the microphone to hear the speakers. Nothing is recorded or saved.")
+                .setPositiveButton("Allow", (d, w) -> {
+                    Store.prefs(this).edit().putBoolean("visualizer asked v3", true).apply();
+                    Diag.log("Music waves permission requested from Settings");
+                    requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO);
+                })
+                .setNegativeButton("Not now", (d, w) -> {
+                    Store.prefs(this).edit().putBoolean("visualizer asked v3", true).apply();
+                    openSettings();
+                })
+                .show();
     }
 
     private boolean located() { return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED; }
@@ -1212,7 +1237,7 @@ public class HomeActivity extends Activity {
     private void showMedia() {
         if (root == null) return;
         MediaController m = media.allowed ? media.current() : null;
-        boolean on = m != null ? Media.playing(m) : !media.allowed && getSystemService(AudioManager.class).isMusicActive();
+        boolean on = SystemClock.elapsedRealtime() < playOverrideUntil ? playOverride : Media.playingNow(this, m);
         if (!media.allowed) {
             set(song, "Show song names");
             set(songState, "Tap to allow");
@@ -1330,6 +1355,14 @@ public class HomeActivity extends Activity {
     }
 
     private void key(int code) {
+        if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            // Optimistic icon: Bluetooth state can lag/stay NONE,
+            // so flip at once and reconcile after 2.5s.
+            playOverride = !Media.playingNow(this, media.allowed ? media.current() : null);
+            playOverrideUntil = SystemClock.elapsedRealtime() + 2500;
+            showMedia();
+            main.postDelayed(this::showMedia, 2600);
+        }
         boolean sent = media.press(code);
         if (sent || code != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return;
         // Nothing was playing. If the last player does not wake up by itself, open it.
@@ -1612,8 +1645,8 @@ public class HomeActivity extends Activity {
         boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
         setting(list, "Dancing bars", "Bars and waves move with the music", dancing ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("dancing bars", !dancing)
-                    .putBoolean("visualizer asked v2", false).apply();
-            openSettings();
+                    .putBoolean("visualizer asked v3", false).apply();
+            if (!dancing) askDancingPermission(); else openSettings();
         });
         boolean micWaves = Store.prefs(this).getBoolean("mic waves", true);
         setting(list, "Mic waves", "Only if visualizer is silent: mic hears speakers, nothing recorded", micWaves ? "On" : "Off", () -> {

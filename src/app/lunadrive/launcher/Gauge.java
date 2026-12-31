@@ -150,13 +150,13 @@ final class Gauge extends View {
                 // The floor stays planted at the standing box and
                 // fades out fast — moving state has no floor.
                 float aspect = hero.getWidth() / (float) hero.getHeight();
-                float sw = Math.min(416, 276 * aspect), sh = sw / aspect;
-                floorBox.set(CX - sw / 2, 200 - sh / 2, CX + sw / 2, 200 + sh / 2);
+                float sw = Math.min(416, 232 * aspect), sh = sw / aspect;
+                floorBox.set(CX - sw / 2, 192 - sh / 2, CX + sw / 2, 192 + sh / 2);
                 float ground = Logic.groundAlpha(shown);
                 if (ground > 0.01f)
                     HeroArt.drawFloor(c, hero, floorBox, alpha * ground, bundled, p.floorColour(), p.floorMode());
                 float w = sw * (1 - 0.36f * shown), h = w / aspect;
-                float cx = CX, cy = 200 - 46 * shown;
+                float cx = CX, cy = 192 - 46 * shown;
                 heroBox.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
                 HeroArt.drawCar(c, hero, heroBox, alpha, bundled, p.floorColour(), p.floorMode());
             } else {

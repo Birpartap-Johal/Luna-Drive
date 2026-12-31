@@ -108,6 +108,21 @@ final class Media {
         return s != null && (s.getState() == PlaybackState.STATE_PLAYING || s.getState() == PlaybackState.STATE_BUFFERING);
     }
 
+    /** Icon truth (v1.5.1): explicit playing/paused states win;
+        Bluetooth sessions often report NONE/null while music is
+        audibly playing, which left the button a triangle forever.
+        Unknown state falls back to whether music is active. */
+    static boolean playingNow(Context c, MediaController m) {
+        PlaybackState s = m == null ? null : m.getPlaybackState();
+        if (s != null) {
+            int st = s.getState();
+            if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) return true;
+            if (st == PlaybackState.STATE_PAUSED || st == PlaybackState.STATE_STOPPED) return false;
+        }
+        AudioManager am = c.getSystemService(AudioManager.class);
+        return am != null && am.isMusicActive();
+    }
+
     /** The phone in Android Auto was the last one playing. */
     private boolean phoneLast;
 

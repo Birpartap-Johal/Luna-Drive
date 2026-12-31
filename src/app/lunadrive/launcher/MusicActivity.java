@@ -86,31 +86,50 @@ public class MusicActivity extends Activity {
     // ---- Visualizer: reacts to the music output. Android gates it
     // behind the microphone permission even though nothing is
     // recorded; explain that plainly before asking (Johal rule).
+    private boolean permissionDialogShown;
     private void maybeVisualizer() {
         boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
         boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         Diag.log("Music waves stage 1 permission check: dancing=" + dancing + " recordAudio=" + granted
-                + " askedV2=" + Store.prefs(this).getBoolean("visualizer asked v2", false)
+                + " askedV3=" + Store.prefs(this).getBoolean("visualizer asked v3", false)
                 + " micWaves=" + Store.prefs(this).getBoolean("mic waves", true));
-        if (!dancing) return;
-        if (granted) { startVisualizer(); return; }
-        if (Store.prefs(this).getBoolean("visualizer asked v2", false)) return;
-        new AlertDialog.Builder(this)
+        if (!dancing) { Diag.log("Music waves off in Settings; not asking"); return; }
+        if (granted) { Diag.log("Music waves permission pre-granted; no dialog needed"); startVisualizer(); return; }
+        if (Store.prefs(this).getBoolean("visualizer asked v3", false)) {
+            Diag.log("Music waves permission already asked (v3); Settings -> Dancing bars re-asks");
+            return;
+        }
+        if (permissionDialogShown) return;
+        permissionDialogShown = true;
+        // Post after resume: showing in onResume before window
+        // focus lost the dialog on vendor firmware (never asked).
+        main.postDelayed(() -> {
+            if (!resumed || isFinishing()) { permissionDialogShown = false; return; }
+            Diag.log("Music waves permission explanation shown on player open");
+            new AlertDialog.Builder(this)
                 .setTitle("Dancing bars")
                 .setMessage("To make the bars and waves move with the music, Android needs the microphone permission. First Luna reads the music output directly. Only if that is silent (Bluetooth can bypass it) does it use the microphone to hear the speakers and move the bars. Nothing is recorded or saved. Without it, the bars move gently on their own.")
                 .setPositiveButton("Allow", (d, w) -> {
-                    Store.prefs(this).edit().putBoolean("visualizer asked v2", true).apply();
+                    Store.prefs(this).edit().putBoolean("visualizer asked v3", true).apply();
+                    Diag.log("Music waves permission requested");
                     requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, RECORD);
                 })
-                .setNegativeButton("Not now", (d, w) ->
-                    Store.prefs(this).edit().putBoolean("visualizer asked v2", true).apply())
+                .setNegativeButton("Not now", (d, w) -> {
+                    Store.prefs(this).edit().putBoolean("visualizer asked v3", true).apply();
+                    Diag.log("Music waves permission declined for now");
+                })
+                .setOnDismissListener(d -> permissionDialogShown = false)
                 .show();
+        }, 450);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
-        if (code == RECORD && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && resumed)
-            startVisualizer();
+        if (code == RECORD) {
+            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            Diag.log("Music waves permission result granted=" + ok);
+            if (ok && resumed) startVisualizer();
+        }
     }
 
     private void startVisualizer() {
@@ -282,7 +301,11 @@ public class MusicActivity extends Activity {
         }
 
         private MediaController controller() { return media.allowed ? media.current() : null; }
-        private boolean playingNow() { return Media.playing(controller()); }
+        private boolean playOverride; private long playOverrideUntil;
+        private boolean playingNow() {
+            if (SystemClock.uptimeMillis() < playOverrideUntil) return playOverride;
+            return Media.playingNow(MusicActivity.this, controller());
+        }
         private int style() { return Logic.playerStyle(Store.prefs(MusicActivity.this).getInt("player style", Logic.PLAYER_GLASS)); }
         private boolean golden() { return Store.prefs(MusicActivity.this).getInt("theme", 1) == 0; }
 
@@ -588,7 +611,9 @@ public class MusicActivity extends Activity {
                 if (controls < 0.5f) { showControls(); return true; } // tap wakes controls
                 showControls();
                 if (Math.abs(y - controlsY) < sy(62)) {
-                    if (Math.abs(x - sx(640)) < sx(70)) { pressed = 2; media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); }
+                    if (Math.abs(x - sx(640)) < sx(70)) { pressed = 2;
+                        playOverride = !playingNow(); playOverrideUntil = SystemClock.uptimeMillis() + 2500;
+                        media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); invalidate(); }
                     else if (Math.abs(x - sx(510)) < sx(70)) { pressed = 1; media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
                     else if (Math.abs(x - sx(770)) < sx(70)) { pressed = 3; media.press(KeyEvent.KEYCODE_MEDIA_NEXT); }
                     return true;

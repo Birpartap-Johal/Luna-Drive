@@ -81,6 +81,7 @@ final class WelcomeAnim extends View {
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF centreBox = new RectF();
+    private final RectF plateDst = new RectF(); // cover-fit, aspect kept
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
@@ -205,9 +206,16 @@ final class WelcomeAnim extends View {
         if (bundled) plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
         if (car != null) {
             if (bundled && plateBmp != null) {
+                // Plate cover-fitted (uniform scale, centred crop):
+                // never stretched, whatever the display aspect.
                 // Car box exactly where it sits in Johal's plate
-                // (1280x800 design coords), so glide takeover is seamless.
-                centreBox.set(W * 255f / 1280f, H * 151f / 800f, W * 1099f / 1280f, H * 632f / 800f);
+                // (1280x800 design coords, trimmed bbox 221,132-
+                // 1083,649 = car aspect), so takeover is seamless
+                // and the car is never stretched or clipped (v1.5.1).
+                float ps = Math.max(W / 1280f, H / 800f);
+                float px = (W - 1280f * ps) / 2f, py = (H - 800f * ps) / 2f;
+                plateDst.set(px, py, px + 1280f * ps, py + 800f * ps);
+                centreBox.set(px + 221f * ps, py + 132f * ps, px + 1083f * ps, py + 649f * ps);
             } else fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
                     car.getWidth() / (float) car.getHeight());
             // Pre-render the car composite at centre size: the glide and
@@ -308,7 +316,7 @@ final class WelcomeAnim extends View {
             float pa = Math.max(bg * 0.35f, bright) * (1 - glide);
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
-                c.drawBitmap(plateBmp, null, new RectF(0, 0, W, H), bmpPaint);
+                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
                 bmpPaint.setAlpha(255);
             }
         }

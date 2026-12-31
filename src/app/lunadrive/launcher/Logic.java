@@ -816,8 +816,8 @@ final class Logic {
         that line and the car looked like it was gliding (Johal,
         30 Dec 2026). Shadow, contact patches and the sheared
         reflection all anchor to these two points. */
-    static final double FRONT_TYRE_X = 0.62, FRONT_TYRE_Y = 0.98;
-    static final double REAR_TYRE_X = 0.93, REAR_TYRE_Y = 0.77;
+    static final double FRONT_TYRE_X = 0.596, FRONT_TYRE_Y = 0.954;
+    static final double REAR_TYRE_X = 0.927, REAR_TYRE_Y = 0.805;
 
     /** Ground-line height (fraction of box height) at xFrac of box
         width: level under the front of the car, then rising along
