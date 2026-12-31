@@ -475,7 +475,7 @@ final class Welcome {
         in, over the chime's ducked tail, not after the chime ends.
         Background music (song instrumental intro, v1.2.8) starts
         at the logo moment, ducked under the chime/voice, rises
-        after the voice, then cosine-fades 6.8-9.0s and stops
+        after the voice, then cosine-fades 8.8-11.0s and stops
         (approved v1.3.3 timeline; never loops). Modes: Off =
         music only, System = Chime + Music / Music only toggle,
         Own recording = recording alone. The voice
@@ -674,7 +674,7 @@ final class Welcome {
                 synchronized (this) { if (!current(ep)) return; }
                 if (!tapFaded) fadeBed(level, Logic.MUSIC_RISE_MS);
                 // Music modes end on the logo timeline (fade
-                // 6.8-9.0s); own recording alone ends after itself.
+                // 8.8-11.0s); own recording alone ends after itself.
                 if (!Logic.welcomeMusicPlays(voiceChoice))
                     main.postDelayed(() -> { if (current(ep)) finish(); }, 700);
             });
@@ -748,7 +748,7 @@ final class Welcome {
                     try { b.stop(); } catch (RuntimeException ignored) {}
                     try { b.release(); } catch (RuntimeException ignored) {}
                     synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
-                }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release at 9.0s
+                }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release at 11.0s
             } else {
                 synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
             }
@@ -967,7 +967,7 @@ final class Welcome {
     static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
     /** Animation ended. Complete does NOT end the audio: the
         animation lands at 5.2s but Johal's approved music runs
-        to 9.0s (fade 6.8-9.0s on the logo timeline; own
+        to 11.0s (fade 8.8-11.0s on the logo timeline; own
         recording ends after itself). Cutting music at animation
         end was the "too short" bug. Replaced = a newer greeting
         owns the audio; the old animation must not fire its

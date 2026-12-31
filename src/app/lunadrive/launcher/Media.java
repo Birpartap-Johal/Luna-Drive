@@ -268,13 +268,15 @@ final class Media {
     private int pressSeq;
 
     private static final class Snap {
-        int state = -1; String title, artist; long pos = -1, actions;
+        int state = -1; String title, artist; long pos = -1, actions; boolean musicActive;
     }
 
     private Snap snap(MediaController m) {
         Snap s = new Snap();
         PlaybackState ps = m.getPlaybackState();
         if (ps != null) { s.state = ps.getState(); s.pos = ps.getPosition(); s.actions = ps.getActions(); }
+        AudioManager am = c.getSystemService(AudioManager.class);
+        s.musicActive = am != null && am.isMusicActive();
         MediaMetadata d = m.getMetadata();
         if (d != null) {
             CharSequence t = d.getText(MediaMetadata.METADATA_KEY_TITLE);
@@ -286,6 +288,7 @@ final class Media {
     }
 
     private static boolean changed(Snap before, Snap after, int key, long elapsedMs) {
+        if (before.musicActive != after.musicActive) return true; // pause/play landed even if vendor state stale
         if (before.state != after.state) return true;
         if (!java.util.Objects.equals(before.title, after.title)) return true;
         if (!java.util.Objects.equals(before.artist, after.artist)) return true;
@@ -361,9 +364,16 @@ final class Media {
             Diag.log("press#" + seq + " route " + names[route - 1] + " no change after "
                     + (android.os.SystemClock.uptimeMillis() - startedAt) + "ms, trying " + names[route]);
         }
+        // TWUtil cmd 0 is a blind play/pause TOGGLE: as a late
+        // fallback it re-played music Johal had just paused
+        // (v1.5.4). Never use it for play/pause; explicit routes only.
+        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && "TWUtil module".equals(names[route])) {
+            Diag.log("press#" + seq + " TWUtil toggle skipped for play/pause (pause stays paused)");
+            onChange.run(); return;
+        }
         boolean sent;
         switch (names[route]) {
-            case "TWUtil module": sent = TwBt.get(c).press(key); break;         // Topway module (com.tw.bt)
+            case "TWUtil module": sent = TwBt.get(c).press(explicit); break; // explicit PLAY/PAUSE, never toggle (v1.5.5 auto-play bug)         // Topway module (com.tw.bt)
             case "A2DP sink": sent = TwBt.get(c).a2dpKey(explicit); break;      // A2DP sink media key
             case "system key": systemKey(explicit); sent = true; break;
             // Explicit PLAY/PAUSE (not toggle) for the session button too;
@@ -386,9 +396,10 @@ final class Media {
         if (m == null) {
             Diag.log("press key=" + key + " no session (allowed=" + allowed + ")");
             boolean active = c.getSystemService(AudioManager.class).isMusicActive();
-            // No session visible: still try the Topway module, then a plain media key.
-            boolean sent = TwBt.get(c).press(key);
-            if (!sent) { systemKey(key); sent = true; }
+            int explicit = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    ? (active ? KeyEvent.KEYCODE_MEDIA_PAUSE : KeyEvent.KEYCODE_MEDIA_PLAY) : key;
+            boolean sent = TwBt.get(c).press(explicit);
+            if (!sent) { systemKey(explicit); sent = true; }
             return active || sent; // a command went out: don't also open the player
         }
         boolean wasPlaying = playingNow(c, m);

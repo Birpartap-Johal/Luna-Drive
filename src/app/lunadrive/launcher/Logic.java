@@ -586,12 +586,12 @@ final class Logic {
     /** Approved welcome timeline (Johal v1.3.3, 9s sample
         "perfect"): music starts with the logo at t=0, voice
         1.4-6.08s, music rises after the voice, cosine fade
-        6.8-9.0s, then stop/release — never loop. Applies to
+        8.8-11.0s, then stop/release — never loop. Applies to
         Off and both System modes; own recording plays alone. */
-    static final long INTRO_MUSIC_FADE_AT_MS = 6800;
+    static final long INTRO_MUSIC_FADE_AT_MS = 8800;
     static final long MUSIC_FADE_OUT_COS_MS = 2200;
     static final long INTRO_AUDIO_TOTAL_MS =
-            INTRO_MUSIC_FADE_AT_MS + MUSIC_FADE_OUT_COS_MS; // 9000
+            INTRO_MUSIC_FADE_AT_MS + MUSIC_FADE_OUT_COS_MS; // 11000
     /** Overspeed threshold in km/h: whitelist the STORED value
         first (mph list in mph units), then convert — converting
         first reset most mph limits to 100 km/h (audit v1.3.0). */
@@ -703,7 +703,7 @@ final class Logic {
         starts INTRO_MUSIC_FADE_AT_MS after the logo, which is
         this long after the car/voice point. */
     static final long MUSIC_SOLO_MS =
-            INTRO_MUSIC_FADE_AT_MS - INTRO_VOICE_AT_MS; // 5400
+            INTRO_MUSIC_FADE_AT_MS - INTRO_VOICE_AT_MS; // 7400
     /** Settings sections, in order (v1.2.5: intro sound rows were
         scattered among unrelated rows; they now sit together under
         Welcome intro, first, where Johal looks for them). */

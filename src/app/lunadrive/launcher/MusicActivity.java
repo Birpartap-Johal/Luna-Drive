@@ -298,7 +298,7 @@ public class MusicActivity extends Activity {
                 boolean wantShown = now - shownAt < Logic.PLAYER_HIDE_MS;
                 controls += ((wantShown ? 1f : 0f) - controls) * Math.min(1f, dt * 6f);
                 if (Math.abs(controls - (wantShown ? 1f : 0f)) < 0.01f) controls = wantShown ? 1f : 0f;
-                if (snapshotDirty || now - snapAt >= 250) refreshSnapshot(now);
+                if (snapshotDirty || now - snapAt >= 1000) refreshSnapshot(now);
                 wavePhase += dt * 1.15; wavePhase2 += dt * 1.7; // phase continuity, no time jumps
                 boolean playing = playingNow();
                 boolean silent = Logic.visualizerSilent(fftRms, playing,
@@ -499,10 +499,10 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                         new int[] {0xFF22D3EE, 0xFF3B82F6, 0xFF8B5CF6, 0xFFEC4899},
                         null, Shader.TileMode.CLAMP));
                 paint.setTextAlign(Paint.Align.CENTER);
-                c.drawText(snapWaveTitle, sx(640), sy(310), paint);
+                c.drawText(snapWaveTitle, sx(640), sy(292), paint);
                 paint.setShader(null); paint.setLetterSpacing(0f);
                 paint.setTypeface(tfNormal); paint.setTextSize(sy(30));
-                text(c, ellipsize(snapArtist, sx(980)), sx(640), 362, 30, 0xFFD7E3F2, false, 1f, 0f);
+                text(c, ellipsize(snapArtist, sx(980)), sx(640), 342, 30, 0xFFD7E3F2, false, 1f, 0f);
             } else {
                 boolean gold = snapGold;
                 c.drawColor(gold ? 0xFF0D0B09 : 0xFF0A1420);
@@ -563,7 +563,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             c.drawBitmap(staticBmp, 0, 0, null);
             int accent = snapGold ? 0xFFD6BC80 : 0xFF4FD8C8;
             float cx = sx(640);
-            float cy = sy(298) + (sy(222) - sy(298)) * controls;
+            float cy = sy(282) + (sy(204) - sy(282)) * controls;
             float r = sx(92);
             // Radial bars batched: 8 colour groups of drawLines.
             paint.setStrokeCap(Paint.Cap.ROUND);
@@ -581,7 +581,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             }
             tmpRect.set(cx - r, cy - r, cx + r, cy + r);
             c.drawBitmap(artBmp, null, tmpRect, paint);
-            float nameY = 452 + (512 - 452) * (1 - controls);
+            float nameY = 486 + (548 - 486) * (1 - controls); // clear gap below bars (Johal v1.5.4)
             if (snapTitleShort == null) {
                 paint.setTypeface(tfBold); paint.setTextSize(sy(46));
                 snapTitleShort = ellipsize(snapTitle, sx(980));
@@ -608,7 +608,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             bass /= 8;
             // Dotted mesh capped 18x84, one drawPoints per row with a
             // horizontal gradient shader; phase advances by dt only.
-            int rows = 22, cols = 110; // Ignis-photo density, still 22 batched drawPoints
+            int rows = 19, cols = 96; // Ignis-photo mesh, batched drawPoints, lighter for unit GPU
             if (waveShader == null || waveShaderW != getWidth()) {
                 waveShaderW = getWidth();
                 waveShader = new LinearGradient(0, 0, getWidth(), 0,
@@ -617,17 +617,20 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             }
             paint.setShader(waveShader);
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(sx(3.6f));
+            paint.setStrokeWidth(sx(3.4f));
             for (int row = 0; row < rows; row++) {
                 int n = 0;
                 for (int col = 0; col < cols; col++) {
                     float fx = col / (float) (cols - 1);
                     int band = Math.min(BARS - 1, (int) (fx * BARS));
-                    double wave = Math.sin(fx * 9 + wavePhase + row * 0.32)
-                            + 0.6 * Math.sin(fx * 17 - wavePhase2);
-                    float amp = 26 + 120 * levels[band] + 50 * bass;
-                    float y = 800 - row * 10.5f - (float) (wave * amp * (1 - row / (float) rows * 0.55f))
-                            - 60 * (float) Math.sin(fx * Math.PI);
+                    // Ignis photo: low dotted hills at both edges,
+                    // valley centre, mesh only in bottom quarter.
+                    double hill = Math.pow(Math.abs(fx - 0.5) * 2, 1.6);
+                    double wave = Math.sin(fx * 7.5 + wavePhase + row * 0.30)
+                            + 0.45 * Math.sin(fx * 14 - wavePhase2 + row * 0.18);
+                    float amp = (16 + 74 * levels[band] + 34 * bass) * (0.45f + 0.75f * (float) hill);
+                    float y = 806 - row * 8.2f - (float) (wave * amp * (1 - row / (float) rows * 0.5f))
+                            - (float) (118 * hill) - 22 * (float) Math.sin(fx * Math.PI);
                     if (y > 805) continue;
                     wavePts[n++] = sx(fx * 1280); wavePts[n++] = sy(y);
                 }
@@ -636,8 +639,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             }
             paint.setShader(null); paint.setAlpha(255);
             if (controls > 0.02f) {
-                drawTimeline(c, sx(250), sx(1030), sy(618), 0xFFFF3B30, controls);
-                drawControls(c, sx(640), sy(688), 0xFFFFFFFF, false);
+                drawTimeline(c, sx(250), sx(1030), sy(596), 0xFFFF3B30, controls);
+                drawControls(c, sx(640), sy(672), 0xFFFFFFFF, false);
             }
         }
 
@@ -724,8 +727,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         @Override public boolean onTouchEvent(MotionEvent e) {
             float x = e.getX(), y = e.getY();
             boolean waves = style() == Logic.PLAYER_WAVES;
-            float controlsY = sy(waves ? 688 : 716);
-            float tlY = sy(waves ? 618 : 628);
+            float controlsY = sy(waves ? 672 : 716);
+            float tlY = sy(waves ? 596 : 628);
             float tlX0 = sx(waves ? 250 : 290), tlX1 = sx(waves ? 1030 : 990);
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 // Back button always works.
