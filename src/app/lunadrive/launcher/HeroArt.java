@@ -37,20 +37,27 @@ import android.graphics.Shader;
 final class HeroArt {
     private HeroArt() {}
 
-    static final float COMP_H = 1.36f;
+    static final float COMP_H = 1.22f;
 
-    /** Fresh reflection for Johal's no-blue home car picture
-        (v1.6.0, 31 Dec 2026): contour-anchored mirror baked from
-        the keyed cutout itself, desaturated neutral (no blue hue),
-        bumper/plate/tyres all reflected, alpha fading with depth.
-        Baked offline and previewed on navy before shipping. */
+    /** Home reflection (v1.6.2, 31 Dec 2026): original B-studio
+        method Johal praised in v1.2.3, adapted to the new no-blue
+        car. Ground line level under the front, rising along the
+        tyre line to the rear wheel, level behind it; each column
+        mirrors about that ground line with the original 0.38
+        squash, so bumper/plate/tyres reflect and both tyre
+        contacts reflect onto themselves. Sharp, no blur, and
+        slightly opaque only: baked alpha peaks at 104/255 at the
+        contact line and fades to nothing 0.16 car-heights below
+        it — the solid contour reflection before this read as
+        melting down the side. Baked offline, previewed on navy
+        and dark before shipping. */
     private static Bitmap reflBmp;
     static void setReflection(Bitmap b) { if (b != null && b != reflBmp) { reflBmp = b; cachedPlain = null; } }
-    // Car trim 634x379; reflection canvas same width, 227 tall,
-    // its top sits at 208/379 of car height (contour-anchored,
-    // transparent above each column's ground contact).
+    // Car trim 634x379; reflection canvas same width, 254 tall,
+    // its top sits at 208/379 of car height (transparent above
+    // each column's ground line).
     static final float REFL_DX = 0f, REFL_DY = 208f / 379f;
-    static final float REFL_W = 1f, REFL_H = 227f / 379f;
+    static final float REFL_W = 1f, REFL_H = 254f / 379f;
     private static final RectF REFL_DST = new RectF();
     /** Draw Johal's reflection under a car box, scaling with it. */
     static void drawReflection(Canvas c, RectF box, float alpha) {
@@ -122,7 +129,8 @@ final class HeroArt {
         return 0xFF000000;
     }
     private static int reflAlpha(int mode) {
-        return mode == MODE_DARK ? 82 : 112;
+        // Fallback only (baked reflection missing): faded, never solid.
+        return mode == MODE_DARK ? 56 : 72;
     }
 
     /** Soft elliptical radial pool centred (cx,cy), radii (rx,ry),
@@ -171,11 +179,13 @@ final class HeroArt {
         c.restore();
         pool(c, paint, w * 0.46f, h * 0.975f, w * 0.50f, h * 0.082f, shadowColour(mode), shadow(mode, 132));
 
-        // Johal's pre-made reflection, exact shared-canvas geometry.
+        // B-studio ground-line reflection, exact shared-canvas
+        // geometry. Alpha is baked into the asset (peak 104/255,
+        // fading with depth); dark Classic takes it down a touch.
         if (reflBmp != null) {
             RectF rb = new RectF(REFL_DX * w, REFL_DY * h,
                     (REFL_DX + REFL_W) * w, (REFL_DY + REFL_H) * h);
-            paint.setAlpha(mode == MODE_DARK ? 205 : 242);
+            paint.setAlpha(mode == MODE_DARK ? 190 : 255);
             c.drawBitmap(reflBmp, null, rb, paint);
             paint.setAlpha(255);
         } else reflection(c, car, w, h, paint, true, mode);

@@ -891,7 +891,7 @@ final class Logic {
         box of aspect w/h): the mirror is squashed by REFL_SQUASH and
         sheared so both tyre contact points reflect onto themselves
         on the diagonal ground line instead of a horizontal strip. */
-    static final double REFL_SQUASH = 0.45;
+    static final double REFL_SQUASH = 0.38; // original B-studio squash (v1.2.3)
     static double reflectionShear(double aspect) {
         double dy = REAR_TYRE_Y - FRONT_TYRE_Y;
         double dx = REAR_TYRE_X - FRONT_TYRE_X;
