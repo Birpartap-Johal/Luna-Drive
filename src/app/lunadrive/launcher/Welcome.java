@@ -449,7 +449,9 @@ final class Welcome {
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
-            Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000) + "s ago): " + why);
+            Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000)
+                    + "s ago, away=" + (awayMs < 0 ? "none" : (awayMs / 1000) + "s")
+                    + ", boot=" + bootTrigger + "): " + why);
             return;
         }
         // Single-instance claim (v1.5.0): concurrent triggers

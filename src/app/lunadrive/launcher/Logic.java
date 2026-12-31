@@ -600,12 +600,29 @@ final class Logic {
         unknown / no screen-off recorded. */
     static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs) {
         if (last < 0 || now < last) return false;
-        boolean genuineRearm = awayMs >= 3000 && now - awayMs >= last + INTRO_DONE_MS;
+        long since = now - last;
+        // v1.6.19 deep audit (simulated every trigger): three
+        // holes remained. (1) A duplicate wake trigger with NO
+        // recorded screen-off >90s after a long-idle wake greet
+        // (elapsed large, so the early-boot rule missed it)
+        // greeted again. (2) A settling flicker off AFTER the
+        // intro finished, away >=3s, counted as a genuine
+        // re-arm. (3) A slow BOOT_COMPLETED >5min after the
+        // cold-boot greet greeted again. Fixes: a short off/on
+        // inside 3min of the greet is settling, not a new start
+        // (a >=30s off still is); any duplicate trigger inside
+        // 5min is the same start; a no-arm trigger or a boot
+        // trigger after an early-boot greet is the same start
+        // for 15min. A recorded genuine cycle (off after the
+        // intro, away >=30s, or back on >=3min after the greet)
+        // still greets, as does any wake after a long stop.
+        boolean genuineRearm = awayMs >= 3000
+                && now - awayMs >= last + INTRO_DONE_MS
+                && (awayMs >= 30000 || since >= 180000);
         if (genuineRearm) return false;
-        if (now - last < 90000) return true;
-        // Slow-boot second trigger (boot or wake with no genuine
-        // screen-off since an early-boot greeting): same start.
-        return last <= 300000 && now - last < 300000;
+        if (since < 300000) return true;
+        if (awayMs < 0 && since < 900000) return true;
+        return bootTrigger && last <= 300000 && since < 900000;
     }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */

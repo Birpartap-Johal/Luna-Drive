@@ -461,16 +461,35 @@ public class LogicTest {
         assertTrue(Logic.greetSuppressed(200000, 60000, false, -1));
         assertTrue(Logic.greetSuppressed(350000, 100000, true)); // slow boot
         assertFalse(Logic.greetSuppressed(5000, 60000, true)); // reboot
-        assertFalse(Logic.greetSuppressed(900000, 60000, false));
+        assertFalse(Logic.greetSuppressed(1000000, 60000, false));
         assertFalse(Logic.greetSuppressed(900000, -1, true));
         // v1.6.13 long-idle flicker: greet at 60s, screen off at
         // 62s (during intro), back on at 67s — suppressed even
         // though away >3s (old resetClaimIfAway let it greet).
         assertTrue(Logic.greetSuppressed(67000, 60000, false, 5000));
-        // Genuine short stop: off at 80s (intro done), away 5s.
-        assertFalse(Logic.greetSuppressed(85000, 60000, false, 5000));
         // Flicker off during intro but away 10 min: new start.
         assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000));
+        // v1.6.19 deep-audit matrix. Settling flicker off AFTER
+        // the intro finished (off 80s, away 4s) is still the
+        // same start; a >=30s off is a genuine cycle; a short
+        // cycle back on >=3min after the greet greets.
+        assertTrue(Logic.greetSuppressed(84000, 60000, false, 4000));
+        assertTrue(Logic.greetSuppressed(154000, 60000, false, 4000));
+        assertFalse(Logic.greetSuppressed(120000, 60000, false, 40000));
+        assertFalse(Logic.greetSuppressed(250000, 60000, false, 10000));
+        // Slow BOOT_COMPLETED 6min after the cold-boot greet.
+        assertTrue(Logic.greetSuppressed(420000, 60000, true, -1));
+        // Long-idle sleep wake (elapsed 10h): duplicate
+        // SCREEN_ON / QUICKBOOT with no recorded screen-off
+        // minutes later is the same start; a recorded genuine
+        // cycle and a long stop still greet.
+        long L = 36000000L;
+        assertTrue(Logic.greetSuppressed(L + 120000, L, false, -1));
+        assertTrue(Logic.greetSuppressed(L + 240000, L, false, -1));
+        assertTrue(Logic.greetSuppressed(L + 120000, L, true, -1));
+        assertTrue(Logic.greetSuppressed(L + 24000, L, false, 4000));
+        assertFalse(Logic.greetSuppressed(L + 660000, L, false, 60000));
+        assertFalse(Logic.greetSuppressed(L + 3600000, L, false, -1));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);
