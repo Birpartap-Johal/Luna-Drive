@@ -292,9 +292,12 @@ final class WelcomeAnim extends View {
         if (t >= DUR) { finish("complete"); return; }
 
         float glide = ease(seg(t, GLIDE_START, GLIDE_END));
-        // Dark ground lifts during the glide so the real dashboard
-        // fades in around the car; fully gone on the end frame.
-        int groundAlpha = Math.round(255 * (1 - glide));
+        // Dark ground lifts FAST at glide start (first 650ms) so the
+        // real dashboard is visible under the glide. Fading the black
+        // ground over the whole 1.8s glide left a black veil over the
+        // widgets for most of it (Johal, v1.6.5: "black thingy").
+        // Ground stays fully opaque until glide starts: no home flash.
+        int groundAlpha = Math.round(255 * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 650))));
         if (groundAlpha > 0 && groundBmp != null) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
@@ -306,7 +309,7 @@ final class WelcomeAnim extends View {
         // full brightening as car fades in; crossfades out on glide.
         if (plateBmp != null) {
             float pa = ease(seg(t, CAR_IN_START, CAR_IN_END))
-                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 1150))); // plate out over 1.15s of glide: no car pop
+                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 750))); // plate out over 750ms of glide: no car pop
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
@@ -344,7 +347,7 @@ final class WelcomeAnim extends View {
         // over it double-drew a mismatched ghost that popped when the
         // plate faded. Cutout crossfades in only as plate fades out.
         float carAlpha = plateBmp != null
-                ? ease(seg(t, GLIDE_START, GLIDE_START + 1150))
+                ? ease(seg(t, GLIDE_START, GLIDE_START + 750))
                 : ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
             if (glide <= 0 || homeBox == null) {
