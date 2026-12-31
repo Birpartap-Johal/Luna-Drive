@@ -211,7 +211,7 @@ public class HomeActivity extends Activity {
         if (animRunning()) {
             // Cover only until the animation's first frame; after
             // that it would block the dashboard fade-in (v1.2.3).
-            if (!animFirstFrameSeen) holdCover(); else removeCover();
+            holdCover(); // under opaque ground until glideStart removes it
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
@@ -383,13 +383,16 @@ public class HomeActivity extends Activity {
             animFirstFrameSeen = true;
             Welcome.trace("anim-first-frame");
             Welcome.logoShown();
-            frame.postOnAnimation(() -> frame.postOnAnimation(this::removeCover)); // post-draw
+            // Cover stays UNDER the opaque animation ground until the
+            // glide lifts it: removing it at first frame let rebuilds
+            // flash home before the S (Johal video, 31 Dec 2026).
         };
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
             Welcome.carShown();
         };
         welcomeAnim.popWidgets = this::startWidgetPop;
+        welcomeAnim.glideStart = () -> frame.postOnAnimation(this::removeCover);
         if (bouncy) armWidgetPop(); else settleWidgetPop();
         holdCover();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -440,6 +443,7 @@ public class HomeActivity extends Activity {
         if (popState != 1 && !(popState == 2 && fromElapsed > 0)) return;
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 2;
+        for (View v : popCards) v.setLayerType(View.LAYER_TYPE_HARDWARE, null); // pre-rendered cards: no per-frame redraw lag
         popStartedAt = SystemClock.elapsedRealtime() - fromElapsed;
         long total = (Math.max(1, popCards.size()) - 1) * Logic.POP_STAGGER_MS + Logic.POP_DUR_MS;
         popAnimator = ValueAnimator.ofFloat(0f, 1f);
@@ -464,7 +468,7 @@ public class HomeActivity extends Activity {
     private void settleWidgetPop() {
         if (popAnimator != null) { ValueAnimator a = popAnimator; popAnimator = null; a.cancel(); }
         popState = 3;
-        for (View v : popCards) { v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(0f); }
+        for (View v : popCards) { v.setLayerType(View.LAYER_TYPE_NONE, null); v.setAlpha(1f); v.setScaleX(1f); v.setScaleY(1f); v.setTranslationY(0f); v.setTranslationX(0f); }
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -592,7 +596,7 @@ public class HomeActivity extends Activity {
             else {
                 // Cover only until the animation's first frame: a
                 // pause before that frame must not uncover home.
-                if (!animFirstFrameSeen) holdCover(); else removeCover();
+                holdCover(); // under opaque ground until glideStart removes it
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
                 welcomeAnim.invalidate();
@@ -1188,7 +1192,7 @@ public class HomeActivity extends Activity {
     private int drawable(String icon) { return getResources().getIdentifier("ic_" + icon, "drawable", getPackageName()); }
 
     private void showWeather() {
-        if (root == null) return;
+        if (root == null || popState == 2) return; // deferred: refresh after entrance (tick re-calls)
         Weather w = weather;
         long age = w == null ? Long.MAX_VALUE : Math.max(0, Store.now() - w.at);
         // Until the clock is set, the age is unknown, so an old reading is not passed off as a new one.
@@ -1214,7 +1218,7 @@ public class HomeActivity extends Activity {
     }
 
     private void showMedia() {
-        if (root == null) return;
+        if (root == null || popState == 2) return;
         MediaController m = media.allowed ? media.current() : null;
         boolean on = SystemClock.elapsedRealtime() < playOverrideUntil ? playOverride : Media.playingNow(this, m);
         if (!media.allowed) {

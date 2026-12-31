@@ -39,16 +39,18 @@ final class HeroArt {
 
     static final float COMP_H = 1.36f;
 
-    /** Johal's own pre-made reflection layer (31 Dec 2026), keyed
-        from white; replaces the generated mirror, which he called
-        pretty bad. Same source canvas as the car cutout, so the
-        geometry below is exact, not eyeballed. */
+    /** Fresh reflection for Johal's no-blue home car picture
+        (v1.6.0, 31 Dec 2026): contour-anchored mirror baked from
+        the keyed cutout itself, desaturated neutral (no blue hue),
+        bumper/plate/tyres all reflected, alpha fading with depth.
+        Baked offline and previewed on navy before shipping. */
     private static Bitmap reflBmp;
     static void setReflection(Bitmap b) { if (b != null && b != reflBmp) { reflBmp = b; cachedPlain = null; } }
-    // Reflection trim vs car trim in the shared 1179x664 canvas:
-    // car x258 y121 w684 h416; reflection x250 y441 w701 h217.
-    static final float REFL_DX = -8f / 684f, REFL_DY = 320f / 416f;
-    static final float REFL_W = 701f / 684f, REFL_H = 217f / 416f;
+    // Car trim 634x379; reflection canvas same width, 227 tall,
+    // its top sits at 208/379 of car height (contour-anchored,
+    // transparent above each column's ground contact).
+    static final float REFL_DX = 0f, REFL_DY = 208f / 379f;
+    static final float REFL_W = 1f, REFL_H = 227f / 379f;
     private static final RectF REFL_DST = new RectF();
     /** Draw Johal's reflection under a car box, scaling with it. */
     static void drawReflection(Canvas c, RectF box, float alpha) {

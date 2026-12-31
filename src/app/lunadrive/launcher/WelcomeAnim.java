@@ -47,8 +47,8 @@ final class WelcomeAnim extends View {
     static final long LOGO_IN_END = 400;     // S fades in at once
     static final long SHINE_START = 300;     // shine sweeps L -> R
     static final long SHINE_END = 1200;
-    static final long LOGO_OUT_START = 1250; // S fades out
-    static final long LOGO_OUT_END = 1700;
+    static final long LOGO_OUT_START = 1000; // S fully gone before car/plate appear (no overlap, Johal video 31 Dec)
+    static final long LOGO_OUT_END = 1400;
     static final long CAR_IN_START = Logic.INTRO_VOICE_AT_MS; // car fades
                                              // in at centre; welcome voice
                                              // starts here (Johal, v1.2.5).
@@ -75,8 +75,8 @@ final class WelcomeAnim extends View {
         carIn fires when the car starts fading in (welcome voice
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
-    Runnable firstFrame, carIn, popWidgets;
-    private boolean carInFired, popFired;
+    Runnable firstFrame, carIn, popWidgets, glideStart;
+    private boolean carInFired, popFired, glideFired, firstFired;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -280,7 +280,6 @@ final class WelcomeAnim extends View {
         boolean first = firstFrameWall < 0;
         if (first) firstFrameWall = wall;
         long t = clock.frame(wall);
-        if (first && firstFrame != null) firstFrame.run(); // logo is on screen now
         if (!carInFired && t >= CAR_IN_START) {
             carInFired = true;
             if (carIn != null) carIn.run(); // car starts fading in now
@@ -314,9 +313,8 @@ final class WelcomeAnim extends View {
         // from black — background a hair first (dim plate), then
         // full brightening as car fades in; crossfades out on glide.
         if (plateBmp != null) {
-            float bg = ease(seg(t, LOGO_OUT_START, CAR_IN_START));
-            float bright = ease(seg(t, CAR_IN_START, CAR_IN_END));
-            float pa = Math.max(bg * 0.35f, bright) * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))); // plate (with its car) gone early in glide: no ghost double car
+            float pa = ease(seg(t, CAR_IN_START, CAR_IN_END))
+                    * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))); // plate fades in only after S gone; out early glide
             if (pa > 0.01f) {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
@@ -350,7 +348,12 @@ final class WelcomeAnim extends View {
 
         // The car: fades in at centre (no slide-in), holds, then one
         // continuous glide to the exact standing home box.
-        float carAlpha = ease(seg(t, CAR_IN_START, CAR_IN_END));
+        // With a plate, its car IS the centre car: drawing the cutout
+        // over it double-drew a mismatched ghost that popped when the
+        // plate faded. Cutout crossfades in only as plate fades out.
+        float carAlpha = plateBmp != null
+                ? ease(seg(t, GLIDE_START, GLIDE_START + 720))
+                : ease(seg(t, CAR_IN_START, CAR_IN_END));
         if (carAlpha > 0.01f && car != null) {
             if ((!bouncy || plateBmp != null) && (glide <= 0 || homeBox == null)) {
                 box.set(centreBox); // Current: plain fade-in, as v1.2.5
@@ -380,6 +383,11 @@ final class WelcomeAnim extends View {
             // Plate already carries its reflection; no overlay
             // (double reflection looked like a blue blob).
             HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
+        }
+        if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }
+        if (!glideFired && t >= GLIDE_START) {
+            glideFired = true;
+            if (glideStart != null) glideStart.run(); // ground lifts: cover can go now
         }
     }
 }
