@@ -58,7 +58,8 @@ final class WelcomeAnim extends View {
     static final long GLIDE_END = 4450;      // 1.8s glide, generous on weak units      // landed in home position
     static final long REFL_START = 4500;     // reflection fades in only
     static final long REFL_END = 5150;       // after landing, at home
-    static final long DUR = 5200;
+    static final long HANDOFF_START = 5200; // gauge car shows, overlay fades over it
+    static final long DUR = 5450;
 
     private final Bitmap car;
     private final boolean bundled;
@@ -73,7 +74,10 @@ final class WelcomeAnim extends View {
         carIn fires when the car starts fading in (welcome voice
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
-    Runnable firstFrame, carIn, glideStart;
+    Runnable firstFrame, carIn, glideStart, landed;
+    private boolean landedFired;
+    private Bitmap wipeBmp;
+    private final RectF wipeDst = new RectF(); // pre-rendered black fade band (landing wipe)
     private boolean carInFired, glideFired, firstFired;
     private final Paint groundPaint = new Paint();
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -201,6 +205,16 @@ final class WelcomeAnim extends View {
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
         groundPaint.setShader(null);
+        // Landing wipe band: soft black gradient, transparent ->
+        // black -> transparent, pre-rendered once (no per-frame
+        // shader allocation). Swept right-to-left over the car
+        // panel on landing instead of the old landing flash.
+        wipeBmp = Bitmap.createBitmap(256, 1, Bitmap.Config.ARGB_8888);
+        Paint wp = new Paint();
+        wp.setShader(new LinearGradient(0, 0, 256, 0,
+                new int[] {0x00000000, 0xFF000000, 0x00000000},
+                new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        new Canvas(wipeBmp).drawRect(0, 0, 256, 1, wp);
         if (bundled) {
             plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.welcome_plate);
         }
@@ -362,10 +376,35 @@ final class WelcomeAnim extends View {
             // Car picture only until landed; black contact shadow
             // ramp in together after arrival at home (never slide
             // with the car — Johal's rule).
-            float floorAlpha = ease(seg(t, REFL_START, REFL_END));
+            float floorAlpha = ease(seg(t, REFL_START, REFL_END))
+                    * (1 - ease(seg(t, HANDOFF_START, DUR))); // overlay shadow fades as gauge shadow takes over: no double-dark flash
             // Home shadow fades in only after landing via
             // floorAlpha (never slides with the car).
-            HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
+            float handoff = 1 - ease(seg(t, HANDOFF_START, DUR));
+            HeroArt.draw(c, car, box, carAlpha * handoff, floorAlpha, bundled, floorColour, floorMode);
+        }
+        // Landing effect (Johal, 31 Dec): soft black fade wipe
+        // sweeping right-to-left over the car panel as the shadow
+        // settles — intentional, subtle, replaces the landing
+        // flash. Peak alpha low; gone before handoff completes.
+        if (wipeBmp != null && homeBox != null && t >= REFL_START && t < DUR) {
+            float k = seg(t, REFL_START, DUR);
+            float bandW = homeBox.width() * 0.85f;
+            float cx = lerp(homeBox.right + bandW / 2, homeBox.left - bandW / 2, ease(k));
+            float env = (float) Math.sin(Math.PI * Math.min(1f, k * 1.15f));
+            bmpPaint.setAlpha(Math.round(88 * env));
+            wipeDst.set(cx - bandW / 2, homeBox.top - homeBox.height() * 0.12f,
+                    cx + bandW / 2, homeBox.bottom + homeBox.height() * 0.22f);
+            c.save();
+            c.clipRect(homeBox.left - 24, homeBox.top - homeBox.height() * 0.12f,
+                    homeBox.right + 24, homeBox.bottom + homeBox.height() * 0.22f);
+            c.drawBitmap(wipeBmp, null, wipeDst, bmpPaint);
+            c.restore();
+            bmpPaint.setAlpha(255);
+        }
+        if (!landedFired && t >= HANDOFF_START) {
+            landedFired = true;
+            if (landed != null) landed.run(); // gauge car in under fading overlay
         }
         if (!firstFired) { firstFired = true; if (firstFrame != null) firstFrame.run(); }
         if (!glideFired && t >= GLIDE_START) {

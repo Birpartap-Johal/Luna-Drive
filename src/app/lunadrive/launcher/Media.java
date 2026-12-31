@@ -355,6 +355,7 @@ final class Media {
     private static MediaSession.Token anchorToken;
     private static long anchorPos = -1, anchorAt, anchorLastRaw = -1;
     private static boolean anchorWasPlaying;
+    private static long anchorHoldUntil, anchorTarget = -1; // seek in flight: vendor ticks must not snap display back
     static synchronized long position(MediaController m) {
         if (m == null) return 0;
         long now = android.os.SystemClock.elapsedRealtime();
@@ -365,7 +366,21 @@ final class Media {
         MediaSession.Token tok = m.getSessionToken();
         boolean same = tok != null && tok.equals(anchorToken) && anchorPos >= 0;
         boolean vendorChanged = !same || raw != anchorLastRaw;
-        if (!same) { anchorToken = tok; anchorPos = raw; anchorAt = now; }
+        // Seek anchor hold (Johal video 31 Dec: drag snapped back):
+        // while seek routes run, the vendor position keeps ticking
+        // from the OLD place; that tick used to re-anchor the
+        // display straight back before any route could land.
+        // Hold the optimistic target until raw evidence lands near
+        // it (then vendor truth resumes) or verify gives up.
+        if (same && now < anchorHoldUntil) {
+            if (vendorChanged && anchorTarget >= 0 && Math.abs(raw - anchorTarget) < 4000) {
+                anchorHoldUntil = 0; anchorTarget = -1;
+                anchorPos = raw; anchorAt = now;
+            } else {
+                vendorChanged = false; // ignore old-place ticks
+            }
+        }
+        if (!same) { anchorToken = tok; anchorPos = raw; anchorAt = now; anchorHoldUntil = 0; anchorTarget = -1; }
         else if (vendorChanged) { anchorPos = raw; anchorAt = now; }
         else if (audible && !anchorWasPlaying) {
             // Resume after pause: displayed position froze at
@@ -390,8 +405,10 @@ final class Media {
         anchorAt = android.os.SystemClock.elapsedRealtime();
         anchorLastRaw = rawPosition(m);
         anchorWasPlaying = true;
+        anchorTarget = anchorPos;
+        anchorHoldUntil = anchorAt + 20000; // routes + holds worst case; verify clears on resolve
     }
-    static synchronized void clearAnchor() { anchorPos = -1; anchorLastRaw = -1; anchorToken = null; }
+    static synchronized void clearAnchor() { anchorPos = -1; anchorLastRaw = -1; anchorToken = null; anchorHoldUntil = 0; anchorTarget = -1; }
 
     /** Seek working, not removed (Johal 31 Dec, still failing
         v1.6.1): routes in sequence, verifying position moved
@@ -420,11 +437,17 @@ final class Media {
         long now = rawPosition(m); // vendor evidence only: display anchor is optimistic
         boolean landed = Logic.seekLanded(before, now, target);
         Diag.log("seek route" + route + " rawPos=" + now + " target=" + target + " landed=" + landed);
-        if (landed) { noteSeek(m, Math.max(now, target - 1000)); onChange.run(); return; }
+        if (landed) { noteSeek(m, Math.max(now, target - 1000));
+            synchronized (Media.class) { anchorHoldUntil = android.os.SystemClock.elapsedRealtime() + 2000; }
+            onChange.run(); return; }
         if (route >= 5) { clearAnchor(); onChange.run(); return; } // all routes failed: back to vendor truth
-        long shown = position(m);
-        int key = target > shown ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
-        long hold = Logic.seekHoldMs(target - shown);
+        // Remaining distance from RAW vendor evidence: the display
+        // anchor already sits on the target, so sizing holds from
+        // it gave ~0 delta and minimum holds in the wrong scale.
+        long remaining = target - now;
+        if (now == 0 && before > 0) remaining = target - before;
+        int key = remaining >= 0 ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
+        long hold = Logic.seekHoldMs(remaining);
         if (route == 1) {
             // Transport scan: fastForward/rewind starts scanning;
             // play/pause-state restore stops it at the hold end.

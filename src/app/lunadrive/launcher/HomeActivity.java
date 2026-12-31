@@ -394,6 +394,7 @@ public class HomeActivity extends Activity {
             Welcome.carShown();
         };
         welcomeAnim.glideStart = () -> frame.post(this::removeCover);
+        welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
         holdCover();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
