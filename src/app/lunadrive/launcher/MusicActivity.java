@@ -299,7 +299,7 @@ public class MusicActivity extends Activity {
                 controls += ((wantShown ? 1f : 0f) - controls) * Math.min(1f, dt * 6f);
                 if (Math.abs(controls - (wantShown ? 1f : 0f)) < 0.01f) controls = wantShown ? 1f : 0f;
                 if (snapshotDirty || now - snapAt >= 1000) refreshSnapshot(now);
-                wavePhase += dt * 1.15; wavePhase2 += dt * 1.7; // phase continuity, no time jumps
+                wavePhase += dt * 2.1; wavePhase2 += dt * 3.0; // vigorous (Johal), dt-continuous = smooth // phase continuity, no time jumps
                 boolean playing = playingNow();
                 boolean silent = Logic.visualizerSilent(fftRms, playing,
                         silentSince == 0 ? 0 : now - silentSince);
@@ -492,15 +492,23 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 paint.setAlpha(255);
                 String t = snapTitle.toUpperCase(Locale.ROOT);
                 paint.setTypeface(tfLight);
-                paint.setTextSize(sy(t.length() > 22 ? 44 : 62));
-                paint.setLetterSpacing(0.22f);
-                snapWaveTitle = ellipsize(t, sx(1080));
-                float w = paint.measureText(snapWaveTitle);
+                // Fit letter-spaced title: shrink size/spacing
+                // first (measureText under-counts spacing, which
+                // truncated/shifted it), ellipsize only at floor.
+                float size = t.length() > 22 ? 44 : 62, spacing = 0.22f;
+                while (size > 26) {
+                    paint.setTextSize(sy(size)); paint.setLetterSpacing(spacing);
+                    if (paint.measureText(t) + spacing * sy(size) * t.length() <= sx(1080)) break;
+                    size -= 4; spacing = Math.max(0.06f, spacing - 0.03f);
+                }
+                paint.setTextSize(sy(size)); paint.setLetterSpacing(spacing);
+                snapWaveTitle = ellipsize(t, sx(1080) - spacing * sy(size) * t.length());
+                float w = paint.measureText(snapWaveTitle) + spacing * sy(size) * snapWaveTitle.length();
                 paint.setShader(new LinearGradient(sx(640) - w / 2, 0, sx(640) + w / 2, 0,
                         new int[] {0xFF22D3EE, 0xFF3B82F6, 0xFF8B5CF6, 0xFFEC4899},
                         null, Shader.TileMode.CLAMP));
                 paint.setTextAlign(Paint.Align.CENTER);
-                c.drawText(snapWaveTitle, sx(640), sy(292), paint);
+                c.drawText(snapWaveTitle, sx(640) - spacing * sy(size) / 2, sy(292), paint); // trailing spacing compensation
                 paint.setShader(null); paint.setLetterSpacing(0f);
                 paint.setTypeface(tfNormal); paint.setTextSize(sy(30));
                 text(c, ellipsize(snapArtist, sx(980)), sx(640), 342, 30, 0xFFD7E3F2, false, 1f, 0f);
@@ -629,7 +637,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     double hill = Math.pow(Math.abs(fx - 0.5) * 2, 1.6);
                     double wave = Math.sin(fx * 7.5 + wavePhase + row * 0.30)
                             + 0.45 * Math.sin(fx * 14 - wavePhase2 + row * 0.18);
-                    float amp = (30 + 12 * (float) Math.sin(wavePhase * 0.7 + fx * 3.0)) * (0.45f + 0.75f * (float) hill);
+                    float amp = (52 + 20 * (float) Math.sin(wavePhase * 0.7 + fx * 3.0)) * (0.45f + 0.75f * (float) hill);
                     float y = 806 - row * 8.2f - (float) (wave * amp * (1 - row / (float) rows * 0.5f))
                             - (float) (118 * hill) - 22 * (float) Math.sin(fx * Math.PI);
                     if (y > 805) continue;
@@ -640,7 +648,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             }
             paint.setShader(null); paint.setAlpha(255);
             if (controls > 0.02f) {
-                drawTimeline(c, sx(250), sx(1030), sy(596), 0xFFFF3B30, controls);
+                drawTimeline(c, sx(250), sx(1030), sy(596), 0, controls); // 0 = teal/blue gradient, red clashed
                 drawControls(c, sx(640), sy(672), 0xFFFFFFFF, false);
             }
         }
@@ -668,11 +676,14 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             paint.setStrokeWidth(sy(6));
             paint.setColor(Color.argb((int) (160 * alpha), 255, 255, 255));
             c.drawLine(x0, y, x1, y, paint);
-            paint.setColor(accent);
+            if (accent == 0) paint.setShader(new LinearGradient(x0, 0, x1, 0,
+                    0xFF2DD4BF, 0xFF3B82F6, Shader.TileMode.CLAMP));
+            else paint.setColor(accent);
             paint.setAlpha((int) (255 * alpha));
             c.drawLine(x0, y, x0 + (x1 - x0) * frac, y, paint);
             paint.setStyle(Paint.Style.FILL);
             c.drawCircle(x0 + (x1 - x0) * frac, y, sy(11), paint);
+            paint.setShader(null);
             paint.setAlpha(255);
             paint.setTypeface(tfNormal);
             paint.setTextSize(sy(23));
