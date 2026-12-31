@@ -424,7 +424,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             float tw = paint.measureText("Home");
             float icon = sx(30), gap = sx(6), pad = sx(22);
             float w = pad * 2 + icon + gap + tw, h = sy(56);
-            float x0 = sx(28), y0 = sy(28);
+            float x0 = sx(56), y0 = sy(40); // safe margin, pill was cut at left edge
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.argb((int) (120 + 80 * controls), 16, 22, 34));
             tmpRect.set(x0, y0, x0 + w, y0 + h); c.drawRoundRect(tmpRect, h / 2, h / 2, paint);
@@ -518,7 +518,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                         gold ? 0xE60D0B09 : 0xE60A1420, gold ? 0xF20D0B09 : 0xF2081018, Shader.TileMode.CLAMP));
                 c.drawRect(0, 0, W, H, paint);
                 paint.setShader(null);
-                text(c, "LUNA  MUSIC", sx(640), 30, 19,
+                text(c, "LUNA  MUSIC", sx(640), 44, 19,
                         gold ? 0xFF9A8A72 : 0xFF7E93A3, true, 1f, 0.12f);
             }
             // Pre-rendered circular art (or sample fallback) + ring.
@@ -563,14 +563,14 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             c.drawBitmap(staticBmp, 0, 0, null);
             int accent = snapGold ? 0xFFD6BC80 : 0xFF4FD8C8;
             float cx = sx(640);
-            float cy = sy(282) + (sy(204) - sy(282)) * controls;
+            float cy = sy(302) + (sy(238) - sy(302)) * controls; // clear of top + LUNA MUSIC
             float r = sx(92);
             // Radial bars batched: 8 colour groups of drawLines.
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(sx(4));
             float inner = r + sx(14);
             for (int i = 0; i < BARS; i++) {
-                float outer = inner + sx(14 + 58 * levels[i]);
+                float outer = inner + sx(12 + 46 * levels[i]);
                 barPts[i*4] = cx + barCos[i] * inner; barPts[i*4+1] = cy + barSin[i] * inner;
                 barPts[i*4+2] = cx + barCos[i] * outer; barPts[i*4+3] = cy + barSin[i] * outer;
             }
@@ -603,9 +603,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         private void drawWaves(Canvas c) {
             ensureStatic();
             c.drawBitmap(staticBmp, 0, 0, null);
-            float bass = 0;
-            for (int i = 0; i < 8; i++) bass += levels[i];
-            bass /= 8;
+            // Waves move normally on their own (Johal, 31 Dec 2026):
+            // no move-with-music, smooth idle mesh only.
             // Dotted mesh capped 18x84, one drawPoints per row with a
             // horizontal gradient shader; phase advances by dt only.
             int rows = 19, cols = 96; // Ignis-photo mesh, batched drawPoints, lighter for unit GPU
@@ -622,13 +621,12 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 int n = 0;
                 for (int col = 0; col < cols; col++) {
                     float fx = col / (float) (cols - 1);
-                    int band = Math.min(BARS - 1, (int) (fx * BARS));
                     // Ignis photo: low dotted hills at both edges,
                     // valley centre, mesh only in bottom quarter.
                     double hill = Math.pow(Math.abs(fx - 0.5) * 2, 1.6);
                     double wave = Math.sin(fx * 7.5 + wavePhase + row * 0.30)
                             + 0.45 * Math.sin(fx * 14 - wavePhase2 + row * 0.18);
-                    float amp = (16 + 74 * levels[band] + 34 * bass) * (0.45f + 0.75f * (float) hill);
+                    float amp = (30 + 12 * (float) Math.sin(wavePhase * 0.7 + fx * 3.0)) * (0.45f + 0.75f * (float) hill);
                     float y = 806 - row * 8.2f - (float) (wave * amp * (1 - row / (float) rows * 0.5f))
                             - (float) (118 * hill) - 22 * (float) Math.sin(fx * Math.PI);
                     if (y > 805) continue;
@@ -732,7 +730,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             float tlX0 = sx(waves ? 250 : 290), tlX1 = sx(waves ? 1030 : 990);
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 // Back button always works.
-                if (x < sx(230) && y < sy(110)) { finish(); return true; } // Home pill
+                if (x < sx(270) && y < sy(130)) { finish(); return true; } // Home pill
                 if (controls < 0.5f) { showControls(); return true; } // tap wakes controls
                 showControls();
                 if (Math.abs(y - controlsY) < sy(62)) {

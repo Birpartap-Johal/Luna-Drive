@@ -868,10 +868,9 @@ public class HomeActivity extends Activity {
         int gw = Math.round(440 * g), gh = Math.round(370 * g), base = h - 128, up = Math.round(338 * g), top = Math.max(0, (base - up - 134) / 2);
         gauge = put(car, new Gauge(this, p, figures, bold, CarArt.chosen(this), g * grid.scale, carBitmap(), bundledCar()), (w - gw) / 2, top, gw, gh);
         if (welcomeAnim != null) gauge.hideCar(true);
-        FrameLayout gaugeButton = button(car, "Choose your car", 0, 0, w, top + up, this::openCar);
         // No RPM/OBD in Luna Drive until Johal has a dongle.
         FrameLayout level = button(car, "Fuel left", 0, top + up, w, 130, () -> {
-            if (!fuelLog) openCar(); else if (fuel.has("litres_left")) nearby(fuel.cng() ? "CNG station" : "fuel station"); else openFuel("refuel");
+            if (!fuelLog) say("Fuel log is not installed"); else if (fuel.has("litres_left")) nearby(fuel.cng() ? "CNG station" : "fuel station"); else openFuel("refuel");
         });
         range = text(level, "", 0, 16, w, 84, 72, figures, p.ink, Gravity.CENTER);
         rangeText = text(level, "", 0, 100, w, 29, 24, medium, p.ink, Gravity.CENTER);
@@ -1607,11 +1606,6 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("theme", Logic.nextTheme(theme)).apply();
             rebuild(); // Keeps Settings open so the change is visible at once.
         });
-        int shape = Store.prefs(this).getInt("car shape", 0);
-        if (shape >= CarArt.SHAPE.length) shape = 0; // Corrupted pref must not crash Settings.
-        int colourPref = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1)));
-        final int shapeShown = shape;
-        setting(list, "Your car", "Shape and colour", shapeShown == -2 ? "Swift picture" : CarArt.COLOUR[colourPref] + " " + CarArt.SHAPE[Math.max(0, shapeShown)].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
 
         // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);
@@ -1697,57 +1691,6 @@ public class HomeActivity extends Activity {
         line(in, 0, y + 104, w, 2);
         settingY += 106;
         return v;
-    }
-
-    private void saveCar(int shape, int colour) {
-        Store.prefs(this).edit().putInt("car shape", shape).putInt("car colour", colour).apply();
-        build();
-        fitTag();
-        openCar();
-    }
-
-    private void openCar() {
-        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], raw = Store.prefs(this).getInt("car shape", 0), shape = Math.min(CarArt.SHAPE.length - 1, Math.max(0, raw)), colour = Math.max(0, Math.min(CarArt.COLOUR.length - 1, Store.prefs(this).getInt("car colour", 1))), third = w / 3;
-        boolean own = false, bundled = raw == -2 || raw == -1;
-        FrameLayout s = openSheet("Your car");
-        for (int i = 0; i < 3; i++) {
-            int n = i;
-            CarArt art = new CarArt(i, colour, null);
-            FrameLayout b = button(s, CarArt.SHAPE[i], i * third, 98, third, 212, () -> saveCar(n, colour));
-            float k = grid.scale;
-            put(b, new View(this) {
-                @Override protected void onDraw(android.graphics.Canvas c) { c.scale(k, k); art.draw(c, 0, 0, 255); }
-            }, (third - 236) / 2, 24, 236, 124);
-            text(b, CarArt.SHAPE[i], 0, 160, third, 34, 26, bold, !own && !bundled && n == shape ? p.ink : p.soft, Gravity.CENTER);
-            if (!own && !bundled && n == shape) mark(s, i * third + third / 2 - 40, 302, 80);
-        }
-        line(s, 0, 310, w, 2);
-        int step = (w - 40) / 8;
-        for (int i = 0; i < 8; i++) {
-            int n = i;
-            FrameLayout b = button(s, CarArt.COLOUR[i], 20 + i * step, 312, step, 152, () -> saveCar(own || bundled ? raw : shape, n));
-            GradientDrawable g = new GradientDrawable();
-            g.setShape(GradientDrawable.OVAL);
-            g.setColor(CarArt.PAINT[i]);
-            g.setStroke(px(2), p.line);
-            View dot = new View(this);
-            dot.setBackground(g);
-            put(b, dot, (step - 60) / 2, 28, 60, 60);
-            text(b, CarArt.COLOUR[i], 0, 100, step, 30, 21, bold, !own && n == colour ? p.ink : p.soft, Gravity.CENTER);
-            if (!own && !bundled && n == colour) mark(s, 20 + i * step + step / 2 - 30, 456, 60);
-        }
-        line(s, 0, 464, w, 2);
-        int rowH = Math.max(64, Math.min(80, h - 466));
-        FrameLayout b2 = button(s, "Use the Swift picture", 0, 466, w, rowH, () -> saveCar(-2, colour));
-        text(b2, "Use the Swift picture", 32, 10, w - 180, 36, 28, bold, p.ink, Gravity.START);
-        text(b2, bundled ? "In use now" : "The picture that came with Luna Drive", 32, 46, w - 180, 26, 20, medium, p.soft, Gravity.START);
-        icon(b2, R.drawable.ic_car, w - 84, 14, 52, p.accent);
-    }
-
-    private void mark(ViewGroup in, int x, int y, int w) {
-        View v = new View(this);
-        v.setBackgroundColor(p.accent);
-        put(in, v, x, y, w, 6);
     }
 
     private void openVoice() {

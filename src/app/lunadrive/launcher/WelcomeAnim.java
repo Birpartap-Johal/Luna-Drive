@@ -218,7 +218,7 @@ final class WelcomeAnim extends View {
                 float ps = Math.max(W / 1280f, H / 800f);
                 float px = (W - 1280f * ps) / 2f, py = (H - 800f * ps) / 2f;
                 plateDst.set(px, py, px + 1280f * ps, py + 800f * ps);
-                centreBox.set(px + 260f * ps, py + 147f * ps, px + 1020f * ps, py + 612f * ps);
+                centreBox.set(px + 268f * ps, py + 164f * ps, px + 1034f * ps, py + 630f * ps); // Johal plate, car 7% smaller
             } else fit(centreBox, W / 2f, H / 2f - H * 0.03f, W * 0.62f, H * 0.80f,
                     car.getWidth() / (float) car.getHeight());
             // Pre-render the car composite at centre size: the glide and
@@ -377,9 +377,8 @@ final class WelcomeAnim extends View {
             // Centre reflection scales with the car, fades out as the
             // glide starts (never slides); home reflection fades in
             // only after landing via floorAlpha.
-            if (bundled && floorAlpha <= 0.01f)
-                HeroArt.drawReflection(c, box,
-                        carAlpha * (1 - ease(seg(t, GLIDE_START, GLIDE_START + 720))));
+            // Plate already carries its reflection; no overlay
+            // (double reflection looked like a blue blob).
             HeroArt.draw(c, car, box, carAlpha, floorAlpha, bundled, floorColour, floorMode);
         }
     }
