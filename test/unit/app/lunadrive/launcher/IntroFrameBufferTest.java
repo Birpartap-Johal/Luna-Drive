@@ -66,6 +66,15 @@ public final class IntroFrameBufferTest {
         check(q.contiguousReady() == 0, "overwritten frame cannot count");
         check(!Logic.logoHoldReady(11, false) && Logic.logoHoldReady(12, false)
                 && Logic.logoHoldReady(0, true), "v1.6.52 readiness policy"); pass();
+        q.begin(2001);
+        check(q.publish(2001, 2, first), "ahead frame 2");
+        check(q.publish(2001, 4, first), "ahead frame 4");
+        check(q.readyAhead(1) == 1, "ahead stops at gap");
+        check(q.publish(2001, 3, first), "fill ahead gap");
+        check(q.readyAhead(1) == 3 && q.readyAhead(3) == 1, "ahead counts contiguous source frames");
+        check(q.publish(2001, 6, first), "overwrite ahead frame");
+        check(q.readyAhead(1) == 0, "ahead rejects stale ring index");
+        q.clear(); check(q.readyAhead(1) == 0, "clear removes lead"); pass();
         // Existing animation clock timing and wake/reverse-camera gap.
         Logic.AnimClock clock = new Logic.AnimClock();
         check(clock.frame(100) == 0, "starts at zero");

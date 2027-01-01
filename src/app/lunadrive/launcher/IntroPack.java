@@ -1,6 +1,11 @@
 package app.lunadrive.launcher;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Process;
+import android.os.SystemClock;
+import android.os.PowerManager;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -34,6 +39,86 @@ final class IntroPack {
     private static final String BASE =
             "https://api.github.com/repos/Birpartap-Johal/Luna-Drive/contents/packs/";
     private static volatile boolean fetching;
+    private static volatile boolean preparingFast;
+    private static final int JPEG_QUALITY = 97;
+    private static final long MIN_FREE_BYTES = 120L * 1024 * 1024;
+
+    // Lossy WebP -> high-quality, same-size JPEG cache, generated once on
+    // idle home. JPEG is substantially cheaper to decode; the original
+    // HQ pack remains untouched and is always the per-frame fallback.
+    private static File fastDir(Context c, int style) {
+        return new File(new File(c.getFilesDir(), "intro_fast_j97_v1"), dirName(style));
+    }
+    static boolean fastReady(Context c, int style) {
+        return ready(c, style) && new File(fastDir(c, style), "complete").isFile();
+    }
+    static File fastFrame(Context c, int style, int idx) {
+        return new File(fastDir(c, style), String.format(java.util.Locale.ROOT, "f%03d.jpg", idx + 1));
+    }
+    static synchronized void prepareFastAsync(Context any) {
+        if (preparingFast || fetching) return;
+        Context c = any.getApplicationContext();
+        int preferred = Logic.introStyle(Store.prefs(c).getInt("intro style", Logic.INTRO_CURRENT));
+        int first = preferred == Logic.INTRO_VANISH ? Logic.INTRO_VANISH : Logic.INTRO_CURRENT;
+        int second = first == Logic.INTRO_VANISH ? Logic.INTRO_CURRENT : Logic.INTRO_VANISH;
+        if ((!ready(c, first) || fastReady(c, first)) &&
+                (!ready(c, second) || fastReady(c, second))) return;
+        preparingFast = true;
+        Thread worker = new Thread(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                SystemClock.sleep(2000);
+                prepareFast(c, first);
+                prepareFast(c, second);
+            } catch (Throwable e) {
+                Diag.log("Intro fast cache failed, original kept: " + e);
+            } finally {
+                synchronized (IntroPack.class) { preparingFast = false; }
+            }
+        }, "intro-fast-cache");
+        worker.start();
+    }
+
+    private static void prepareFast(Context c, int style) throws IOException {
+        if (!ready(c, style) || fastReady(c, style)) return;
+        File d = fastDir(c, style);
+        if (!d.isDirectory() && !d.mkdirs()) return;
+        int count = style == Logic.INTRO_VANISH ? 216 : 168;
+        PowerManager power = c.getSystemService(PowerManager.class);
+        for (int i = 0; i < count; i++) {
+            // Do not compete with any greeting or pack download. At most
+            // one already-started frame can overlap a new wake.
+            while (Welcome.introBusy() || Welcome.hasPendingAnim() || fetching ||
+                    (power != null && !power.isInteractive())) SystemClock.sleep(250);
+            if (d.getUsableSpace() < MIN_FREE_BYTES) {
+                Diag.log("Intro fast cache deferred: low storage");
+                return;
+            }
+            File dest = fastFrame(c, style, i);
+            if (dest.isFile() && dest.length() > 0) continue; // resume interrupted preparation
+            File src = frame(c, style, i);
+            if (src == null) return;
+            Bitmap b = BitmapFactory.decodeFile(src.getPath());
+            if (b == null) return;
+            File tmp = new File(d, dest.getName() + ".tmp");
+            try {
+                if (b.getWidth() != 1280 || b.getHeight() != 800) return;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (!b.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out))
+                        throw new IOException("JPEG encode failed");
+                }
+                if (!tmp.renameTo(dest)) throw new IOException("JPEG cache rename");
+            } finally {
+                b.recycle(); // private cache-generation bitmap, never published
+                tmp.delete();
+            }
+            SystemClock.sleep(30); // yield to the normal home UI
+        }
+        File marker = new File(d, "complete.tmp");
+        try (FileOutputStream out = new FileOutputStream(marker)) { out.write(1); }
+        if (!marker.renameTo(new File(d, "complete"))) throw new IOException("cache marker rename");
+        Diag.log("Intro fast cache ready " + dirName(style) + " " + count + " frames");
+    }
 
     private IntroPack() {}
 
@@ -65,7 +150,8 @@ final class IntroPack {
         because its pack is larger and landed later. */
     static String statusLabel(Context c) {
         boolean cur = ready(c, Logic.INTRO_CURRENT), van = ready(c, Logic.INTRO_VANISH);
-        if (cur && van) return "Ready";
+        if (cur && van) return fastReady(c, Logic.INTRO_CURRENT) && fastReady(c, Logic.INTRO_VANISH)
+                ? "Ready (optimized)" : preparingFast ? "Optimizing..." : "Ready";
         if (fetching) return "Downloading\u2026";
         if (cur || van) return "Half \u2014 tap";
         return "Download";
@@ -82,7 +168,7 @@ final class IntroPack {
             try {
                 fetch(c, Logic.INTRO_CURRENT);
                 fetch(c, Logic.INTRO_VANISH);
-            } finally { fetching = false; }
+            } finally { fetching = false; prepareFastAsync(c); }
         }, "intro-pack").start();
     }
 

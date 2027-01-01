@@ -528,6 +528,7 @@ public class HomeActivity extends Activity {
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
         if (root != null && visible) showCar(); // stats/speed fresh at landing
         if (visible) maybeShowPendingAnim();
+        IntroPack.prepareFastAsync(getApplicationContext());
     }
 
     /** Where the standing car sits in the left panel, in frame pixels:
@@ -675,6 +676,7 @@ public class HomeActivity extends Activity {
         }
         maybeShowPendingAnim();
         decideCover("resume"); // v1.2.5: never uncover ahead of a wake greeting
+        IntroPack.prepareFastAsync(getApplicationContext());
     }
 
     @Override protected void onPause() {

@@ -81,6 +81,7 @@ final class WelcomeAnim extends FrameLayout {
     static final int APPEAR_FRAMES = 43;           // 24fps x 1.8s
     private long vt(long x) { return x + shift; }  // vanish phases shift with late video
     private volatile Bitmap[] appearFrames;
+    private static volatile java.lang.ref.SoftReference<Bitmap[]> cachedAppearance = new java.lang.ref.SoftReference<>(null);
     private boolean appearFallbackLatched; // decode late/incomplete: cutout fade, never pop-switch
     // Current style (Johal, 1 Jan 2027): S logo + chime, then his
     // 7s video (chimes/dings in its audio stay), then the SAME car
@@ -124,8 +125,9 @@ final class WelcomeAnim extends FrameLayout {
     // S logo, no pack download during a playing intro.
     // Bundled fallback stays 896x504/15fps cover-fit.
     private static final int SEQ_FPS = 15, SEQ_RING = 16; // v1.6.44: deeper pre-decode headroom during logo
-    private int seqFps = SEQ_FPS;
+    private volatile int seqFps = SEQ_FPS;
     private boolean seqHq;
+    private boolean seqFast; // snapshot for the whole decode generation
     private final IntroFrameBuffer<Bitmap> seqFrames = new IntroFrameBuffer<>(SEQ_RING);
     private volatile boolean seqStop, seqFailed;
     private volatile int seqGen; // bumped on fallback/stop: old decode threads exit
@@ -203,7 +205,7 @@ final class WelcomeAnim extends FrameLayout {
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
     private Bitmap[] shineFrames;
-    private static final int SHINE_FRAMES = 10; // v1.6.50 light: fewer cold-wake renders
+    private static final int SHINE_FRAMES = 24; // half-size masked frames: smoother, less total raster work
     /** Frame-driven clock: starts at first draw, capped per frame. */
     private final Logic.AnimClock clock = new Logic.AnimClock();
     private volatile boolean finished;
@@ -216,6 +218,8 @@ final class WelcomeAnim extends FrameLayout {
     private long lastT = -1;
     private long firstFrameWall = -1;
     private long lastInvalidateWall;
+    private long lastDrawWall;
+    private int requestedVideoIndex = -1;
     private volatile int cbStyle; // frameCb cannot read final style pre-init
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         if (finished || !driving) return;
@@ -227,12 +231,23 @@ final class WelcomeAnim extends FrameLayout {
         // logo/glide/appearance keep full rate.
         long now = SystemClock.elapsedRealtime();
         long t = effT;
-        long steadyEnd = cbStyle == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : VIDEO_START + VIDEO_DUR;
+        long steadyEnd = cbStyle == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : VIDEO_START + VIDEO_DUR + shift;
         boolean steadyVideo = cbStyle != Logic.INTRO_ORIGINAL
                 && t >= VIDEO_START + 300 && t < steadyEnd;
         boolean heldLogo = !logoHoldReleased && cbStyle != Logic.INTRO_ORIGINAL
                 && t == LOGO_OUT_START;
-        if (!paused && (!(steadyVideo || heldLogo) || now - lastInvalidateWall >= 33)) { // v1.6.50: 30Hz so each 24fps frame lands promptly (42ms juddered)
+        // Request a draw on the next source-frame boundary, not a
+        // 33ms wall-clock poll (at 60Hz that quantizes to 33/50ms).
+        // The software layer need not redraw an unchanged full-screen image.
+        boolean needsDraw = !steadyVideo && !heldLogo;
+        if (steadyVideo) {
+            int target = seqIdxAt(t + Math.max(0, now - lastDrawWall));
+            if (target != requestedVideoIndex || now - lastInvalidateWall >= 65) {
+                requestedVideoIndex = target;
+                needsDraw = true;
+            }
+        } else if (heldLogo) needsDraw = now - lastInvalidateWall >= 33;
+        if (!paused && needsDraw) {
             lastInvalidateWall = now;
             invalidate();
         }
@@ -277,47 +292,42 @@ final class WelcomeAnim extends FrameLayout {
     private void startAppearDecode() {
         if (appearDecodeStarted) return;
         appearDecodeStarted = true;
-        {
-            // Pre-decode appearance frames during the 9s
-            // disappearance video so reappearance never pays a
-            // decode stall. Scaled to ~448px wide (home box size).
-            // v1.6.46: two threads (even/odd) — single-thread
-            // appearance decode competed with HQ disappearance
-            // decode and reappearance was delayed (Johal 96b7).
+        Bitmap[] cached = cachedAppearance.get();
+        if (cached != null) { appearFrames = cached; Diag.log("WelcomeAnim reused appearance cache"); return; }
+        // Only one worker, and never compete when the main video is
+        // starved of decoded frames, unless appearance deadline is near.
+        Thread th = new Thread(() -> {
             Bitmap[] frames = new Bitmap[APPEAR_FRAMES];
-            java.util.concurrent.atomic.AtomicInteger doneThreads =
-                    new java.util.concurrent.atomic.AtomicInteger();
-            for (int parity = 0; parity < 2; parity++) {
-                final int par = parity;
-                Thread th = new Thread(() -> {
-                    try {
-                        BitmapFactory.Options o = new BitmapFactory.Options();
-                        o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
-                        for (int i = par; i < APPEAR_FRAMES && !finished; i += 2) {
-                            try (java.io.InputStream in = getContext().getAssets().open(
-                                    String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1))) {
-                                frames[i] = BitmapFactory.decodeStream(in, null, o);
-                            }
-                        }
-                    } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
-                    if (doneThreads.incrementAndGet() == 2) {
-                        int ok = 0; for (Bitmap f : frames) if (f != null) ok++;
-                        // v1.6.51: publish even if incomplete;
-                        // draw holds nearest earlier frame.
-                        // All-or-nothing + latch lost the whole
-                        // reappearance animation (ed427).
-                        synchronized (this) { if (finished) return; if (ok > 0) appearFrames = frames; }
-                        Diag.log("WelcomeAnim appear frames ready " + ok + "/" + APPEAR_FRAMES);
+            int ok = 0;
+            try {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
+                for (int i = 0; i < APPEAR_FRAMES && !finished; i++) {
+                    while (!finished && !seqStop && effT < vt(VANISH_IN_START) - 5000
+                            && seqFrames.readyAhead(seqIdxAt(effT)) < 5) {
+                        SystemClock.sleep(30);
                     }
-                }, "vanish-appear-decode-" + par);
-                th.setPriority(Thread.NORM_PRIORITY); // v1.6.51: appearance must be ready by VANISH_IN_START (delay+low priority lost it, ed427)
-                th.start();
+                    if (finished) break;
+                    try (java.io.InputStream in = getContext().getAssets().open(
+                            String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1))) {
+                        frames[i] = BitmapFactory.decodeStream(in, null, o);
+                        if (frames[i] != null) {
+                            ok++;
+                            if (i % 4 == 3) synchronized (this) { if (!finished) appearFrames = frames.clone(); }
+                        }
+                    }
+                }
+            } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
+            synchronized (this) {
+                if (finished) return;
+                if (ok == APPEAR_FRAMES)
+                    cachedAppearance = new java.lang.ref.SoftReference<>(frames);
+                if (ok > 0) appearFrames = frames;
             }
-        }
-        // No full-screen hardware layer: it forced a second
-        // full-screen render+composite every frame on the vendor
-        // GPU. Everything drawn here is a pre-rendered bitmap, so
-        // the window's own hardware canvas is the cheap path.
+            Diag.log("WelcomeAnim appear frames ready " + ok + "/" + APPEAR_FRAMES);
+        }, "vanish-appear-decode");
+        th.setPriority(Thread.NORM_PRIORITY - 1);
+        th.start();
     }
 
     private int seqCount() { return (int) (videoDur() * seqFps / 1000); }
@@ -335,8 +345,9 @@ final class WelcomeAnim extends FrameLayout {
         decodeStartWall = SystemClock.elapsedRealtime();
         seqStop = false;
         seqHq = IntroPack.ready(getContext(), style);
+        seqFast = seqHq && IntroPack.fastReady(getContext(), style);
         if (seqHq) seqFps = IntroPack.HQ_FPS;
-        Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x800/24fps exact" : "bundled 896x504/15fps"));
+        Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x800/24fps exact" : "bundled 896x504/15fps") + " fastJPEG=" + seqFast);
         startDecodeThreads();
         // Video audio (Johal's chimes/dings), prepared off-main
         // during the logo, started by the draw timeline at
@@ -415,7 +426,7 @@ final class WelcomeAnim extends FrameLayout {
             seqFallbackTried = true;
             seqDeadlineBase = Math.max(effT, VIDEO_START); // bundled gets its own 600ms
             Diag.log("WelcomeAnim HQ frames " + why + ", bundled fallback");
-            seqHq = false; seqFps = SEQ_FPS;
+            seqHq = false; seqFast = false; seqFps = SEQ_FPS;
             seqLastIdx = -1;
             // Preserve painted position across fps change so
             // audio alignment never resets to into~0.
@@ -437,6 +448,7 @@ final class WelcomeAnim extends FrameLayout {
         seqFrames.begin(gen);
         final String dir = IntroPack.dirName(style);
         final boolean hq = seqHq;
+        final boolean fast = seqFast;
         final int count = seqCount();
         final int fps = seqFps;
         // Two decode threads, even/odd frames: a single thread
@@ -469,7 +481,7 @@ final class WelcomeAnim extends FrameLayout {
                         // said frames drawn. Fresh bitmap per
                         // frame is the proven path (v1.6.43
                         // video shown, v1.6.49 frames moving).
-                        Bitmap b = decodeFrame(dir, i, hq);
+                        Bitmap b = decodeFrame(dir, i, hq, fast);
                         if (b == null) { diagDecodeFail.incrementAndGet(); continue; }
                         if (!seqFrames.publish(gen, i, b)) { b.recycle(); return; }
                         if (diagDecodeOk.getAndIncrement() == 0 && decodeStartWall > 0)
@@ -506,7 +518,17 @@ final class WelcomeAnim extends FrameLayout {
         long into = t - VIDEO_START;
         return into < 0 ? -1 : (int) Math.min(count - 1, into * fps / 1000);
     }
-    private Bitmap decodeFrame(String dir, int i, boolean hq) {
+    private Bitmap decodeFrame(String dir, int i, boolean hq, boolean fast) {
+        if (fast) {
+            try {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inMutable = false;
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                Bitmap b = BitmapFactory.decodeFile(IntroPack.fastFrame(getContext(), style, i).getPath(), o);
+                if (b != null && b.getWidth() == 1280 && b.getHeight() == 800) return b;
+                if (b != null) b.recycle();
+            } catch (Throwable ignored) { /* Original WebP remains available. */ }
+        }
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 java.io.File hf = hq ? IntroPack.frame(getContext(), style, i) : null;
@@ -514,9 +536,13 @@ final class WelcomeAnim extends FrameLayout {
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inMutable = false;
                 o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                try (java.io.InputStream in = hf != null
-                        ? new java.io.FileInputStream(hf)
-                        : getContext().getAssets().open(String.format(
+                if (hf != null) {
+                    Bitmap b = BitmapFactory.decodeFile(hf.getPath(), o);
+                    if (b != null && b.getWidth() == 1280 && b.getHeight() == 800) return b;
+                    if (b != null) b.recycle();
+                    continue;
+                }
+                try (java.io.InputStream in = getContext().getAssets().open(String.format(
                                 java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
                     Bitmap b = BitmapFactory.decodeStream(in, null, o);
                     // v1.6.44: no per-frame getPixel probe (flush/
@@ -820,22 +846,25 @@ final class WelcomeAnim extends FrameLayout {
             // Hardware saveLayer+DST_IN on the Topway firmware left
             // the whole logo-box rectangle shining (Johal, v1.2.1).
             shineFrames = new Bitmap[SHINE_FRAMES];
-            float bandW = lw * 0.30f;
+            int sw = Math.max(2, lw / 2), sh = Math.max(2, lh / 2);
+            Bitmap shineMask = Bitmap.createScaledBitmap(chromeS, sw, sh, true);
+            float bandW = sw * 0.30f;
             Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
             Paint mask = new Paint(Paint.FILTER_BITMAP_FLAG);
             mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             for (int i = 0; i < SHINE_FRAMES; i++) {
                 float sweep = (i + 0.5f) / SHINE_FRAMES;
-                float bandX = lerp(-lw * 0.25f, lw * 1.25f, sweep);
-                Bitmap f = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888);
+                float bandX = lerp(-sw * 0.25f, sw * 1.25f, sweep);
+                Bitmap f = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
                 Canvas fc = new Canvas(f);
                 band.setShader(new LinearGradient(bandX - bandW, 0, bandX + bandW, 0,
                         new int[] {0x00FFFFFF, 0xE6FFFFFF, 0x00FFFFFF},
                         new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                fc.drawRect(0, 0, lw, lh, band);
-                fc.drawBitmap(chromeS, 0, 0, mask);
+                fc.drawRect(0, 0, sw, sh, band);
+                fc.drawBitmap(shineMask, 0, 0, mask);
                 shineFrames[i] = f;
             }
+            if (shineMask != chromeS) shineMask.recycle();
         }
         storeCache(W,H);
     }
@@ -848,6 +877,7 @@ final class WelcomeAnim extends FrameLayout {
             if (W <= 0 || H <= 0) return;
             diagDrawCalls++; diagCanvasHw = c.isHardwareAccelerated();
             long wall = SystemClock.elapsedRealtime();
+            lastDrawWall = wall;
             if (firstFrameWall < 0) firstFrameWall = wall;
             long cap = style == Logic.INTRO_ORIGINAL ? Logic.AnimClock.MAX_FRAME_MS
                     : effT >= VIDEO_START - 200 && effT < (style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT())
@@ -858,7 +888,7 @@ final class WelcomeAnim extends FrameLayout {
             // Keep the logo and initial video decoder ahead of appearance
             // work; launch once after the first ready pack (or plate fallback).
             if (!paused && style == Logic.INTRO_VANISH && !appearDecodeStarted
-                    && (logoHoldReleased || seqFrames.contiguousReady() >= Logic.LOGO_HOLD_READY_FRAMES))
+                    && t >= VIDEO_START + 800 && logoHoldReleased)
                 startAppearDecode();
             effT = t;
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
@@ -894,7 +924,7 @@ final class WelcomeAnim extends FrameLayout {
         return "style=" + Logic.INTRO_STYLES[style] + " reason=" + reason
                 + "\nview=" + getWidth() + "x" + getHeight() + " canvasHw=" + diagCanvasHw
                 + " layer=" + getLayerType() + " drawCalls=" + diagDrawCalls
-                + "\nhq=" + seqHq + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
+                + "\nhq=" + seqHq + " fastJPEG=" + seqFast + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
                 + " decodeFail=" + diagDecodeFail + " seqFailed=" + seqFailed
                 + " fallbackTried=" + seqFallbackTried
                 + "\nvideoDrawn=" + seqDrawnCount + " unique=" + diagUniqueFrames

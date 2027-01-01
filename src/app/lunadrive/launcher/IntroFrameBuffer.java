@@ -55,6 +55,16 @@ final class IntroFrameBuffer<T> {
         return n;
     }
 
+    synchronized int readyAhead(int target) {
+        int n = 0;
+        for (int i = Math.max(0, target + 1); n < slots.length; i++) {
+            Frame<T> f = slots[i % slots.length];
+            if (f == null || f.index != i) break;
+            n++;
+        }
+        return n;
+    }
+
     synchronized void stop() { accepting = false; }
 
     synchronized void clear() {
