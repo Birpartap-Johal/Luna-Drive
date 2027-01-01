@@ -120,9 +120,7 @@ public class HomeActivity extends Activity {
             long now = SystemClock.elapsedRealtime();
             if (animRunning()) {
                 long attached = animAttachedAt > 0 ? now - animAttachedAt : 0;
-                int style = Logic.introStyle(Store.prefs(HomeActivity.this)
-                        .getInt("intro style", Logic.INTRO_CURRENT));
-                long cap = Logic.introSettledMs(style) + 10000;
+                long cap = welcomeAnim.durMs() + 8000; // live duration incl. capped late-video shift
                 if (!animFirstFrameSeen && attached > 1000 && attached <= 3000) {
                     // v1.6.22: black intro, sound only (Johal, all styles).
                     // The opaque cover was being re-held OVER the running
@@ -454,6 +452,7 @@ public class HomeActivity extends Activity {
         };
         welcomeAnim.glideStart = () -> frame.post(this::removeCover);
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
+        welcomeAnim.settled = Welcome::carSettled; // music tail = settle + 4s, actual not nominal
         animAttachedAt = SystemClock.elapsedRealtime();
         welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

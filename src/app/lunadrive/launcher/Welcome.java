@@ -539,6 +539,9 @@ final class Welcome {
             forever with no reference to stop it. */
         int epoch;
         boolean chimeStarted, voiceStarted, musicStarted, finished, tapFaded;
+        boolean suppressChime, animExpected, settledSeen, animEnded;
+        long logoAt;
+        int musicFinishToken, watchdogToken;
         final int sound; final float level; final int voiceChoice; final int style;
         Audio(Context c, Runnable failed, int gen) {
             this.c = c; this.failed = failed; this.gen = gen;
@@ -621,6 +624,7 @@ final class Welcome {
                     return; // a replay can still sound
                 }
                 chimeStarted = true;
+                logoAt = SystemClock.elapsedRealtime();
                 ep = epoch;
             }
             trace(voiceChoice == OWN ? "own-recording-only"
@@ -636,8 +640,9 @@ final class Welcome {
             // inert; finish() is idempotent.
             // Music stays 4s after the car settles at home, then
             // fades (per style; Current video intro is longer).
-            main.postDelayed(() -> { if (current(ep)) finish(); },
-                    Logic.musicFadeAtMs(style));
+            scheduleMusicFinish(Logic.musicFadeAtMs(style), ep);
+            if (animExpected) armWatchdog(Logic.musicFadeAtMs(style) + 8000
+                    + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
             // Music WITH the S logo, not late (Johal video
             // 31 Dec): pre-prepared players start synchronously
             // on the logo frame — start() is cheap, prepare was
@@ -665,6 +670,13 @@ final class Welcome {
                 ch.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (chime == x) chime = null; } return true; });
                 synchronized (this) {
                     if (!current(ep)) { if (chime == ch) chime = null; ch.release(); return; }
+                    if (suppressChime || SystemClock.elapsedRealtime() - logoAt > 1400) {
+                        // Chime ONLY for the S logo: a late prepare /
+                        // missed-logo fallback must not chime over car.
+                        if (chime == ch) chime = null; ch.release();
+                        Diag.log("Welcome audio gen=" + gen + ": chime suppressed (logo gone)");
+                        return;
+                    }
                     if (voiceStarted) ch.setVolume(Logic.CHIME_DUCK_LEVEL, Logic.CHIME_DUCK_LEVEL);
                     Diag.log("Welcome audio gen=" + gen + ": chime start");
                     ch.start();
@@ -672,6 +684,45 @@ final class Welcome {
             };
             if (chimeReady) startChime.run();
             else new Thread(startChime, "welcome-chime").start();
+        }
+        /** Music fade anchored to ACTUAL settle (dummy run): nominal
+            logo timeline is only the fallback. Late video / frame
+            stalls shift settle, so carSettled() reschedules fade to
+            settle+4s; nominal timer defers while an expected
+            animation has neither settled nor ended (bounded). */
+        void scheduleMusicFinish(long delayMs, int ep) {
+            final int token;
+            synchronized (this) { token = ++musicFinishToken; }
+            main.postDelayed(() -> {
+                synchronized (this) { if (token != musicFinishToken) return; }
+                if (!current(ep)) return;
+                boolean defer;
+                synchronized (this) {
+                    defer = animExpected && !settledSeen && !animEnded
+                            && SystemClock.elapsedRealtime() - logoAt
+                                    < Logic.musicFadeAtMs(style) + 8000;
+                }
+                if (defer) { scheduleMusicFinish(500, ep); return; }
+                finish();
+            }, delayMs);
+        }
+        void armWatchdog(long delayMs) {
+            final int token;
+            synchronized (this) { token = ++watchdogToken; }
+            main.postDelayed(() -> {
+                synchronized (this) { if (token != watchdogToken) return; }
+                if (audio == this) stopNow("watchdog");
+            }, delayMs);
+        }
+        void carSettled() {
+            final int ep;
+            synchronized (this) {
+                if (finished || tapFaded || !Logic.welcomeMusicPlays(voiceChoice)) return;
+                settledSeen = true; ep = epoch;
+            }
+            Diag.log("Welcome audio gen=" + gen + ": car settled, music fade in 4s");
+            scheduleMusicFinish(4000, ep);
+            armWatchdog(4000 + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
         }
         /** Start the bed (off-main), fading in to the chime-duck
             level; carShown() raises it under the voice. NOT
@@ -1006,16 +1057,16 @@ final class Welcome {
             a = new Audio(c.getApplicationContext(), failed, ++audioGeneration);
             audio = a;
         }
+        a.animExpected = animExpected;
         Diag.log("Welcome audio gen=" + a.gen + " armed, animExpected=" + animExpected);
         if (animExpected) a.startMusicEarly();
         Handler main = new Handler(Looper.getMainLooper());
-        main.postDelayed(() -> {
-            if (audio == a) a.stopNow("watchdog " + Logic.AUDIO_MAX_MS + "ms");
-        }, Logic.AUDIO_MAX_MS);
+        a.armWatchdog(Logic.AUDIO_MAX_MS);
         if (animExpected) {
             main.postDelayed(() -> {
                 if (audio == a && !a.chimeStarted && !a.finished) {
-                    Diag.log("Welcome gen=" + a.gen + ": logo callback missed, playing intro sound anyway");
+                    Diag.log("Welcome gen=" + a.gen + ": logo callback missed, music/voice only (no late chime)");
+                    a.suppressChime = true; // chime only while S logo is there
                     a.logoShown();
                     main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.INTRO_VOICE_AT_MS);
                 }
@@ -1029,6 +1080,7 @@ final class Welcome {
     /** Animation phase callbacks, wired by HomeActivity. */
     static void logoShown() { Audio a = audio; if (a != null) a.logoShown(); }
     static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
+    static void carSettled() { Audio a = audio; if (a != null) a.carSettled(); }
     /** Animation ended. Complete does NOT end the audio: the
         animation lands at 5.2s but Johal's approved music runs
         to 11.0s (fade 8.8-11.0s on the logo timeline; own
@@ -1042,6 +1094,7 @@ final class Welcome {
         if (a == null) return;
         if ("replaced".equals(reason)) return;
         if ("pause-early".equals(reason)) { a.rearm(); return; }
+        a.animEnded = true; // nominal music timer may now fire
         if (!a.chimeStarted) return;
         if ("tap".equals(reason)) {
             a.tapSkip();
