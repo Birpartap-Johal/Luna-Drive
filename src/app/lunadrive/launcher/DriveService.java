@@ -250,6 +250,11 @@ public class DriveService extends Service implements LocationListener {
         @Override public void run() {
             Welcome.pollScreenState(getApplicationContext(), "drive service");
             long t = SystemClock.elapsedRealtime();
+            // v1.6.44: GPS watchdog/relisten/save + diag commits
+            // during the intro steal CPU from frame decode
+            // (Johal diag: stalls + audio -38 mid-video). Defer
+            // the whole tick body until the intro settles.
+            if (Welcome.introBusy()) { main.postDelayed(this, 2000); return; }
             notePermission();
             if (!hasLocation(DriveService.this)) {
                 if (listening) {

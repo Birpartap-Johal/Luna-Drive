@@ -616,7 +616,11 @@ final class Logic {
         First-frame deadline alone never latched once any frame
         had drawn. */
     static boolean frameLagFallback(boolean hq, int timelineIdx, int drawnIdx, int fps) {
-        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(6, fps * 45 / 100);
+        // v1.6.44: 0.45s was too eager — switching HQ->bundled
+        // mid-segment is itself the flashing + dots Johal saw.
+        // Decode-skip catches up; only a truly stuck HQ (>0.9s)
+        // falls back.
+        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(12, fps * 90 / 100);
     }
     /** Decode threads skip stale frames (v1.6.43): jump to the
         parity-aligned frame at/after the timeline's current

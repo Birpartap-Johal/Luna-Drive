@@ -13,6 +13,7 @@ final class Diag {
     private static final ArrayDeque<String> LINES = new ArrayDeque<>();
     private static Context app;
     private static long lastTwReply; private static int twSuppressed;
+    private static long lastCommit;
 
     static synchronized void init(Context c) {
         if (app != null) return;
@@ -36,7 +37,15 @@ final class Diag {
         while (LINES.size() > MAX) LINES.removeFirst();
         // commit, not apply: power can vanish without warning, and the last
         // lines are exactly the ones that matter after a sudden cut.
-        if (app != null) Store.prefs(app).edit().putString("diag", String.join("\n", LINES)).commit();
+        // v1.6.44: sync commit on EVERY line stalled intro decode
+        // (GPS watchdog + drift logs mid-video). Commit at most
+        // every 5s; apply() otherwise (still persisted async).
+        if (app != null) {
+            long nowMs = System.currentTimeMillis();
+            android.content.SharedPreferences.Editor e =
+                    Store.prefs(app).edit().putString("diag", String.join("\n", LINES));
+            if (nowMs - lastCommit > 5000) { lastCommit = nowMs; e.commit(); } else e.apply();
+        }
     }
 
     static synchronized String text() {

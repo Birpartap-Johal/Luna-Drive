@@ -123,7 +123,7 @@ final class WelcomeAnim extends FrameLayout {
     // churn/GC per frame), first frames pre-decoded during the
     // S logo, no pack download during a playing intro.
     // Bundled fallback stays 896x504/15fps cover-fit.
-    private static final int SEQ_FPS = 15, SEQ_RING = 10;
+    private static final int SEQ_FPS = 15, SEQ_RING = 16; // v1.6.44: deeper pre-decode headroom during logo
     private int seqFps = SEQ_FPS;
     private boolean seqHq;
     private final Bitmap[] seqRing = new Bitmap[SEQ_RING];
@@ -200,9 +200,25 @@ final class WelcomeAnim extends FrameLayout {
     private long maxGlideStep;    // largest anim-time step during glide
     private long lastT = -1;
     private long firstFrameWall = -1;
+    private long lastInvalidateWall;
+    private volatile int cbStyle; // frameCb cannot read final style pre-init
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         if (finished || !driving) return;
-        invalidate();
+        // v1.6.44 (Johal flashing/not smooth): software-layer
+        // full-view raster at 60Hz redrew the same 24fps video
+        // frame 2-3x, saturating CPU so decode fell behind,
+        // HQ fell back to bundled (dots) and frames flashed.
+        // During the steady video segment redraw at ~30Hz;
+        // logo/glide/appearance keep full rate.
+        long now = SystemClock.elapsedRealtime();
+        long t = effT;
+        long steadyEnd = cbStyle == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : VIDEO_START + VIDEO_DUR;
+        boolean steadyVideo = cbStyle != Logic.INTRO_ORIGINAL
+                && t >= VIDEO_START + 300 && t < steadyEnd;
+        if (!steadyVideo || now - lastInvalidateWall >= 33) {
+            lastInvalidateWall = now;
+            invalidate();
+        }
         Choreographer.getInstance().postFrameCallback(this.frameCb);
     };
 
@@ -216,6 +232,7 @@ final class WelcomeAnim extends FrameLayout {
         this.glowColour = glowColour;
         this.homeBox = homeBox;
         this.style = Logic.introStyle(style);
+        cbStyle = this.style;
         this.done = done;
         setClickable(true);
         setWillNotDraw(false); // FrameLayout defaults willNotDraw; logo/overlay must draw
@@ -233,6 +250,7 @@ final class WelcomeAnim extends FrameLayout {
         // through even between draws. 1:1 frame blit is memcpy-
         // class; redundant fullscreen fills removed below.
         setBackgroundColor(0xFF000000);
+        Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + 2000;
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             setupFrames(); // decode frames + prepare audio during the S logo
@@ -341,7 +359,7 @@ final class WelcomeAnim extends FrameLayout {
         final int[] okCount = {0, 0};
         for (int parity = 0; parity < 2; parity++) {
             final int par = parity;
-            new Thread(() -> {
+            Thread th = new Thread(() -> {
                 try {
                     // v1.6.43: start at the timeline, not frame 0 —
                     // a mid-segment fallback used to waste the wake
@@ -388,7 +406,9 @@ final class WelcomeAnim extends FrameLayout {
                         }
                     }
                 }
-            }, "intro-frames-" + par).start();
+            }, "intro-frames-" + par);
+            th.setPriority(Thread.MAX_PRIORITY - 1);
+            th.start();
         }
     }
     /** Decode one frame, reusing the slot bitmap when safe.
@@ -406,8 +426,9 @@ final class WelcomeAnim extends FrameLayout {
                         : getContext().getAssets().open(String.format(
                                 java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
                     Bitmap b = BitmapFactory.decodeStream(in, null, o);
-                    if (b != null && !b.isRecycled() && b.getWidth() > 0 && b.getHeight() > 0
-                            && (b.getPixel(b.getWidth() / 2, b.getHeight() / 2) >>> 24) > 0)
+                    // v1.6.44: no per-frame getPixel probe (flush/
+                    // stall on mutable bitmaps); size check only.
+                    if (b != null && !b.isRecycled() && b.getWidth() > 0 && b.getHeight() > 0)
                         return b;
                     if (b != null) Diag.log("WelcomeAnim frame " + i + " transparent/bad "
                             + b.getWidth() + "x" + b.getHeight());
@@ -443,10 +464,13 @@ final class WelcomeAnim extends FrameLayout {
                 Diag.log("WelcomeAnim video audio start into=" + into + "ms");
             } else if (!seqAudioPaused && t - seqAudioSyncT >= 1000) {
                 seqAudioSyncT = t;
-                if (mp.isPlaying() && Logic.videoAudioDrift(mp.getCurrentPosition(), into)) {
-                    mp.seekTo((int) into);
-                    Diag.log("WelcomeAnim video audio re-sync into=" + into + "ms");
-                }
+                // v1.6.44: NO drift re-seek — Johal diagnostic
+                // showed MediaPlayer error -38 on re-sync seek
+                // (8190ms), killing/muffling headlight music.
+                // Start-aligned audio drifts < stall time only.
+                if (mp.isPlaying() && Logic.videoAudioDrift(mp.getCurrentPosition(), into))
+                    Diag.log("WelcomeAnim video audio drift pos=" + mp.getCurrentPosition()
+                            + " into=" + into + " (no re-seek)");
             }
         } catch (RuntimeException e) { Diag.log("WelcomeAnim video audio sync failed: " + e); }
     }
@@ -556,6 +580,7 @@ final class WelcomeAnim extends FrameLayout {
     void finish(String reason) {
         if (finished) return;
         finished = true;
+        Welcome.introBusyUntil = 0;
         finishReason = reason;
         driving = false;
         releaseVideo();
@@ -853,11 +878,8 @@ final class WelcomeAnim extends FrameLayout {
         seqPaint.setAlpha(Math.round(255 * va));
         seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
         if (seqDrawnCount % 24 == 0) {
-            int cx = frame.getWidth() / 2, cy = frame.getHeight() / 2;
             diagFrameInfo = frame.getWidth() + "x" + frame.getHeight()
                     + " cfg=" + frame.getConfig() + " mut=" + frame.isMutable()
-                    + " centre=#" + Integer.toHexString(frame.getPixel(cx, cy))
-                    + " corner=#" + Integer.toHexString(frame.getPixel(4, 4))
                     + " dst=" + (int) frameDst.left + "," + (int) frameDst.top
                     + "-" + (int) frameDst.right + "," + (int) frameDst.bottom
                     + " va=" + Math.round(va * 100);

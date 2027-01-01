@@ -122,6 +122,9 @@ final class Welcome {
     }
     /** HomeActivity registers this to show the welcome animation. */
     static Runnable animListener;
+    /** v1.6.44: intro playing until this elapsedRealtime; GPS watchdog/save defer. */
+    static volatile long introBusyUntil;
+    static boolean introBusy() { return SystemClock.elapsedRealtime() < introBusyUntil; }
     /** Defaults: longer chime, animation, voice and (v1.2.7, the
         intro bed now exists) background music all ON. Existing
         installs are switched on once by migrateV127. */
