@@ -29,20 +29,9 @@ rm -rf assets/vanish_appear; mkdir -p assets/vanish_appear
 base64 -d assets-b64/vanish_appear.zip.b64 > build-appear.zip
 python3 -m zipfile -e build-appear.zip assets/vanish_appear
 rm -f build-appear.zip
-# Intro videos as 20fps still-WebP frame sequences (v1.6.26):
-# animated WebP delta-blending glitched on the Topway decoder
-# and ran on its own clock (sound drift). Still frames draw on
-# the normal canvas indexed by the animation timeline, like
-# the Vanish appearance frames. res/raw/*.mp4 carry only the
-# videos' audio tracks (chimes/dings), started in sync.
+# Intro videos are real MP4s in res/raw (H.264 + muxed audio,
+# v1.6.26) played in a TextureView child; no frame assets.
 rm -rf assets/intro_current assets/intro_vanish assets/intro_current.webp assets/intro_vanish.webp
-mkdir -p assets/intro_current assets/intro_vanish
-base64 -d assets-b64/intro_current.zip.b64 > build-intro-current.zip
-python3 -m zipfile -e build-intro-current.zip assets/intro_current
-rm -f build-intro-current.zip
-base64 -d assets-b64/intro_vanish.zip.b64 > build-intro-vanish.zip
-python3 -m zipfile -e build-intro-vanish.zip assets/intro_vanish
-rm -f build-intro-vanish.zip
 base64 -d docs/home-mockup.jpg.b64         > docs/home-mockup.jpg
 rm -rf build; mkdir -p build/classes build/gen
 sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.xml > build/AndroidManifest.xml
