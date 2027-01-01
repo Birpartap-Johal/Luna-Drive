@@ -596,14 +596,14 @@ final class Logic {
     static int effectiveWelcomeSound(int saved, int voiceChoice) {
         return voiceChoice(voiceChoice) == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
     }
-    /** Video chimes/dings (Current/Vanish MP3) are chime, so
-        they play ONLY in effective Chime + Music. Music only
-        and voice Off must be bed (+ voice rules) with no
-        chime anywhere (Johal v1.6.34: chime overlapping the
-        music on long-idle wake despite Music only — the
-        video audio ignored the setting entirely). */
-    static boolean videoChimePlays(int saved, int voiceChoice) {
-        return effectiveWelcomeSound(saved, voiceChoice) == SOUND_CHIME_MUSIC;
+    /** Supplied Current/Vanish video audio is part of those
+        intro styles and ALWAYS plays while the style plays,
+        even in Music only / voice Off (Johal v1.6.42: the
+        Vanish disappearance music had gone). Music only gates
+        only the separate S-logo chime (Welcome.Audio), never
+        the supplied video sound. Master mute still wins. */
+    static boolean videoAudioPlays(int saved, int voiceChoice) {
+        return true;
     }
     static boolean welcomeMusicPlays(int voiceChoice) {
         return true; // Off and System both keep the background music

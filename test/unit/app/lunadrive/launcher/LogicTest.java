@@ -442,10 +442,10 @@ public class LogicTest {
         // v1.6.35: video chimes/dings are chime — only effective
         // Chime + Music plays them. Music only and voice Off:
         // zero chime anywhere (Johal long-idle overlap).
-        assertTrue(Logic.videoChimePlays(0, Logic.VOICE_SYSTEM));
-        assertFalse(Logic.videoChimePlays(1, Logic.VOICE_SYSTEM));
-        assertFalse(Logic.videoChimePlays(0, Logic.VOICE_OFF));
-        assertFalse(Logic.videoChimePlays(1, Logic.VOICE_OFF));
+        assertTrue(Logic.videoAudioPlays(0, Logic.VOICE_SYSTEM));
+        assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_SYSTEM)); // Music only: video audio still plays
+        assertTrue(Logic.videoAudioPlays(0, Logic.VOICE_OFF));
+        assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_OFF));
         // Voice starts when the Swift appears (v1.6.30): Original
         // car fade-in 1.4s; Current/Vanish 1.4 logo + 2.8 video.
         assertEquals(1400, Logic.introVoiceAtMs(Logic.INTRO_ORIGINAL));

@@ -136,7 +136,7 @@ final class Welcome {
         return Logic.welcomeSound(Store.prefs(c).getInt("welcome sound", Logic.SOUND_CHIME_MUSIC));
     }
     /** Effective welcome sound incl. voice mode (voice Off
-        forces Music only). Video chimes gate on this too. */
+        forces Music only). Gates S-logo chime only, not supplied video audio. */
     static int effectiveSound(Context c) {
         return Logic.effectiveWelcomeSound(soundChoice(c), choice(c));
     }

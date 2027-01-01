@@ -285,14 +285,11 @@ final class WelcomeAnim extends FrameLayout {
         // during the logo, started by the draw timeline at
         // VIDEO_START. Raw names kept from the MP4 era for
         // resource-ID stability; content is MP3.
-        // v1.6.35: these ARE chime — prepare only in effective
-        // Chime + Music. Music only / voice Off previously got
-        // them unconditionally, overlapping the music bed.
-        if (!Logic.videoChimePlays(Welcome.soundChoice(getContext()),
-                Welcome.choice(getContext()))) {
-            Diag.log("WelcomeAnim video audio skipped (Music only / voice Off)");
-            return;
-        }
+        // v1.6.42: supplied video audio always plays with the
+        // Current/Vanish style, even Music only / voice Off;
+        // only the S-logo chime is gated by that setting.
+        if (!Logic.videoAudioPlays(Welcome.soundChoice(getContext()),
+                Welcome.choice(getContext()))) return;
         new Thread(() -> {
             try {
                 MediaPlayer mp = MediaPlayer.create(getContext(),
@@ -417,8 +414,7 @@ final class WelcomeAnim extends FrameLayout {
         Called every frame until started. */
     private void maybeStartSeqAudio(long t) {
         if (seqAudioStarted || t < VIDEO_START || t > VIDEO_START + videoDur()) return;
-        if (Store.prefs(getContext()).getBoolean("muted", false)
-                || Welcome.effectiveSound(getContext()) != Logic.SOUND_CHIME_MUSIC) {
+        if (Store.prefs(getContext()).getBoolean("muted", false)) {
             seqAudioStarted = true; return;
         }
         MediaPlayer mp;
