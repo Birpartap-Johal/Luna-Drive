@@ -2,6 +2,7 @@ package app.lunadrive.launcher;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.PowerManager;
@@ -35,6 +36,30 @@ import android.speech.tts.UtteranceProgressListener;
     covers a full reboot. Every arm/greeting/suppression/front-bring is
     logged to diagnostics; no pop-ups. */
 final class Welcome {
+    /** v1.6.45 (Johal: music muffled like in-call ducking):
+        MediaPlayer.create() leaves default attrs; on the Topway
+        unit that can route/duck like a call. Every welcome
+        player is built explicitly as USAGE_MEDIA /
+        CONTENT_TYPE_MUSIC so it plays on the music path at
+        full fidelity. */
+    static MediaPlayer createMediaPlayer(Context c, int res) {
+        MediaPlayer mp = new MediaPlayer();
+        try {
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            AssetFileDescriptor afd = c.getResources().openRawResourceFd(res);
+            if (afd == null) { mp.release(); return null; }
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            afd.close();
+            mp.prepare();
+            return mp;
+        } catch (Exception e) {
+            Diag.log("Welcome createMediaPlayer failed: " + e);
+            try { mp.release(); } catch (RuntimeException ignored) {}
+            return null;
+        }
+    }
     static final int OFF = 0, SPOKEN = 1; // own recording removed v1.6.30 (Johal)
     /** Exact words of the bundled system voice (res/raw/welcome_voice.mp3,
         transcribed v1.3.4 after Johal spotted the settings subtitle quoting
@@ -750,9 +775,9 @@ final class Welcome {
             if (Logic.welcomeMusicPlays(voiceChoice)) new Thread(() -> {
                 MediaPlayer b;
             synchronized (this) { b = preparedBed; preparedBed = null; }
-            if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
+            if (b == null) b = createMediaPlayer(c, R.raw.music_bed);
                 MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
-                        ? MediaPlayer.create(c, R.raw.chime) : null;
+                        ? createMediaPlayer(c, R.raw.chime) : null;
                 synchronized (this) {
                     if (finished || audio != this || musicStarted || chimeStarted) {
                         // Logo already started fallback players:
@@ -782,10 +807,19 @@ final class Welcome {
             attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
             if (am == null) { Diag.log("Welcome audio gen=" + gen + ": no AudioManager"); return; }
-            focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(attrs).build();
+            // v1.6.45: GAIN_TRANSIENT, not MAY_DUCK — MAY_DUCK let
+            // phone/Bluetooth music keep playing ducked under the
+            // intro (muffled mix); transient gain pauses it.
+            // Listener logs any duck/loss so Intro diagnostic
+            // shows if the unit ducks us like a call.
+            focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(change ->
+                            Diag.log("Welcome audio gen=" + gen + ": focus change=" + change
+                                    + " mode=" + am.getMode()))
+                    .build();
             int r = am.requestAudioFocus(focus);
-            Diag.log("Welcome audio gen=" + gen + ": focus result=" + r
+            Diag.log("Welcome audio gen=" + gen + ": focus result=" + r + " mode=" + am.getMode()
                     + " sound=" + Logic.WELCOME_SOUNDS[sound]
                     + " voice=" + voiceChoice + " level=" + level);
         }
@@ -844,7 +878,7 @@ final class Welcome {
                 focus();
                 MediaPlayer ch;
                 synchronized (this) { ch = preparedChime; preparedChime = null; }
-                if (ch == null) ch = MediaPlayer.create(c, R.raw.chime);
+                if (ch == null) ch = createMediaPlayer(c, R.raw.chime);
                 if (ch == null) return;
                 synchronized (this) {
                     if (!current(ep) || chime != null) { ch.release(); return; }
@@ -921,7 +955,7 @@ final class Welcome {
             }
             MediaPlayer b;
             synchronized (this) { b = preparedBed; preparedBed = null; }
-            if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
+            if (b == null) b = createMediaPlayer(c, R.raw.music_bed);
             if (b == null) return;
             // v1.6.39 (Johal: singer starts at the end, wants
             // music only, perfectly looped): the old 0-23s clip
@@ -1158,7 +1192,7 @@ final class Welcome {
         }
         void playBundled(int ep, Runnable done) { playBundled(ep, done, false); }
         void playBundled(int ep, Runnable done, boolean ttsFallback) {
-            MediaPlayer p = MediaPlayer.create(c, R.raw.welcome_voice);
+            MediaPlayer p = createMediaPlayer(c, R.raw.welcome_voice);
             if (p == null) {
                 if (!current(ep)) return;
                 if (ttsFallback) speak(ep, done);

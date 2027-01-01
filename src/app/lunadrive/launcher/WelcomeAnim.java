@@ -311,7 +311,7 @@ final class WelcomeAnim extends FrameLayout {
                 Welcome.choice(getContext()))) return;
         new Thread(() -> {
             try {
-                MediaPlayer mp = MediaPlayer.create(getContext(),
+                MediaPlayer mp = Welcome.createMediaPlayer(getContext(),
                         style == Logic.INTRO_VANISH ? R.raw.vanish_disappear : R.raw.welcome_video);
                 if (mp == null) { Diag.log("WelcomeAnim video audio create null"); return; }
                 mp.setVolume(0.8f, 0.8f);
