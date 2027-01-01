@@ -50,6 +50,16 @@ final class Diag {
         }
     }
 
+    // v1.6.49: Intro diagnostic sections separate (Johal):
+    // GPS lines no longer bury intro lines in screenshots.
+    static synchronized String sectionText(boolean gps) {
+        StringBuilder b = new StringBuilder();
+        for (String l : LINES) {
+            boolean isGps = l.contains(" GPS ") || l.contains("GPS watchdog") || l.contains("GPS listen");
+            if (isGps == gps) { if (b.length() > 0) b.append('\n'); b.append(l); }
+        }
+        return b.length() == 0 ? "Nothing yet." : b.toString();
+    }
     static synchronized String text() {
         return LINES.isEmpty() ? "Nothing yet. Tap play, next or previous on the music panel, then come back here."
                 : String.join("\n", LINES);

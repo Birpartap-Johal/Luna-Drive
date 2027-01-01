@@ -1620,8 +1620,10 @@ public class HomeActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         TextView t = new TextView(this);
         t.setText("Version " + Install.version(this)
-                + "\n" + Store.prefs(this).getString("intro diag", "No intro finished yet on this version.")
-                + "\n\n" + Diag.text());
+                + "\n\n=== INTRO ===\n"
+                + Store.prefs(this).getString("intro diag", "No intro finished yet on this version.")
+                + "\n\n" + Diag.sectionText(false)
+                + "\n\n=== GPS ===\n" + Diag.sectionText(true));
         t.setTextSize(19);
         t.setTypeface(android.graphics.Typeface.MONOSPACE);
         t.setTextColor(p.ink);

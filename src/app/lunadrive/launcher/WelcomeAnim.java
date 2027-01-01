@@ -145,7 +145,7 @@ final class WelcomeAnim extends FrameLayout {
     private final Paint basePaint = new Paint();
     private MediaPlayer seqAudio;
     private volatile boolean seqAudioReady;
-    private boolean seqAudioStarted, seqAudioPaused;
+    private boolean seqAudioStarted, seqAudioPaused, seqAudioDriftPaused;
     private long seqAudioSyncT; // last drift check (anim ms)
     private volatile long effT; // decode threads pace on this: plain long went stale on wake (v1.6.34)
     private final Bitmap car;
@@ -305,7 +305,12 @@ final class WelcomeAnim extends FrameLayout {
 
     private int seqCount() { return (int) (videoDur() * seqFps / 1000); }
     private int seqIdxAt(long t) {
-        long into = seqDrawnIdx >= 0 ? seqDrawnIdx * 1000L / seqFps : t - VIDEO_START; // align to painted frame, not capped clock
+        // v1.6.49: timeline index ALWAYS. Using drawn idx here
+        // froze idx on the first painted frame (drawn=max(last=idx)),
+        // holding early mist/purple while audio ran to 8728ms
+        // with picture into=41ms (Johal diag). Audio aligns to
+        // painted frame separately in maybeStartSeqAudio.
+        long into = t - VIDEO_START;
         if (into < 0) return -1;
         return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
@@ -350,7 +355,10 @@ final class WelcomeAnim extends FrameLayout {
             seqDeadlineBase = Math.max(effT, VIDEO_START); // bundled gets its own 600ms
             Diag.log("WelcomeAnim HQ frames " + why + ", bundled fallback");
             seqHq = false; seqFps = SEQ_FPS;
-            seqLast = null; seqLastIdx = -1; seqDrawnIdx = -1;
+            seqLast = null; seqLastIdx = -1;
+            // Preserve painted position across fps change so
+            // audio alignment never resets to into~0.
+            seqDrawnIdx = seqDrawnIdx < 0 ? -1 : seqDrawnIdx * SEQ_FPS / IntroPack.HQ_FPS;
             synchronized (seqRing) { java.util.Arrays.fill(seqTag, -1); }
             startDecodeThreads();
         } else {
@@ -390,13 +398,12 @@ final class WelcomeAnim extends FrameLayout {
                         }
                         if (seqStop || gen != seqGen) return;
                         int slot = i % SEQ_RING;
-                        Bitmap reuse;
-                        synchronized (seqRing) {
-                            reuse = seqRing[slot];
-                            if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
-                                reuse = null;
-                        }
-                        Bitmap b = decodeFrame(dir, i, reuse, hq); // v1.6.48 light: reuse slot (software layer = synchronous raster, no GPU race); 4MB alloc/frame was GC lag
+                        // v1.6.49: NO inBitmap reuse. v1.6.48 reuse
+                        // regressed wake compositing (diag: frames
+                        // drawn=199, stalls=9, yet purple/invisible).
+                        // Fresh bitmap per frame, as v1.6.41-v1.6.47;
+                        // light deferrals/original music stay.
+                        Bitmap b = decodeFrame(dir, i, null, hq);
                         if (b == null) { diagDecodeFail++; continue; }
                         diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
@@ -477,15 +484,20 @@ final class WelcomeAnim extends FrameLayout {
                 if (into > 120) mp.seekTo((int) into);
                 mp.start();
                 Diag.log("WelcomeAnim video audio start into=" + into + "ms");
-            } else if (!seqAudioPaused && t - seqAudioSyncT >= 1000) {
+            } else if (!seqAudioPaused && t - seqAudioSyncT >= 250) {
                 seqAudioSyncT = t;
-                // v1.6.44: NO drift re-seek — Johal diagnostic
-                // showed MediaPlayer error -38 on re-sync seek
-                // (8190ms), killing/muffling headlight music.
-                // Start-aligned audio drifts < stall time only.
-                if (mp.isPlaying() && Logic.videoAudioDrift(mp.getCurrentPosition(), into))
-                    Diag.log("WelcomeAnim video audio drift pos=" + mp.getCurrentPosition()
-                            + " into=" + into + " (no re-seek)");
+                // v1.6.49 safe alignment: NO re-seek (error -38
+                // v1.6.44). If headlight audio runs >400ms ahead
+                // of painted picture, pause it; resume when
+                // picture catches up. Never seek, never kill.
+                int pos = mp.getCurrentPosition();
+                if (!seqAudioDriftPaused && mp.isPlaying() && pos - into > 400) {
+                    mp.pause(); seqAudioDriftPaused = true;
+                    Diag.log("WelcomeAnim video audio drift-pause pos=" + pos + " into=" + into);
+                } else if (seqAudioDriftPaused && into >= pos - 120) {
+                    mp.start(); seqAudioDriftPaused = false;
+                    Diag.log("WelcomeAnim video audio drift-resume pos=" + pos + " into=" + into);
+                }
             }
         } catch (RuntimeException e) { Diag.log("WelcomeAnim video audio sync failed: " + e); }
     }
