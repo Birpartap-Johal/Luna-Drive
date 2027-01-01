@@ -276,7 +276,6 @@ final class WelcomeAnim extends FrameLayout {
             for (int parity = 0; parity < 2; parity++) {
                 final int par = parity;
                 Thread th = new Thread(() -> {
-                    try { Thread.sleep(4500); } catch (InterruptedException e) { return; }
                     try {
                         BitmapFactory.Options o = new BitmapFactory.Options();
                         o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
@@ -289,11 +288,15 @@ final class WelcomeAnim extends FrameLayout {
                     } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
                     if (doneThreads.incrementAndGet() == 2) {
                         int ok = 0; for (Bitmap f : frames) if (f != null) ok++;
-                        if (ok == APPEAR_FRAMES) appearFrames = frames;
-                        else Diag.log("WelcomeAnim appear frames incomplete " + ok + "/" + APPEAR_FRAMES + " (cutout fallback)");
+                        // v1.6.51: publish even if incomplete;
+                        // draw holds nearest earlier frame.
+                        // All-or-nothing + latch lost the whole
+                        // reappearance animation (ed427).
+                        if (ok > 0) appearFrames = frames;
+                        Diag.log("WelcomeAnim appear frames ready " + ok + "/" + APPEAR_FRAMES);
                     }
                 }, "vanish-appear-decode-" + par);
-                th.setPriority(Thread.NORM_PRIORITY - 2); // light: appearance yields to disappearance decode
+                th.setPriority(Thread.NORM_PRIORITY); // v1.6.51: appearance must be ready by VANISH_IN_START (delay+low priority lost it, ed427)
                 th.start();
             }
         }
@@ -398,24 +401,14 @@ final class WelcomeAnim extends FrameLayout {
                         }
                         if (seqStop || gen != seqGen) return;
                         int slot = i % SEQ_RING;
-                        // v1.6.50 SAFE inBitmap reuse: fresh
-                        // 1280x800 ARGB per frame = 4.1MB alloc
-                        // x24fps = ~98MB/s churn -> GC wake
-                        // stalls (ac517 stalls=25 maxDelta=653).
-                        // Reuse the slot's old bitmap ONLY when
-                        // it is provably not on screen: its tag
-                        // is behind the drawn frame and it is not
-                        // the held seqLast frame. (v1.6.48 reuse
-                        // was blamed for purple; actual culprit
-                        // was the frozen frame index, v1.6.49.)
-                        Bitmap reuse = null;
-                        synchronized (seqRing) {
-                            Bitmap old = seqRing[slot];
-                            if (old != null && !old.isRecycled() && old != seqLast
-                                    && seqTag[slot] >= 0 && seqTag[slot] < seqDrawnIdx - 1)
-                                reuse = old;
-                        }
-                        Bitmap b = decodeFrame(dir, i, reuse, hq);
+                        // v1.6.51: NO inBitmap reuse, ever.
+                        // v1.6.48 and v1.6.50 reuse both gave
+                        // Johal a black/invisible video segment
+                        // on the Topway unit (ed427) while diag
+                        // said frames drawn. Fresh bitmap per
+                        // frame is the proven path (v1.6.43
+                        // video shown, v1.6.49 frames moving).
+                        Bitmap b = decodeFrame(dir, i, hq);
                         if (b == null) { diagDecodeFail++; continue; }
                         diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
@@ -450,16 +443,16 @@ final class WelcomeAnim extends FrameLayout {
             th.start();
         }
     }
-    /** Decode one frame, reusing the slot bitmap when safe.
-        inBitmap failure (size/config mismatch) retries fresh. */
-    private Bitmap decodeFrame(String dir, int i, Bitmap reuse, boolean hq) {
+    /** Decode one frame into a FRESH bitmap (v1.6.51:
+        inBitmap reuse removed completely — black video on
+        Johal's unit in v1.6.48 and v1.6.50). */
+    private Bitmap decodeFrame(String dir, int i, boolean hq) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 java.io.File hf = hq ? IntroPack.frame(getContext(), style, i) : null;
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inMutable = true;
                 o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                if (attempt == 0 && reuse != null) o.inBitmap = reuse;
                 try (java.io.InputStream in = hf != null
                         ? new java.io.FileInputStream(hf)
                         : getContext().getAssets().open(String.format(
@@ -1066,11 +1059,14 @@ final class WelcomeAnim extends FrameLayout {
                 if (car != null && shadowA > 0.01f)
                     HeroArt.drawFloor(c, car, homeBox, shadowA, bundled, floorColour, floorMode);
                 Bitmap[] frames = appearFrames;
-                if (frames == null) appearFallbackLatched = true;
                 int fi = (int) Math.min(APPEAR_FRAMES - 1,
                         Math.max(0, (t - vt(VANISH_IN_START)) * APPEAR_FRAMES
                                 / (VANISH_IN_END - VANISH_IN_START)));
-                Bitmap cur = (!appearFallbackLatched && frames != null) ? frames[fi] : null;
+                // v1.6.51: never latch to cutout — if frames
+                // land mid-appearance they take over; missing
+                // frame holds nearest earlier one.
+                Bitmap cur = null;
+                if (frames != null) for (int k = fi; k >= 0 && cur == null; k--) cur = frames[k];
                 if ((cur == null || cur.isRecycled()) && car != null && handoff > 0.01f) {
                     // Frames still decoding: fade the cutout in
                     // rather than popping when they land.
