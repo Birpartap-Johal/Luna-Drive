@@ -454,12 +454,11 @@ public class LogicTest {
         assertTrue(Logic.frameLagFallback(true, 200, 7, 24));
         assertTrue(Logic.frameLagFallback(false, 99, 7, 15));
         assertFalse(Logic.frameLagFallback(true, 99, -1, 24));
-        // Logo hold readiness + per-attempt timeout.
-        assertFalse(Logic.logoHoldReady(11, false));
-        assertTrue(Logic.logoHoldReady(12, false));
-        assertTrue(Logic.logoHoldReady(0, true));
-        assertEquals(1800, Logic.logoHoldTimeoutMs(true));
-        assertEquals(1200, Logic.logoHoldTimeoutMs(false));
+        // Buffer sized for the head unit, never unbounded.
+        assertEquals(16, Logic.introBufferCapacity(128L << 20, 256L << 20));
+        assertEquals(20, Logic.introBufferCapacity(256L << 20, 512L << 20));
+        assertEquals(36, Logic.introBufferCapacity(1024L << 20, 2048L << 20));
+        assertEquals(34, Logic.introBufferTarget(36));
         // Decode skip: parity-aligned jump to timeline, never stale.
         assertEquals(0, Logic.decodeSkipTo(0, -1, 0));
         assertEquals(1, Logic.decodeSkipTo(1, -1, 1));
@@ -663,5 +662,22 @@ public class LogicTest {
         assertTrue(Logic.smoothLevel(1f,0f,1f/60f)>0.8f); // release falls between beats
         assertTrue(Logic.barLevel(0.2f) < Logic.barLevel(0.6f));
         assertTrue(Logic.barLevel(2f) <= 0.92f); // loud bass compresses, never pins
+    }
+    @org.junit.Test public void logoLoadingFinishesSweepRatherThanRestartingTimeline() {
+        Logic.LogoLoading g = new Logic.LogoLoading();
+        for (int i = 0; i < 15; i++) g.tick(80, false, false);
+        assertFalse(g.released);
+        assertTrue(g.sweeps >= 1);
+        g.tick(10, true, false);
+        assertFalse(g.released);
+        for (int i = 0; i < 20 && !g.released; i++) g.tick(80, true, false);
+        assertTrue(g.released);
+        assertEquals(1f, g.sweep(), 0f);
+    }
+    @org.junit.Test public void logoLoadingTimeoutCannotHang() {
+        Logic.LogoLoading g = new Logic.LogoLoading();
+        g.tick(50, false, true);
+        assertTrue(g.released);
+        assertEquals(1f, g.sweep(), 0f);
     }
 }

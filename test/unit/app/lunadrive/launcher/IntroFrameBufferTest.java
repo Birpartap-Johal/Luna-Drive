@@ -64,8 +64,7 @@ public final class IntroFrameBufferTest {
         check(q.contiguousReady() == 2, "contiguous readiness");
         check(q.publish(2000, 4, first), "overwrite frame zero");
         check(q.contiguousReady() == 0, "overwritten frame cannot count");
-        check(!Logic.logoHoldReady(11, false) && Logic.logoHoldReady(12, false)
-                && Logic.logoHoldReady(0, true), "v1.6.52 readiness policy"); pass();
+        check(Logic.introBufferTarget(16) == 14 && Logic.introBufferTarget(36) == 34, "bounded prebuffer policy"); pass();
         q.begin(2001);
         check(q.publish(2001, 2, first), "ahead frame 2");
         check(q.publish(2001, 4, first), "ahead frame 4");

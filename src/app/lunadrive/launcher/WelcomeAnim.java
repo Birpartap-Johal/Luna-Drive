@@ -124,11 +124,12 @@ final class WelcomeAnim extends FrameLayout {
     // churn/GC per frame), first frames pre-decoded during the
     // S logo, no pack download during a playing intro.
     // Bundled fallback stays 896x504/15fps cover-fit.
-    private static final int SEQ_FPS = 15, SEQ_RING = 16; // v1.6.44: deeper pre-decode headroom during logo
+    private static final int SEQ_FPS = 15; // v1.6.44: deeper pre-decode headroom during logo
     private volatile int seqFps = SEQ_FPS;
     private boolean seqHq;
     private boolean seqFast; // snapshot for the whole decode generation
-    private final IntroFrameBuffer<Bitmap> seqFrames = new IntroFrameBuffer<>(SEQ_RING);
+    private final int seqRing;
+    private final IntroFrameBuffer<Bitmap> seqFrames;
     private volatile boolean seqStop, seqFailed;
     private volatile int seqGen; // bumped on fallback/stop: old decode threads exit
     private boolean seqFallbackTried;
@@ -154,6 +155,13 @@ final class WelcomeAnim extends FrameLayout {
     // enough contiguous frames are decoded; timeout falls back
     // HQ -> bundled -> plate instead of starting into emptiness.
     private boolean logoHoldReleased;
+    private final Logic.LogoLoading logoLoading = new Logic.LogoLoading();
+    private long logoLastDraw = -1;
+    private long logoPausedAt = -1;
+    private volatile boolean appearDecodeDone;
+    private volatile int appearReadyCount;
+    private volatile boolean seqAudioUnavailable;
+    private String logoReleaseReason = "none";
     private long logoHoldStartWall = -1, diagLogoHoldMs = -1;
     private int diagReadyAtRelease = -1;
     private long decodeStartWall = -1;
@@ -245,14 +253,14 @@ final class WelcomeAnim extends FrameLayout {
         // Request a draw on the next source-frame boundary, not a
         // 33ms wall-clock poll (at 60Hz that quantizes to 33/50ms).
         // The software layer need not redraw an unchanged full-screen image.
-        boolean needsDraw = !steadyVideo && !heldLogo;
+        boolean needsDraw = !steadyVideo;
         if (steadyVideo) {
             int target = seqIdxAt(t + Math.max(0, now - lastDrawWall));
             if (target != requestedVideoIndex || now - lastInvalidateWall >= 65) {
                 requestedVideoIndex = target;
                 needsDraw = true;
             }
-        } else if (heldLogo) needsDraw = now - lastInvalidateWall >= 33;
+        } else if (heldLogo) needsDraw = now - lastInvalidateWall >= 30;
         if (!paused && needsDraw) {
             lastInvalidateWall = now;
             invalidate();
@@ -272,6 +280,14 @@ final class WelcomeAnim extends FrameLayout {
         this.style = Logic.introStyle(style);
         cbStyle = this.style;
         this.done = done;
+        long available = 512L * 1024 * 1024;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+            if (am != null) { am.getMemoryInfo(info); available = info.availMem; }
+        } catch (RuntimeException ignored) {}
+        seqRing = Logic.introBufferCapacity(Runtime.getRuntime().maxMemory(), available);
+        seqFrames = new IntroFrameBuffer<>(seqRing);
         setClickable(true);
         setWillNotDraw(false); // FrameLayout defaults willNotDraw; logo/overlay must draw
         setElevation(24f);
@@ -288,7 +304,7 @@ final class WelcomeAnim extends FrameLayout {
         // through even between draws. 1:1 frame blit is memcpy-
         // class; redundant fullscreen fills removed below.
         setBackgroundColor(0xFF000000);
-        Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + 5000; // +logo hold headroom v1.6.52
+        Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + Logic.LOGO_LOAD_MAX_MS + 5000; // bounded loading + playback
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             setupFrames(); // decode frames + prepare audio during the S logo
@@ -299,7 +315,7 @@ final class WelcomeAnim extends FrameLayout {
         if (appearDecodeStarted) return;
         appearDecodeStarted = true;
         Bitmap[] cached = cachedAppearance.get();
-        if (cached != null) { appearFrames = cached; Diag.log("WelcomeAnim reused appearance cache"); return; }
+        if (cached != null) { appearFrames = cached; appearReadyCount = APPEAR_FRAMES; appearDecodeDone = true; Diag.log("WelcomeAnim reused appearance cache"); return; }
         // Only one worker, and never compete when the main video is
         // starved of decoded frames, unless appearance deadline is near.
         Thread th = new Thread(() -> {
@@ -319,6 +335,7 @@ final class WelcomeAnim extends FrameLayout {
                         frames[i] = BitmapFactory.decodeStream(in, null, o);
                         if (frames[i] != null) {
                             ok++;
+                            appearReadyCount = ok;
                             if (i % 4 == 3) synchronized (this) { if (!finished) appearFrames = frames.clone(); }
                         }
                     }
@@ -329,6 +346,7 @@ final class WelcomeAnim extends FrameLayout {
                 if (ok == APPEAR_FRAMES)
                     cachedAppearance = new java.lang.ref.SoftReference<>(frames);
                 if (ok > 0) appearFrames = frames;
+                appearDecodeDone = true;
             }
             Diag.log("WelcomeAnim appear frames ready " + ok + "/" + APPEAR_FRAMES);
         }, "vanish-appear-decode");
@@ -363,63 +381,71 @@ final class WelcomeAnim extends FrameLayout {
         // Current/Vanish style, even Music only / voice Off;
         // only the S-logo chime is gated by that setting.
         if (!Logic.videoAudioPlays(Welcome.soundChoice(getContext()),
-                Welcome.choice(getContext()))) return;
+                Welcome.choice(getContext()))) { seqAudioUnavailable = true; return; }
         new Thread(() -> {
             try {
                 MediaPlayer mp = Welcome.createMediaPlayer(getContext(),
                         style == Logic.INTRO_VANISH ? R.raw.vanish_disappear : R.raw.welcome_video);
-                if (mp == null) { Diag.log("WelcomeAnim video audio create null"); return; }
+                if (mp == null) { seqAudioUnavailable = true; Diag.log("WelcomeAnim video audio create null"); return; }
                 mp.setVolume(0.8f, 0.8f);
                 mp.setOnErrorListener((x, w, e) -> { Diag.log("WelcomeAnim video audio error " + w + "/" + e); return true; });
                 synchronized (this) {
-                    if (finished || seqStop) { mp.release(); return; }
+                    if (finished) { mp.release(); return; }
                     seqAudio = mp; seqAudioReady = true;
                 }
                 Diag.log("WelcomeAnim video audio ready");
-            } catch (Throwable e) { Diag.log("WelcomeAnim video audio failed: " + e); }
+            } catch (Throwable e) { seqAudioUnavailable = true; Diag.log("WelcomeAnim video audio failed: " + e); }
         }, "intro-audio").start();
     }
     /** Contiguous decoded frames from frame 0 currently in
         the ring (logo-hold readiness, v1.6.52). */
     private int contiguousReady() { return seqFrames.contiguousReady(); }
-    /** Logo hold gate, called from draw() with the advanced
-        timeline t. Returns the t to actually draw: frozen at
-        LOGO_OUT_START (S fully up, shine done) while wake
-        decode is not ready; releases once enough frames are
-        in hand, or after per-attempt timeout falls back
-        HQ -> bundled -> plate and keeps holding for the next
-        attempt. Voice/headlight audio are timeline-driven, so
-        they shift with the hold and stay aligned. */
+    /** Keep the actual intro timeline frozen, but animate the existing
+        shine independently. Preload the appearance and video audio too.
+        Never downgrade HQ just because the larger buffer is not full. */
     private long logoHoldGate(long t, long wall) {
         if (logoHoldReleased || style == Logic.INTRO_ORIGINAL) return t;
         if (t < LOGO_OUT_START) return t;
         int ready = contiguousReady();
-        if (Logic.logoHoldReady(ready, seqFailed)) {
-            logoHoldReleased = true;
-            diagReadyAtRelease = ready;
-            diagLogoHoldMs = logoHoldStartWall < 0 ? 0 : wall - logoHoldStartWall;
-            if (decodeStartWall > 0) diagReadyMs = wall - decodeStartWall;
-            Diag.log("WelcomeAnim logo hold released ready=" + ready
-                    + " heldMs=" + diagLogoHoldMs + " hq=" + seqHq
-                    + " decodeOk=" + diagDecodeOk + " decodeFail=" + diagDecodeFail
-                    + " firstDecodeMs=" + diagFirstDecodeMs);
-            return t;
-        }
+        int target = Logic.introBufferTarget(seqRing);
         if (logoHoldStartWall < 0) {
             logoHoldStartWall = wall;
-            Diag.log("WelcomeAnim logo hold: ready=" + ready + "/"
-                    + Logic.LOGO_HOLD_READY_FRAMES + " hq=" + seqHq
-                    + " decodeOk=" + diagDecodeOk + " decodeFail=" + diagDecodeFail);
-        } else if (wall - logoHoldStartWall >= Logic.logoHoldTimeoutMs(seqHq)) {
-            Diag.log("WelcomeAnim logo hold timeout ready=" + ready
-                    + " hq=" + seqHq + " decodeOk=" + diagDecodeOk
-                    + " decodeFail=" + diagDecodeFail
-                    + " firstDecodeMs=" + diagFirstDecodeMs);
-            seqFallback("logo hold timeout ready=" + ready);
-            logoHoldStartWall = wall; // next attempt gets its own hold
-            if (seqFailed) return logoHoldGate(t, wall); // plate: release now
+            logoLastDraw = wall;
+            Diag.log("WelcomeAnim loading logo target=" + target + " ready=" + ready + " hq=" + seqHq);
         }
+        long held = wall - logoHoldStartWall;
+        // Let the two video workers fill their ring first; while they
+        // wait for playback, decode the whole transparent appearance.
+        if (style == Logic.INTRO_VANISH && !appearDecodeStarted &&
+                (ready >= target || seqFailed || held >= 2500))
+            startAppearDecode();
+        if (held >= Logic.LOGO_LOAD_FALLBACK_MS && ready < 8 && seqHq && !seqFailed) {
+            seqFallback("loading logo: too few HQ frames " + ready);
+            ready = contiguousReady();
+        }
+        boolean appearanceReady = style != Logic.INTRO_VANISH || (appearDecodeDone && appearReadyCount == APPEAR_FRAMES);
+        boolean audioReady = seqAudioReady || seqAudioUnavailable;
+        boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady;
+        boolean timedOut = held >= Logic.LOGO_LOAD_MAX_MS;
+        if (timedOut && ready == 0 && !seqFailed) {
+            // Don't start a new decode generation after the deadline.
+            seqFailed = true; seqStop = true; seqFrames.stop();
+        }
+        logoLoading.tick(wall - logoLastDraw, allReady, timedOut);
+        logoLastDraw = wall;
         clock.holdAt(LOGO_OUT_START);
+        if (logoLoading.released) {
+            logoHoldReleased = true;
+            logoReleaseReason = timedOut ? "timeout" : "ready";
+            diagReadyAtRelease = ready;
+            diagLogoHoldMs = held;
+            if (decodeStartWall > 0) diagReadyMs = wall - decodeStartWall;
+            Diag.log("WelcomeAnim loading logo released " + logoReleaseReason
+                    + " buffer=" + ready + "/" + target + " appearance=" + appearReadyCount
+                    + "/" + (style == Logic.INTRO_VANISH ? APPEAR_FRAMES : 0)
+                    + " audioReady=" + audioReady + " heldMs=" + held
+                    + " sweeps=" + logoLoading.sweeps + " hq=" + seqHq);
+        }
         return LOGO_OUT_START;
     }
     /** HQ decode died/late on wake (v1.6.31, Johal Vanish pitch
@@ -460,8 +486,8 @@ final class WelcomeAnim extends FrameLayout {
         // Two decode threads, even/odd frames: a single thread
         // decoding 1MP WebP at 24fps on the Topway chip fell
         // behind when the car brightened (Johal: hanging).
-        // SEQ_RING is even, so each thread exclusively owns its
-        // slots and inBitmap reuse can never race the other.
+        // The ring is even; each thread publishes one parity.
+        // Published bitmaps are immutable and never reused.
         final int[] okCount = {0, 0};
         for (int parity = 0; parity < 2; parity++) {
             final int par = parity;
@@ -480,7 +506,7 @@ final class WelcomeAnim extends FrameLayout {
                         // frames instead of grinding through them.
                         int skip = Logic.decodeSkipTo(i, decodeIdxAt(effT, fps, count), par);
                         if (skip > i) { i = skip; if (i >= count) break; }
-                        while (!seqStop && gen == seqGen && i > decodeIdxAt(effT, fps, count) + SEQ_RING - 2) {
+                        while (!seqStop && gen == seqGen && i > decodeIdxAt(effT, fps, count) + seqRing - 1) {
                             try { Thread.sleep(15); } catch (InterruptedException e) { return; }
                         }
                         if (seqStop || gen != seqGen) return;
@@ -614,6 +640,7 @@ final class WelcomeAnim extends FrameLayout {
         the animation (frame clock caps the gap), resumes after. */
     void pauseVideo() {
         paused = true;
+        if (logoPausedAt < 0) logoPausedAt = SystemClock.elapsedRealtime();
         clock.resetGap(); // paused gap never jumps the timeline
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
         if (mp != null && seqAudioStarted && !seqAudioPaused) {
@@ -623,8 +650,12 @@ final class WelcomeAnim extends FrameLayout {
     }
     void resumeVideo() {
         paused = false;
-        if (logoHoldStartWall >= 0 && !logoHoldReleased)
-            logoHoldStartWall = SystemClock.elapsedRealtime();
+        if (logoPausedAt >= 0 && logoHoldStartWall >= 0 && !logoHoldReleased) {
+            long now = SystemClock.elapsedRealtime();
+            logoHoldStartWall += Math.max(0, now - logoPausedAt);
+            logoLastDraw = now;
+        }
+        logoPausedAt = -1;
         if (lastDrawnAdvanceWall >= 0) lastDrawnAdvanceWall = SystemClock.elapsedRealtime();
         clock.resetGap();
         invalidate();
@@ -730,7 +761,7 @@ final class WelcomeAnim extends FrameLayout {
         // One summary line only: Diag.log commits prefs synchronously,
         // so logging per phase would itself stall the animation.
         try { Store.prefs(getContext()).edit()
-                .putString("intro diag", diagSummary(reason)).commit(); } catch (Throwable ignored) {}
+                .putString("intro diag", diagSummary(reason)).apply(); } catch (Throwable ignored) {}
         Diag.log("WelcomeAnim done reason=" + reason + " t=" + clock.time()
                 + " frames=" + clock.frames + " glideFrames=" + glideFrames
                 + " maxGlideStep=" + maxGlideStep
@@ -905,7 +936,7 @@ final class WelcomeAnim extends FrameLayout {
             // Keep the logo and initial video decoder ahead of appearance
             // work; launch once after the first ready pack (or plate fallback).
             if (!paused && style == Logic.INTRO_VANISH && !appearDecodeStarted
-                    && t >= VIDEO_START + 800 && logoHoldReleased)
+                    && logoHoldReleased)
                 startAppearDecode();
             effT = t;
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
@@ -958,7 +989,10 @@ final class WelcomeAnim extends FrameLayout {
                 + " maxLagFrames=" + diagMaxFrameLag + " plateDrawn=" + diagPlateDrawn
                 + " lastIdx=" + seqLastIdx + " drawnIdx=" + seqDrawnIdx
                 + "\nframe=" + diagFrameInfo + " ringTags=" + tags
-                + "\nlogoHoldMs=" + diagLogoHoldMs + " readyAtRelease=" + diagReadyAtRelease
+                + "\nlogoHoldMs=" + diagLogoHoldMs + " release=" + logoReleaseReason
+                + " sweeps=" + logoLoading.sweeps + " bufferTarget=" + Logic.introBufferTarget(seqRing)
+                + " appearanceReady=" + appearReadyCount + " appearanceDone=" + appearDecodeDone
+                + " readyAtRelease=" + diagReadyAtRelease
                 + " firstDecodeMs=" + diagFirstDecodeMs + " readyMs=" + diagReadyMs
                 + "\nplate=" + (plateBmp == null ? "null" : plateBmp.getWidth() + "x" + plateBmp.getHeight())
                 + " ground=" + (groundBmp == null ? "null" : groundBmp.getWidth() + "x" + groundBmp.getHeight())
@@ -1159,12 +1193,13 @@ final class WelcomeAnim extends FrameLayout {
                 float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
                 float cx = logoBox.centerX(), cy = logoBox.centerY();
                 glowBox.set(cx - gw / 2, cy - gh / 2, cx + gw / 2, cy + gh / 2);
-                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.95f));
+                bmpPaint.setAlpha(Math.round(255 * logoAlpha * (style != Logic.INTRO_ORIGINAL && t >= LOGO_OUT_START ? Logic.glowPulse(LOGO_OUT_START) : Logic.glowPulse(t)) * 0.95f));
                 c.drawBitmap(glowBmp, null, glowBox, bmpPaint);
             }
             bmpPaint.setAlpha(Math.round(255 * logoAlpha));
             c.drawBitmap(chromeS, null, logoBox, bmpPaint);
-            float sweep = seg(t, SHINE_START, SHINE_END);
+            float sweep = style != Logic.INTRO_ORIGINAL && t >= LOGO_OUT_START
+                    ? logoLoading.sweep() : seg(t, SHINE_START, SHINE_END);
             if (sweep > 0 && sweep < 1 && shineFrames != null) {
                 int fi = Math.min(SHINE_FRAMES - 1, (int) (sweep * SHINE_FRAMES));
                 shinePaint.setAlpha(Math.round(255 * logoAlpha));
@@ -1183,6 +1218,10 @@ final class WelcomeAnim extends FrameLayout {
             // frame car bbox mapped onto homeBox, so handoff to
             // the gauge car has no pop. Black shadow settles under
             // it as it appears (no reflection).
+            if (t >= vt(VANISH_IN_START) && !seqStop) {
+                seqStop = true;
+                seqFrames.clear(); // release native bitmaps before home reappearance
+            }
             if (homeBox != null && t >= vt(VANISH_IN_START)) {
                 // Appearance video has NO sound (Johal):
                 // only disappearance/current video audio plays.

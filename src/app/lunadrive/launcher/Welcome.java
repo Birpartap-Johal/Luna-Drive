@@ -869,7 +869,7 @@ final class Welcome {
             // Music stays 4s after the car settles at home, then
             // fades (per style; Current video intro is longer).
             scheduleMusicFinish(Logic.musicFadeAtMs(style), ep);
-            if (animExpected) armWatchdog(Logic.musicFadeAtMs(style) + 8000
+            if (animExpected) armWatchdog(Logic.musicFadeAtMs(style) + 8000 + Logic.LOGO_LOAD_MAX_MS
                     + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
             // Music WITH the S logo, not late (Johal video
             // 31 Dec): pre-prepared players start synchronously
@@ -928,7 +928,7 @@ final class Welcome {
                 synchronized (this) {
                     defer = animExpected && !settledSeen && !animEnded
                             && SystemClock.elapsedRealtime() - logoAt
-                                    < Logic.musicFadeAtMs(style) + 8000;
+                                    < Logic.musicFadeAtMs(style) + 8000 + Logic.LOGO_LOAD_MAX_MS;
                 }
                 if (defer) { scheduleMusicFinish(500, ep); return; }
                 finish();
@@ -1290,7 +1290,7 @@ final class Welcome {
         Diag.log("Welcome audio gen=" + a.gen + " armed, animExpected=" + animExpected);
         if (animExpected) a.startMusicEarly();
         Handler main = new Handler(Looper.getMainLooper());
-        a.armWatchdog(Logic.AUDIO_MAX_MS);
+        a.armWatchdog(Logic.AUDIO_MAX_MS + (animExpected ? Logic.LOGO_LOAD_MAX_MS : 0));
         if (animExpected) {
             main.postDelayed(() -> {
                 if (audio == a && !a.chimeStarted && !a.finished) {

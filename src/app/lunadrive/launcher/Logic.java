@@ -643,17 +643,43 @@ final class Logic {
         return drawnIdx >= 0 && fps > 0
                 && timelineIdx - drawnIdx > fps * 3 / 2;
     }
-    /** v1.6.52 logo hold: S stays up until this many contiguous
-        frames from frame 0 are decoded (0.5s HQ / 0.8s bundled
-        of picture in hand), so the video never starts into an
-        empty ring on a cold wake. */
-    static final int LOGO_HOLD_READY_FRAMES = 12;
-    static boolean logoHoldReady(int contiguousReady, boolean seqFailed) {
-        return seqFailed || contiguousReady >= LOGO_HOLD_READY_FRAMES;
+    /** Bounded logo loading: native-size immutable frames, never the
+        entire 9s video in RAM. Use a conservative fraction of the device
+        heap and free system memory; never exceed 36 frames (~141 MiB). */
+    static int introBufferCapacity(long heapMax, long systemAvailable) {
+        long frameBytes = 1280L * 800 * 4;
+        long budget = Math.min(heapMax / 3, systemAvailable / 6);
+        int n = (int) Math.max(16, Math.min(36, budget / frameBytes));
+        return n - n % 2;
     }
-    /** Max extra wall time the S is held per decode attempt
-        before falling back (HQ -> bundled -> plate). */
-    static long logoHoldTimeoutMs(boolean hq) { return hq ? 1800 : 1200; }
+    static int introBufferTarget(int capacity) { return capacity - 2; }
+    static final long LOGO_LOAD_MAX_MS = 7200;
+    static final long LOGO_LOAD_FALLBACK_MS = 4500;
+    static final long LOGO_LOAD_MIN_MS = 1000; // at least one extra shine sweep
+    static final long LOGO_SWEEP_MS = 900;
+    /** Separate visual clock: picture/audio timeline stays held while
+        the shine travels left-to-right. Release only at the right edge
+        of a sweep; a hard timeout can always release on the next draw. */
+    static final class LogoLoading {
+        long sweepMs = 700; // existing shine phase when timeline reaches 1000ms
+        long elapsed;
+        int sweeps;
+        boolean released;
+        void tick(long deltaMs, boolean ready, boolean timedOut) {
+            if (released) return;
+            long d = Math.max(0, Math.min(80, deltaMs));
+            elapsed += d;
+            if (timedOut) { released = true; sweepMs = LOGO_SWEEP_MS; return; }
+            sweepMs += d;
+            if (sweepMs >= LOGO_SWEEP_MS) {
+                sweeps++;
+                if (ready && elapsed >= LOGO_LOAD_MIN_MS) {
+                    released = true; sweepMs = LOGO_SWEEP_MS;
+                } else sweepMs %= LOGO_SWEEP_MS;
+            }
+        }
+        float sweep() { return sweepMs / (float) LOGO_SWEEP_MS; }
+    }
     /** Decode threads skip stale frames (v1.6.43): jump to the
         parity-aligned frame at/after the timeline's current
         frame (minus one, so the held frame can refresh), never

@@ -120,7 +120,7 @@ public class HomeActivity extends Activity {
             long now = SystemClock.elapsedRealtime();
             if (animRunning()) {
                 long attached = animAttachedAt > 0 ? now - animAttachedAt : 0;
-                long cap = welcomeAnim.durMs() + 8000; // live duration incl. capped late-video shift
+                long cap = welcomeAnim.durMs() + 8000 + Logic.LOGO_LOAD_MAX_MS; // live duration incl. capped late-video shift
                 if (!animFirstFrameSeen && attached > 1000 && attached <= 6000) {
                     // v1.6.22: black intro, sound only (Johal, all styles).
                     // The opaque cover was being re-held OVER the running
