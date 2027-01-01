@@ -920,11 +920,15 @@ final class Welcome {
             synchronized (this) { b = preparedBed; preparedBed = null; }
             if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
             if (b == null) return;
-            // v1.6.20 (Johal: loop doesn't sound good): NO loop.
-            // The bed is one straight instrumental clip of his
-            // song (0-23s, before the first vocal ~25s), longer
-            // than every style's fade timeline; it fades out and
-            // stops, never repeats.
+            // v1.6.39 (Johal: singer starts at the end, wants
+            // music only, perfectly looped): the old 0-23s clip
+            // contained the vocal from ~15s. The bed asset is now
+            // pre-rendered seamless: song 0-10.16s, then its
+            // 3.76-10.16s instrumental phrase (6.4s period,
+            // waveform-matched) repeats with 0.5s equal-power
+            // crossfades to 28s — no singer ever, no audible
+            // join, no MediaPlayer loop gap. Player stays
+            // non-looping; fade = settle+4s as before.
             b.setLooping(false);
             b.setVolume(0f, 0f);
             b.setOnCompletionListener(x -> { x.release(); synchronized (this) { if (bed == x) bed = null; } });

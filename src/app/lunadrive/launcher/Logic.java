@@ -562,7 +562,7 @@ final class Logic {
     /** Background intro music (v1.2.7, Johal: "we only need the
         intro part of the song under the welcome audio"): an
         instrumental intro of Johal's song (Erika Lundmoen,
-        first 15 s only, cut before the first vocal at ~25 s,
+        seamless instrumental loop, vocal from ~15 s excluded,
         fade tail baked in). v1.2.9 (Johal: music arrived too
         late and too quiet): it now fades in from the logo/chime
         moment, slightly ducked under the chime, then up to full
@@ -673,8 +673,10 @@ final class Logic {
         Current video intro 1.4s S + 7s video + 1.8s glide =
         10.2s; Original 4.45s (fade 8.45s, total ~10.65s — the
         normal length); Vanish appearance ends 12.7s. The bed asset
-        is one straight instrumental clip (0-23s of his song, no
-        singer, NO loop — Johal v1.6.20), faded/stopped by finish. */
+        is a pre-rendered seamless instrumental loop of his song
+        (0-10.16s + crossfaded 3.76-10.16s repeats to 28s, vocal
+        from ~15s never included — Johal v1.6.39), faded/stopped
+        by finish. */
     static long introSettledMs(int style) {
         switch (introStyle(style)) {
             case INTRO_VANISH: return 12700;

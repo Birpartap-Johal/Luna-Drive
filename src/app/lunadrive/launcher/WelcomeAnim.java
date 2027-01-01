@@ -135,6 +135,7 @@ final class WelcomeAnim extends FrameLayout {
     private volatile int seqLastIdx = -1;
     private volatile Bitmap seqLast;
     private volatile int seqDrawnIdx = -1; // frame actually drawn (deadline key, v1.6.34)
+    private int seqDrawnCount; // video frames actually painted (finish log, v1.6.39)
     private MediaPlayer seqAudio;
     private volatile boolean seqAudioReady;
     private boolean seqAudioStarted, seqAudioPaused;
@@ -211,6 +212,20 @@ final class WelcomeAnim extends FrameLayout {
         setClickable(true);
         setWillNotDraw(false); // FrameLayout defaults willNotDraw; logo/overlay must draw
         setElevation(24f);
+        // v1.6.39 (Johal wake video): S logo drew, then the whole
+        // Current video segment was the purple dashboard root, then
+        // the glide car drew — despite an opaque black base rect
+        // drawn first in draw(). The animation canvas itself was
+        // compositing transparent on wake (vendor HWUI + mutable
+        // inBitmap-reused 1280x800 frames being overwritten by the
+        // decode threads while the GPU held them). Software layer
+        // rasterizes synchronously on the CPU: what draw() paints
+        // is what shows, bitmap reuse can never race the GPU, and
+        // an opaque black background means the root can never show
+        // through even between draws. 1:1 frame blit is memcpy-
+        // class; redundant fullscreen fills removed below.
+        setBackgroundColor(0xFF000000);
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             setupFrames(); // decode frames + prepare audio during the S logo
         }
@@ -525,6 +540,7 @@ final class WelcomeAnim extends FrameLayout {
                 + " frames=" + clock.frames + " glideFrames=" + glideFrames
                 + " maxGlideStep=" + maxGlideStep
                 + " stalls=" + clock.stalls + " maxDelta=" + clock.maxDelta
+                + " videoDrawn=" + seqDrawnCount + " seqFailed=" + seqFailed
                 + " phases(logo,car,glide,landed)=" + phaseAt[0] + "," + phaseAt[1]
                 + "," + phaseAt[2] + "," + phaseAt[3]
                 + " trace[" + Welcome.drainTrace() + "]");
@@ -744,13 +760,9 @@ final class WelcomeAnim extends FrameLayout {
             }
             return false;
         }
-        // Black under the frames: dashboard never shows through
-        // a fade or an edge; lifts at glide/background-out.
-        float lift = ease(seg(t, outStart, outStart + 350));
-        bmpPaint.setAlpha(Math.round(255 * (1 - lift)));
-        bmpPaint.setColor(0xFF000000);
-        c.drawRect(0, 0, W, H, bmpPaint);
-        bmpPaint.setAlpha(255);
+        // Black under the frames is draw()'s opaque base (plus the
+        // view's black background): no second fullscreen fill —
+        // software raster (v1.6.39) pays per fill.
         int idx = seqIdxAt(t);
         Bitmap frame = null;
         if (idx >= 0) {
@@ -788,6 +800,7 @@ final class WelcomeAnim extends FrameLayout {
         seqPaint.setAlpha(Math.round(255 * va));
         seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
         c.drawBitmap(frame, null, frameDst, seqPaint); // one sharp frame, no blend
+        seqDrawnCount++;
         seqDrawnIdx = Math.max(seqDrawnIdx, seqLastIdx);
         if (glide) c.restore();
         seqPaint.setAlpha(255);
