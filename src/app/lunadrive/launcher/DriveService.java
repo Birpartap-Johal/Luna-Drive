@@ -19,6 +19,10 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Follows speed and distance by GPS while the car is on, whichever app is in front. */
 public class DriveService extends Service implements LocationListener {
@@ -35,6 +39,12 @@ public class DriveService extends Service implements LocationListener {
     /** Last accepted fix accuracy in metres (-1 unknown) and provider, for diagnostics. */
     static volatile float lastAccuracy = -1;
     static volatile String lastProvider = "none";
+    static volatile String permissionState = "unknown";
+    static volatile String listeningProviders = "none";
+    static volatile String enabledProviders = "unknown";
+    static volatile String gpsState = "not started";
+    static volatile String lastError = "none";
+    static volatile long lastFixAt;
     static Runnable onChange;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -42,6 +52,11 @@ public class DriveService extends Service implements LocationListener {
     private long lastFix, lastSave;
     private double smoothKmh = -1; // Smoothed display speed; -1 = no signal.
     private boolean listening;
+    private final Set<String> registered = new LinkedHashSet<>();
+    private String fallbackProvider;
+    private boolean gpsEnabled = true;
+    private boolean fallbackActive;
+    private long listenStartedAt, lastListenAttempt, lastRelisten, gpsSeenAt;
     // Overspeed chime state: warned stays true while above the threshold, and
     // only re-arms once speed falls at least 5 km/h below it (hysteresis, so
     // hovering at the threshold cannot chime again and again).
@@ -62,9 +77,37 @@ public class DriveService extends Service implements LocationListener {
         return history;
     }
 
-    /** Newer Android allows this only with the location permission, and only from the screen in front. */
+    static boolean hasFine(Context c) {
+        return c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean hasCoarse(Context c) {
+        return c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean hasLocation(Context c) { return hasFine(c) || hasCoarse(c); }
+
+    private void notePermission() {
+        permissionState = hasFine(this) ? "precise" : hasCoarse(this) ? "approximate" : "denied";
+    }
+
+    static String diag() {
+        long age = lastFixAt > 0 ? Math.max(0, SystemClock.elapsedRealtime() - lastFixAt) / 1000 : -1;
+        return "GPS: permission=" + permissionState
+                + " listening=" + listeningProviders
+                + " enabled=" + enabledProviders
+                + " state=" + gpsState
+                + " provider=" + lastProvider
+                + " accuracy=" + (lastAccuracy < 0 ? "unknown" : Math.round(lastAccuracy) + "m")
+                + " fixAge=" + (age < 0 ? "never" : age + "s")
+                + " speed=" + (kmh < 0 ? "--" : Math.round(kmh) + " km/h")
+                + " error=" + lastError;
+    }
+
+    /** Newer Android allows this only with a location permission, and only from the screen in front.
+        Approximate location is enough to start; GPS itself is requested only with precise permission. */
     static void start(Context c) {
-        if (c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
+        if (!hasLocation(c)) return;
         try { c.startForegroundService(new Intent(c, DriveService.class)); } catch (RuntimeException e) { /* Tried again the next time the home screen shows. */ }
     }
 
@@ -82,7 +125,7 @@ public class DriveService extends Service implements LocationListener {
         main.post(tick);
     }
 
-    @Override public int onStartCommand(Intent i, int flags, int id) { listen(); return START_STICKY; }
+    @Override public int onStartCommand(Intent i, int flags, int id) { listen(false); return START_STICKY; }
 
     /** Closed from the recent apps list: stop using GPS. */
     @Override public void onTaskRemoved(Intent i) { save(); stopSelf(); }
@@ -93,53 +136,157 @@ public class DriveService extends Service implements LocationListener {
         releaseChime.run();
         try { getSystemService(LocationManager.class).removeUpdates(this); } catch (RuntimeException ignored) {}
         listening = false;
+        registered.clear();
+        listeningProviders = "none";
+        gpsState = "stopped";
         kmh = -1;
         super.onDestroy();
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
-    private void listen() {
-        if (listening || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
-        LocationManager lm = getSystemService(LocationManager.class);
-        // ONE provider only: registering GPS and fused together double-counted
-        // distance (each fix added speed x dt). Prefer fused on Android 12+
-        // (blends sensors, steadier on head units), else raw GPS.
-        String provider = LocationManager.GPS_PROVIDER;
+    private List<String> desiredProviders(LocationManager lm) {
+        List<String> out = new ArrayList<>();
+        // GPS first on this Topway unit: fused can exist yet never deliver a
+        // fix, which was the v1.6.20 failure. Register one fallback too, but
+        // onLocationChanged arbitrates so fixes cannot double-count distance.
+        if (hasFine(this)) out.add(LocationManager.GPS_PROVIDER);
+        // Register both possible fallbacks; only fallbackProvider is accepted
+        // at a time, so a disabled/dead network provider can yield to fused
+        // (and vice versa) without alternating fixes double-counting.
+        try { if (lm.getProvider(LocationManager.NETWORK_PROVIDER) != null) out.add(LocationManager.NETWORK_PROVIDER); }
+        catch (RuntimeException ignored) { }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
-            try { if (lm.getProvider(LocationManager.FUSED_PROVIDER) != null) provider = LocationManager.FUSED_PROVIDER; }
-            catch (RuntimeException ignored) { }
+            try {
+                if (lm.getProvider(LocationManager.FUSED_PROVIDER) != null
+                        && !out.contains(LocationManager.FUSED_PROVIDER)) out.add(LocationManager.FUSED_PROVIDER);
+            } catch (RuntimeException ignored) { }
         }
-        try {
-            // minTime 0: take every fix the receiver produces (usually 1 Hz)
-            // instead of asking Android to thin them to one a second.
-            lm.requestLocationUpdates(provider, 0, 0, this);
-            listening = true;
-            lastProvider = provider;
-            Diag.init(this);
-            Diag.log("GPS provider: " + provider);
-        } catch (RuntimeException e) {
-            if (!LocationManager.GPS_PROVIDER.equals(provider)) {
-                try {
-                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, this);
-                    listening = true;
-                    lastProvider = LocationManager.GPS_PROVIDER;
-                } catch (RuntimeException ignored) { /* No GPS: fuel meter without speed. */ }
-            }
-        }
+        return out;
     }
 
-    /** Notices a lost signal, and saves now and then because the power goes without warning. */
+    private void refreshProviderDiag(LocationManager lm) {
+        listeningProviders = registered.isEmpty() ? "none" : String.join("+", registered);
+        List<String> enabled = new ArrayList<>();
+        if (lm != null) {
+            for (String p : registered) {
+                try { if (lm.isProviderEnabled(p)) enabled.add(p); } catch (RuntimeException ignored) { }
+            }
+            try { gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER); }
+            catch (RuntimeException ignored) { }
+        }
+        enabledProviders = enabled.isEmpty() ? "none" : String.join("+", enabled);
+        if (fallbackProvider == null || !registered.contains(fallbackProvider)
+                || (lm != null && !enabled.contains(fallbackProvider))) {
+            for (String p : registered) {
+                if (!LocationManager.GPS_PROVIDER.equals(p) && enabled.contains(p)) { fallbackProvider = p; break; }
+            }
+        }
+        boolean live = lastFixAt > 0 && SystemClock.elapsedRealtime() - lastFixAt < 8000;
+        gpsState = !listening ? "not listening"
+                : live ? "live " + lastProvider
+                : fallbackActive ? "fallback " + fallbackProvider
+                : registered.contains(LocationManager.GPS_PROVIDER) ? (gpsEnabled ? "waiting for GPS" : "GPS off, fallback ready")
+                : "approximate fallback";
+    }
+
+    private void listen(boolean force) {
+        notePermission();
+        Diag.init(this);
+        long now = SystemClock.elapsedRealtime();
+        lastListenAttempt = now;
+        if (!hasLocation(this)) {
+            gpsState = "permission denied";
+            lastError = "location permission denied";
+            return;
+        }
+        LocationManager lm = getSystemService(LocationManager.class);
+        if (lm == null) {
+            gpsState = "no LocationManager";
+            lastError = "LocationManager unavailable";
+            return;
+        }
+        List<String> desired = desiredProviders(lm);
+        if (!force && listening && registered.containsAll(desired)
+                && desired.containsAll(registered)) {
+            refreshProviderDiag(lm);
+            return;
+        }
+        // Permission upgrade/downgrade changes the desired set; removeUpdates
+        // is all-or-nothing for this listener, so rebuild the registration.
+        if (force || (listening && !desired.containsAll(registered))) {
+            try { lm.removeUpdates(this); } catch (RuntimeException ignored) { }
+            registered.clear();
+            listening = false;
+            lastRelisten = now;
+        }
+        for (String provider : desired) {
+            if (registered.contains(provider)) continue;
+            try {
+                // minTime 0: take every fix the receiver produces (usually 1 Hz).
+                lm.requestLocationUpdates(provider, 0, 0, this);
+                registered.add(provider);
+                if (!LocationManager.GPS_PROVIDER.equals(provider) && fallbackProvider == null) fallbackProvider = provider;
+            } catch (RuntimeException e) {
+                lastError = provider + ": " + e.getClass().getSimpleName();
+                Diag.log("GPS listen failed " + lastError);
+            }
+        }
+        listening = !registered.isEmpty();
+        if (listening && (force || listenStartedAt == 0)) listenStartedAt = now;
+        if (!registered.contains(LocationManager.GPS_PROVIDER)) fallbackActive = fallbackProvider != null;
+        refreshProviderDiag(lm);
+        Diag.log("GPS listen" + (force ? " (relisten)" : "") + ": permission=" + permissionState
+                + " providers=" + listeningProviders + " enabled=" + enabledProviders);
+    }
+
+    /** Notices a lost signal, keeps providers alive, and saves now and then
+        because the power goes without warning. */
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             long t = SystemClock.elapsedRealtime();
-            if (t - lastFix > 8000) {
+            notePermission();
+            if (!hasLocation(DriveService.this)) {
+                if (listening) {
+                    try { getSystemService(LocationManager.class).removeUpdates(DriveService.this); }
+                    catch (RuntimeException ignored) { }
+                    registered.clear();
+                    listening = false;
+                    listeningProviders = "none";
+                    gpsState = "permission denied";
+                    Diag.log("GPS stopped: location permission removed");
+                }
+            } else if (!listening) {
+                if (t - lastListenAttempt > 15000) listen(false);
+            } else {
+                LocationManager lm = getSystemService(LocationManager.class);
+                refreshProviderDiag(lm);
+                long gpsBase = Math.max(listenStartedAt, gpsSeenAt);
+                if (!fallbackActive && fallbackProvider != null
+                        && registered.contains(LocationManager.GPS_PROVIDER)
+                        && gpsBase > 0 && t - gpsBase > 12000) {
+                    fallbackActive = true;
+                    refreshProviderDiag(lm);
+                    Diag.log("GPS watchdog: no GPS fix for 12s, accepting " + fallbackProvider + " fallback");
+                }
+                long fixBase = Math.max(listenStartedAt, lastFix);
+                if (fixBase > 0 && t - fixBase > 60000 && t - lastRelisten > 60000) {
+                    Diag.log("GPS watchdog: no accepted fix for 60s, relistening");
+                    listen(true);
+                }
+            }
+            if (lastFix > 0 && t - lastFix > 8000) {
+                boolean wasLive = kmh >= 0;
                 overspeedFixes = 0; // Stale speed never chimes; warned stays until a real fix re-arms it.
                 kmh = -1;
                 smoothKmh = -1;
                 int before = trip.mode;
-                if (trip.update(t, -1, 0)) { noteMode(before); save(); }
-                changed();
+                boolean modeChanged = trip.update(t, -1, 0);
+                if (modeChanged) { noteMode(before); save(); }
+                if (wasLive || modeChanged) changed();
+            } else if (lastFix == 0 && kmh >= 0) {
+                kmh = -1;
+                smoothKmh = -1;
             }
             if (t - lastSave > 30000) save();
             main.postDelayed(this, 2000);
@@ -148,11 +295,30 @@ public class DriveService extends Service implements LocationListener {
 
     @Override public void onLocationChanged(Location l) {
         long t = SystemClock.elapsedRealtime();
+        String provider = l.getProvider();
+        boolean gps = LocationManager.GPS_PROVIDER.equals(provider);
+        if (gps) {
+            gpsSeenAt = t;
+            if (fallbackActive) {
+                fallbackActive = false;
+                refreshProviderDiag(getSystemService(LocationManager.class));
+                Diag.log("GPS recovered: fallback off");
+            }
+        } else if (fallbackProvider != null && !fallbackProvider.equals(provider)) {
+            return; // Registered spare fallback only; accepting both would double-count.
+        } else if (registered.contains(LocationManager.GPS_PROVIDER) && gpsEnabled && !fallbackActive) {
+            long gpsBase = Math.max(listenStartedAt, gpsSeenAt);
+            if (gpsBase > 0 && t - gpsBase < 12000) return; // GPS gets first chance; no double-counting.
+            fallbackActive = true;
+            refreshProviderDiag(getSystemService(LocationManager.class));
+            Diag.log("GPS fallback accepted: " + provider);
+        }
         if (last != null && t - lastFix < 700) return; // Burst/echo fix: would double-count distance.
-        // Filter junk fixes, the main cause of a jumpy speed needle:
-        // very poor accuracy, duplicates from the second provider, and
-        // teleports (implied speed no Swift will ever do).
-        if (l.hasAccuracy() && l.getAccuracy() > 40 && last != null && t - lastFix < 10000) return;
+        // Filter junk fixes, the main cause of a jumpy speed needle.
+        // Approximate/network fixes are naturally coarse, so their ceiling
+        // is higher; GPS keeps the strict 40 m gate.
+        float accuracyLimit = gps ? 40 : 200;
+        if (l.hasAccuracy() && l.getAccuracy() > accuracyLimit && last != null && t - lastFix < 10000) return;
         if (last != null) {
             double dt = (l.getElapsedRealtimeNanos() - last.getElapsedRealtimeNanos()) / 1e9;
             if (dt <= 0) return; // Same or older fix, e.g. fused echoing GPS.
@@ -170,6 +336,8 @@ public class DriveService extends Service implements LocationListener {
         }
         last = l;
         lastFix = t;
+        lastFixAt = t;
+        lastError = "none";
         lastAccuracy = l.hasAccuracy() ? l.getAccuracy() : -1;
         if (l.getProvider() != null) lastProvider = l.getProvider();
         double raw = l.hasSpeed() ? l.getSpeed() * 3.6
@@ -249,9 +417,47 @@ public class DriveService extends Service implements LocationListener {
 
     private static void changed() { if (onChange != null) onChange.run(); }
 
-    @Override public void onStatusChanged(String p, int s, Bundle b) {}
-    @Override public void onProviderEnabled(String p) {}
-    @Override public void onProviderDisabled(String p) { kmh = -1; smoothKmh = -1; overspeedFixes = 0; listening = false; changed(); }
+    @Override public void onStatusChanged(String p, int s, Bundle b) {
+        Diag.log("GPS provider status: " + p + "=" + s);
+    }
+
+    @Override public void onProviderEnabled(String p) {
+        Diag.log("GPS provider enabled: " + p);
+        if (LocationManager.GPS_PROVIDER.equals(p)) {
+            gpsEnabled = true;
+            fallbackActive = false;
+            gpsSeenAt = 0;
+            listenStartedAt = SystemClock.elapsedRealtime(); // Give GPS its 12s first chance again.
+        }
+        if (!LocationManager.GPS_PROVIDER.equals(p)
+                && (!registered.contains(LocationManager.GPS_PROVIDER) || !gpsEnabled)) {
+            fallbackProvider = p;
+            fallbackActive = true;
+        }
+        listen(false); // Re-register if this provider was missing; harmless if already listening.
+        refreshProviderDiag(getSystemService(LocationManager.class));
+        changed();
+    }
+
+    @Override public void onProviderDisabled(String p) {
+        Diag.log("GPS provider disabled: " + p);
+        if (LocationManager.GPS_PROVIDER.equals(p)) {
+            gpsEnabled = false;
+            fallbackActive = fallbackProvider != null && registered.contains(fallbackProvider);
+            if (!fallbackActive) { kmh = -1; smoothKmh = -1; overspeedFixes = 0; }
+        } else if (p != null && p.equals(fallbackProvider)
+                && (!registered.contains(LocationManager.GPS_PROVIDER) || !gpsEnabled)) {
+            fallbackProvider = null; // refreshProviderDiag picks an enabled spare, if any.
+            fallbackActive = false;
+            kmh = -1; smoothKmh = -1; overspeedFixes = 0;
+        }
+        // Keep the listener registered: Android then tells us when the
+        // provider comes back instead of leaving GPS dead until restart.
+        refreshProviderDiag(getSystemService(LocationManager.class));
+        if (!gpsEnabled && fallbackProvider != null) fallbackActive = true;
+        refreshProviderDiag(getSystemService(LocationManager.class));
+        changed();
+    }
 
     /** One soft chime on crossing the Overspeed warning threshold, using the
         same smoothed speed the gauge shows. No repeat while staying above;

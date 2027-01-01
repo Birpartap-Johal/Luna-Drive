@@ -660,7 +660,7 @@ public class HomeActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         DriveService.start(this);
         // An answer this quick means Android showed nothing, because it was refused for good. Only the system's own page can allow it now.
-        if (code == LOCATION && SystemClock.elapsedRealtime() - asked < 500 && !located() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+        if (code == LOCATION && SystemClock.elapsedRealtime() - asked < 500 && !preciseLocated() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
             go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", getPackageName(), null)));
         }
         nextWeather = 0;
@@ -690,7 +690,8 @@ public class HomeActivity extends Activity {
                 .show();
     }
 
-    private boolean located() { return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED; }
+    private boolean located() { return DriveService.hasLocation(this); }
+    private boolean preciseLocated() { return DriveService.hasFine(this); }
 
     @Override public void onBackPressed() { closeSheet(); }
 
@@ -749,10 +750,14 @@ public class HomeActivity extends Activity {
         try {
             LocationManager m = getSystemService(LocationManager.class);
             for (String provider : m.getProviders(true)) {
-                Location l = m.getLastKnownLocation(provider);
-                if (l != null && (best == null || l.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos())) best = l;
+                try {
+                    Location l = m.getLastKnownLocation(provider);
+                    if (l != null && (best == null || l.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos())) best = l;
+                } catch (RuntimeException ignored) {
+                    // Coarse-only permission cannot read GPS last-known; other providers still can.
+                }
             }
-        } catch (SecurityException e) { /* Not allowed yet. */ }
+        } catch (RuntimeException e) { /* Not allowed yet / no manager. */ }
         if (best != null) Store.prefs(this).edit().putFloat("lat", (float) best.getLatitude()).putFloat("lon", (float) best.getLongitude()).apply();
         if (!Store.prefs(this).contains("lat")) return null;
         return new double[] {Store.prefs(this).getFloat("lat", 0), Store.prefs(this).getFloat("lon", 0)};
@@ -1416,7 +1421,16 @@ public class HomeActivity extends Activity {
         FrameLayout s = openSheet("Where is " + name.toLowerCase(Locale.ROOT) + "?");
         choice(s, 98, "The car is there now", "Save this place", R.drawable.ic_pin, () -> {
             Location l = null;
-            try { l = getSystemService(LocationManager.class).getLastKnownLocation(LocationManager.GPS_PROVIDER); } catch (RuntimeException e) { /* Handled below. */ }
+            LocationManager lm = getSystemService(LocationManager.class);
+            if (lm != null) {
+                for (String provider : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER,
+                        LocationManager.FUSED_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
+                    try {
+                        Location candidate = lm.getLastKnownLocation(provider);
+                        if (candidate != null && (l == null || candidate.getElapsedRealtimeNanos() > l.getElapsedRealtimeNanos())) l = candidate;
+                    } catch (RuntimeException ignored) { /* Provider/permission unavailable; try the next. */ }
+                }
+            }
             if (l == null || SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 60_000_000_000L) say(located() ? "No GPS signal here. Try again outside" : "Allow location in Settings first");
             else savePlace(name, String.format(Locale.ROOT, "%.6f,%.6f", l.getLatitude(), l.getLongitude()));
         });
@@ -1520,9 +1534,7 @@ public class HomeActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         TextView t = new TextView(this);
         t.setText("Version " + Install.version(this)
-                + "\nGPS: provider=" + DriveService.lastProvider
-                + " accuracy=" + (DriveService.lastAccuracy < 0 ? "unknown" : Math.round(DriveService.lastAccuracy) + "m")
-                + " speed=" + (DriveService.kmh < 0 ? "--" : Math.round(DriveService.kmh) + " km/h")
+                + "\n" + DriveService.diag()
                 + "\n\n" + Diag.text());
         t.setTextSize(19);
         t.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -1650,9 +1662,11 @@ public class HomeActivity extends Activity {
 
         // ---- System ----
         section(list, Logic.SETTINGS_SECTIONS[4]);
-        setting(list, "Location", "For speed, distance and local weather", located() ? "On" : "Allow", () -> {
+        setting(list, "Location", preciseLocated() ? "Precise GPS for speed, distance and weather"
+                : located() ? "Approximate only. Tap for precise GPS" : "For speed, distance and local weather",
+                preciseLocated() ? "On" : located() ? "Approximate" : "Allow", () -> {
             asked = SystemClock.elapsedRealtime();
-            if (!located()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
+            if (!preciseLocated()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
         });
         setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
         android.content.pm.ResolveInfo home = getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
