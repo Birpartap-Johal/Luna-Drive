@@ -215,7 +215,7 @@ final class WelcomeAnim extends FrameLayout {
         long steadyEnd = cbStyle == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : VIDEO_START + VIDEO_DUR;
         boolean steadyVideo = cbStyle != Logic.INTRO_ORIGINAL
                 && t >= VIDEO_START + 300 && t < steadyEnd;
-        if (!steadyVideo || now - lastInvalidateWall >= 33) {
+        if (!steadyVideo || now - lastInvalidateWall >= 42) { // v1.6.46: ~24Hz = HQ fps, less CPU for decode
             lastInvalidateWall = now;
             invalidate();
         }
@@ -265,22 +265,34 @@ final class WelcomeAnim extends FrameLayout {
             // Pre-decode appearance frames during the 9s
             // disappearance video so reappearance never pays a
             // decode stall. Scaled to ~448px wide (home box size).
-            new Thread(() -> {
-                Bitmap[] frames = new Bitmap[APPEAR_FRAMES];
-                try {
-                    BitmapFactory.Options o = new BitmapFactory.Options();
-                    o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
-                    for (int i = 0; i < APPEAR_FRAMES; i++) {
-                        java.io.InputStream in = getContext().getAssets().open(
-                                String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1));
-                        frames[i] = BitmapFactory.decodeStream(in, null, o);
-                        in.close();
+            // v1.6.46: two threads (even/odd) — single-thread
+            // appearance decode competed with HQ disappearance
+            // decode and reappearance was delayed (Johal 96b7).
+            Bitmap[] frames = new Bitmap[APPEAR_FRAMES];
+            java.util.concurrent.atomic.AtomicInteger doneThreads =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            for (int parity = 0; parity < 2; parity++) {
+                final int par = parity;
+                Thread th = new Thread(() -> {
+                    try {
+                        BitmapFactory.Options o = new BitmapFactory.Options();
+                        o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
+                        for (int i = par; i < APPEAR_FRAMES; i += 2) {
+                            java.io.InputStream in = getContext().getAssets().open(
+                                    String.format(java.util.Locale.ROOT, "vanish_appear/f%02d.webp", i + 1));
+                            frames[i] = BitmapFactory.decodeStream(in, null, o);
+                            in.close();
+                        }
+                    } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
+                    if (doneThreads.incrementAndGet() == 2) {
+                        int ok = 0; for (Bitmap f : frames) if (f != null) ok++;
+                        if (ok == APPEAR_FRAMES) appearFrames = frames;
+                        else Diag.log("WelcomeAnim appear frames incomplete " + ok + "/" + APPEAR_FRAMES + " (cutout fallback)");
                     }
-                } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
-                int ok = 0; for (Bitmap f : frames) if (f != null) ok++;
-                if (ok == APPEAR_FRAMES) appearFrames = frames;
-                else Diag.log("WelcomeAnim appear frames incomplete " + ok + "/" + APPEAR_FRAMES + " (cutout fallback)");
-            }, "vanish-appear-decode").start();
+                }, "vanish-appear-decode-" + par);
+                th.setPriority(Thread.NORM_PRIORITY + 2);
+                th.start();
+            }
         }
         // No full-screen hardware layer: it forced a second
         // full-screen render+composite every frame on the vendor

@@ -294,7 +294,7 @@ public class HomeActivity extends Activity {
         // before the intro attached (Johal, 1 Jan 2027). Hold a
         // short grace on a fresh create with no decision yet;
         // a decided greeting uncovers at once via the listener.
-        if (grace == 0 && !decided && pausedAt == 0) grace = 1500;
+        if (grace == 0 && !decided && pausedAt == 0) grace = 4500; // v1.6.46: 1500 expired before wake poll attached anim — purple root before S (Johal video 96b7)
         if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
         long base = coverBaseAt;
         long left = base + grace - SystemClock.elapsedRealtime();

@@ -299,7 +299,11 @@ public class DriveService extends Service implements LocationListener {
                 smoothKmh = -1; speedGate.reset();
             }
             if (t - lastSave > 30000) save();
-            main.postDelayed(this, 2000);
+            // v1.6.46: poll fast while dark so wake is caught
+            // ~0.7s after screen-on, not up to 2s (purple root
+            // before S, Johal video 96b7).
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            main.postDelayed(this, pm != null && !pm.isInteractive() ? 700 : 2000);
         }
     };
 

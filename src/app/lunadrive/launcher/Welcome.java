@@ -967,7 +967,13 @@ final class Welcome {
             // — no singer ever, no audible
             // join, no MediaPlayer loop gap. Player stays
             // non-looping; fade = settle+4s as before.
-            b.setLooping(false);
+            // v1.6.46 (Johal: background loop suddenly shut off,
+            // no fade): bed asset is 20s; when lag delays settle,
+            // settle+4 fade lands past 20s and the player simply
+            // completed mid-fade. Loop the seamless bed so the
+            // fade always owns the ending; finish()/watchdog
+            // hard-stop it, so it can never play on forever.
+            b.setLooping(true);
             b.setVolume(0f, 0f);
             b.setOnCompletionListener(x -> { x.release(); synchronized (this) { if (bed == x) bed = null; } });
             b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (bed == x) bed = null; } return true; });
@@ -1026,7 +1032,7 @@ final class Welcome {
                         b = bed;
                     }
                     float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
-                    if (b == null) { if (k < 1f) main.postDelayed(this, 50); return; }
+                    if (b == null) { if (k < 1f) main.postDelayed(this, 25); return; }
                     float v = Logic.fadeLevel(from, to, k);
                     synchronized (Audio.this) { bedLevel = v; }
                     try { b.setVolume(v, v); } catch (RuntimeException e) { return; }
@@ -1317,7 +1323,7 @@ final class Welcome {
             @Override public void run() {
                 float k = Math.min(1f, (SystemClock.elapsedRealtime() - t0) / (float) ms);
                 float v = Logic.fadeLevel(from, to, k); try { p.setVolume(v, v); } catch (RuntimeException e) { return; }
-                if (k < 1f) main.postDelayed(this, 50);
+                if (k < 1f) main.postDelayed(this, 25);
             }
         };
         main.post(step);
