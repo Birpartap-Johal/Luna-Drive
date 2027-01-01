@@ -611,6 +611,26 @@ public class LogicTest {
         assertEquals(1f, Logic.seekFraction(2000, 250, 1030), 0.001f);
     }
 
+    @Test public void speedGateParkedJitter() {
+        Logic.SpeedGate g = new Logic.SpeedGate();
+        // Johal parked video: 6/8/4 km/h standing still reads 0.
+        assertEquals(0, g.apply(6, 2, 10), 0);
+        assertEquals(0, g.apply(8, 3, 10), 0);
+        assertEquals(0, g.apply(4, 1, 10), 0);
+        assertFalse(g.moving);
+        // Poor accuracy alone never opens the gate.
+        assertEquals(0, g.apply(12, 2, 60), 0);
+        // Genuine motion opens it; slow driving then shows.
+        assertEquals(14, g.apply(14, 13, 10), 0);
+        assertTrue(g.moving);
+        assertEquals(7, g.apply(7, 7, 10), 0);
+        // Three near-still fixes close it again.
+        g.apply(2, 1, 10); g.apply(1, 0, 10);
+        assertEquals(0, g.apply(0, 0, 10), 0);
+        assertFalse(g.moving);
+        assertEquals(0, g.apply(8, 2, 10), 0); // jitter after stop stays 0
+    }
+
     @Test public void playbackTruthAndSmoothing() {
         assertTrue(Logic.playbackTruth(false, true, false)); // stale PAUSED, music audible
         assertTrue(Logic.playbackTruth(false, false, true)); // position advancing

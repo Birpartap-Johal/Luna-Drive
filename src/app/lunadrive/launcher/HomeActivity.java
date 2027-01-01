@@ -266,11 +266,12 @@ public class HomeActivity extends Activity {
         until its first frame is drawn. */
     private void decideCover(String where) {
         if (animRunning()) {
-            // Cover under the opaque ground until glide starts;
-            // once gliding it must NEVER come back — a re-hold
-            // mid-glide blanked the dashboard blue/black while
-            // the car travelled (Johal video f58ab, v1.6.8).
-            removeCover(); // v1.6.22: animation ground is opaque; cover over it = black intro
+            // Cover UNDER the animation until its first frame is
+            // drawn (v1.6.26): removing it at attach let a
+            // dashboard frame flash before the S logo; holding it
+            // OVER was the v1.6.21 black intro. Under + elevation
+            // is neither. Once the logo has drawn, cover goes.
+            if (animFirstFrameSeen) removeCover(); else holdCover();
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
@@ -279,6 +280,13 @@ public class HomeActivity extends Activity {
                 || Welcome.screenOffSince(pausedAt));
         long grace = Logic.coverGraceMs(true, false,
                 wake, !decided && Welcome.bootGreetPending(this));
+        // Process was dead while the display slept: activity is
+        // recreated on wake before SCREEN_ON lands, wake flags
+        // all read false, and uncovering here flashed home
+        // before the intro attached (Johal, 1 Jan 2027). Hold a
+        // short grace on a fresh create with no decision yet;
+        // a decided greeting uncovers at once via the listener.
+        if (grace == 0 && !decided && pausedAt == 0) grace = 1500;
         if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
         long base = coverBaseAt;
         long left = base + grace - SystemClock.elapsedRealtime();
@@ -299,11 +307,16 @@ public class HomeActivity extends Activity {
 
     private void holdCover() {
         if (frame == null || cover == null) return;
-        if (animRunning()) { removeCover(); return; } // v1.6.22 never cover a running intro
         if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
+        cover.setElevation(0f);
         if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
-        frame.addView(cover, new FrameLayout.LayoutParams(
+        // Under a running animation (its elevation 24 keeps it
+        // above regardless), over the dashboard otherwise.
+        int at = animRunning() ? frame.indexOfChild(welcomeAnim) : -1;
+        if (at >= 0) frame.addView(cover, at, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        else frame.addView(cover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (welcomeAnim != null) welcomeAnim.bringToFront();
     }
@@ -442,9 +455,7 @@ public class HomeActivity extends Activity {
             animFirstFrameSeen = true;
             Welcome.trace("anim-first-frame");
             Welcome.logoShown();
-            // Cover stays UNDER the opaque animation ground until the
-            // glide lifts it: removing it at first frame let rebuilds
-            // flash home before the S (Johal video, 31 Dec 2026).
+            removeCover(); // logo drawn: cover under it has done its job
         };
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
@@ -457,9 +468,9 @@ public class HomeActivity extends Activity {
         welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
-        removeCover(); // opaque animation ground replaces cover (v1.6.22 black-intro fix)
+        holdCover(); // under the animation until first frame: no home flash
         welcomeAnim.invalidate();
-        frame.post(() -> { if (welcomeAnim != null) { removeCover(); welcomeAnim.bringToFront(); welcomeAnim.invalidate(); } });
+        frame.post(() -> { if (welcomeAnim != null) { if (animFirstFrameSeen) removeCover(); else holdCover(); welcomeAnim.bringToFront(); welcomeAnim.invalidate(); } });
         Welcome.trace("anim-attached");
     }
 
@@ -611,7 +622,7 @@ public class HomeActivity extends Activity {
             else {
                 // Cover only until the animation's first frame: a
                 // pause before that frame must not uncover home.
-                removeCover(); // v1.6.22 cover must never sit over intro
+                if (animFirstFrameSeen) removeCover(); else holdCover(); // under, never over
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
                 welcomeAnim.resumeVideo();
@@ -1011,7 +1022,7 @@ public class HomeActivity extends Activity {
             frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             welcomeAnim.bringToFront();
-            removeCover();
+            if (animFirstFrameSeen) removeCover(); else holdCover();
             welcomeAnim.invalidate();
         }
         gauge.driving(movingNow(DriveService.trip.mode == Logic.Trip.DRIVE, DriveService.kmh), false);

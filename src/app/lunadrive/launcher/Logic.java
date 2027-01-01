@@ -363,6 +363,32 @@ final class Logic {
         long minutes() { return mode == READY ? 0 : Math.max(1, Math.round(((mode == DRIVE ? last : parked) - started) / 60000.0)); }
     }
 
+    /** Stationary GPS gate (Johal, 1 Jan 2027: parked speed
+        showed 6/8/4 km/h). Vendor speed at standstill wanders
+        well past a simple deadband, so motion is a state with
+        hysteresis: enter only on a believable moving fix
+        (>=11 km/h reported or displacement-derived, accuracy
+        permitting), leave after 3 consecutive near-still fixes.
+        While not moving, display speed and distance are zero;
+        once moving, genuine slow speed still shows. */
+    static final class SpeedGate {
+        boolean moving;
+        private int stillFixes;
+        double apply(double rawKmh, double derivedKmh, double accuracyM) {
+            if (!moving) {
+                boolean believable = accuracyM <= 25 || rawKmh >= 15 || derivedKmh >= 11;
+                if (believable && (rawKmh >= 11 || derivedKmh >= 11)) {
+                    moving = true; stillFixes = 0;
+                } else return 0;
+            }
+            if (rawKmh < 4 && derivedKmh < 4) {
+                if (++stillFixes >= 3) { moving = false; stillFixes = 0; return 0; }
+            } else stillFixes = 0;
+            return rawKmh;
+        }
+        void reset() { moving = false; stillFixes = 0; }
+    }
+
     /** Kilometres between two position reports. Ignores the small drift GPS shows while standing still. */
     static double kmBetween(double seconds, double metres, boolean hasSpeed, double metresPerSecond, double accuracy) {
         if (seconds <= 0 || seconds > 1800) return 0;

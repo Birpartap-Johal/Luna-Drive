@@ -51,6 +51,7 @@ public class DriveService extends Service implements LocationListener {
     private Location last;
     private long lastFix, lastSave;
     private double smoothKmh = -1; // Smoothed display speed; -1 = no signal.
+    private final Logic.SpeedGate speedGate = new Logic.SpeedGate(); // parked jitter reads 0 (v1.6.26)
     private boolean listening;
     private final Set<String> registered = new LinkedHashSet<>();
     private String fallbackProvider;
@@ -279,14 +280,14 @@ public class DriveService extends Service implements LocationListener {
                 boolean wasLive = kmh >= 0;
                 overspeedFixes = 0; // Stale speed never chimes; warned stays until a real fix re-arms it.
                 kmh = -1;
-                smoothKmh = -1;
+                smoothKmh = -1; speedGate.reset();
                 int before = trip.mode;
                 boolean modeChanged = trip.update(t, -1, 0);
                 if (modeChanged) { noteMode(before); save(); }
                 if (wasLive || modeChanged) changed();
             } else if (lastFix == 0 && kmh >= 0) {
                 kmh = -1;
-                smoothKmh = -1;
+                smoothKmh = -1; speedGate.reset();
             }
             if (t - lastSave > 30000) save();
             main.postDelayed(this, 2000);
@@ -342,7 +343,10 @@ public class DriveService extends Service implements LocationListener {
         if (l.getProvider() != null) lastProvider = l.getProvider();
         double raw = l.hasSpeed() ? l.getSpeed() * 3.6
                 : lastFixPrev > 0 ? derivedKmh : 0; // provider without speed: distance/dt
-        if (raw < 3) raw = 0; // Standing still: GPS wander is not motion.
+        // Stationary gate: parked vendor speed wanders to 8 km/h
+        // (Johal video); only believable motion opens the gate.
+        raw = speedGate.apply(raw, derivedKmh, l.hasAccuracy() ? l.getAccuracy() : 999);
+        if (!speedGate.moving) km = 0; // jitter adds no trip distance
         // Exponential smoothing: fast to follow real acceleration, slow to
         // chase one bad fix. Big genuine changes still land within ~2 s.
         if (smoothKmh < 0 || Math.abs(raw - smoothKmh) > 25) smoothKmh = raw;
@@ -444,12 +448,12 @@ public class DriveService extends Service implements LocationListener {
         if (LocationManager.GPS_PROVIDER.equals(p)) {
             gpsEnabled = false;
             fallbackActive = fallbackProvider != null && registered.contains(fallbackProvider);
-            if (!fallbackActive) { kmh = -1; smoothKmh = -1; overspeedFixes = 0; }
+            if (!fallbackActive) { kmh = -1; smoothKmh = -1; speedGate.reset(); overspeedFixes = 0; }
         } else if (p != null && p.equals(fallbackProvider)
                 && (!registered.contains(LocationManager.GPS_PROVIDER) || !gpsEnabled)) {
             fallbackProvider = null; // refreshProviderDiag picks an enabled spare, if any.
             fallbackActive = false;
-            kmh = -1; smoothKmh = -1; overspeedFixes = 0;
+            kmh = -1; smoothKmh = -1; speedGate.reset(); overspeedFixes = 0;
         }
         // Keep the listener registered: Android then tells us when the
         // provider comes back instead of leaving GPS dead until restart.
