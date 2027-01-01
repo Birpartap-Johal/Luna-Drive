@@ -650,17 +650,32 @@ final class Logic {
         if (last < 0 || now < last) return false;
         long since = now - last;
         if (!guardOn) {
-            // Guard off (Johal): a genuine recorded off/on after
-            // the intro finished greets again, however short.
-            // Still never double-greet: duplicate trigger with no
-            // recorded screen-off, an off that predates the last
-            // greet (same start), or a flicker off DURING the
-            // intro that returns quickly.
+            // Guard off (Johal): a genuine off/on greets again.
+            // v1.6.32: his 15-20s stop still did not greet — the
+            // old rule suppressed any off that BEGAN within
+            // INTRO_DONE_MS (14s) of the greet start when away
+            // was <30s, so switching off right after the intro
+            // (music tail still counted as "during") ate the
+            // next greet. A stop of >=8s is a genuine stop, not
+            // a settling flicker (those return in seconds),
+            // whenever it began. awayMs == -2: Welcome proved a
+            // genuine cycle (second SCREEN_ON >=8s after the
+            // previous one; that broadcast only fires on an
+            // off->on transition) but the off itself was missed,
+            // so its duration is unknown. Still never
+            // double-greet: duplicate trigger with no cycle
+            // evidence, an off predating the last greet with a
+            // short away (same start), or a short flicker off
+            // DURING the intro.
+            if (awayMs == -2) return false;
             if (awayMs < 0) return since < 900000
                     || (bootTrigger && last <= 300000 && since < 900000);
             long offAt = now - awayMs;
+            // Stale arm predating the greet is the same start,
+            // however long it claims the screen was off.
             if (offAt <= last) return since < 900000;
-            if (offAt < last + INTRO_DONE_MS && awayMs < 30000) return true;
+            if (awayMs >= 8000) return false;
+            if (offAt < last + INTRO_DONE_MS) return true;
             return false;
         }
         long guardMs = guardMinutes(guardMinutes) * 60000L;

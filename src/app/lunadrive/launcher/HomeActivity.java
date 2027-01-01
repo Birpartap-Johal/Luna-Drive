@@ -726,6 +726,11 @@ public class HomeActivity extends Activity {
         @Override public void run() {
             if (!visible) return;
             main.postDelayed(this, 1000 - SystemClock.elapsedRealtime() % 1000);
+            // v1.6.32: vendor backlight sleep may skip SCREEN_OFF
+            // and onPause; record the dark screen so the wake
+            // knows how long it was off (guard-off greet).
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null && !pm.isInteractive()) { Welcome.noteScreenDark(HomeActivity.this); return; }
             if (root == null) return;
             if (animRunning()) return; // Dashboard redraws under the fading
                                        // ground stall the glide on the vendor

@@ -272,7 +272,9 @@ final class Welcome {
         the process was dead) and come to the front. This broadcast never
         fires while navigating with the screen already on. */
     private static void onScreenOn(Context app) {
-        lastScreenOn = SystemClock.elapsedRealtime();
+        long nowOn = SystemClock.elapsedRealtime();
+        long prevOn = lastScreenOn;
+        lastScreenOn = nowOn;
         trace("screen-on");
         long off = Store.prefs(app).getLong(ARMED, 0);
         Store.prefs(app).edit().remove(ARMED).commit();
@@ -285,6 +287,20 @@ final class Welcome {
         }
         long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
         if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
+        // v1.6.32 (Johal: guard off, 15-20s off, still no intro):
+        // if the screen-off was never recorded (vendor backlight
+        // sleep, process frozen), awayMs stayed -1 and the guard
+        // suppressed for 15min even with the guard OFF. But this
+        // SCREEN_ON is itself cycle evidence: the broadcast only
+        // fires on an off->on transition, so a second one >=8s
+        // after the previous screen-on means the screen really
+        // went off in between. Mark it -2 (genuine cycle,
+        // duration unknown); Logic only honours it guard-off,
+        // and a same-wake duplicate (<8s) stays suppressed.
+        if (awayMs < 0 && prevOn > 0 && nowOn - prevOn >= 8000) {
+            awayMs = -2;
+            why += ", genuine cycle (prev screen-on " + ((nowOn - prevOn) / 1000) + "s ago)";
+        }
         armStopToken++; // wake: cancel arm()'s delayed intro stop
         if (intervalAllows(app, awayMs, why)) greet(app, why, false, awayMs);
         bringFront(app, "screen on");
@@ -361,6 +377,12 @@ final class Welcome {
             if (p2 != null && !p2.isInteractive()) arm(app, "paused, screen then went dark");
         }, 700);
     }
+
+    /** HomeActivity's 1s ticker saw the screen dark while resumed
+        (v1.6.32): vendor backlight sleep can skip both SCREEN_OFF
+        and onPause, leaving no arm and awayMs unknown at wake.
+        arm() no-ops if already armed, so polling is harmless. */
+    static void noteScreenDark(Context c) { arm(c.getApplicationContext(), "ticker saw screen dark"); }
 
     /** Cancels arm()'s delayed intro stop when the screen returns. */
     private static int armStopToken;
@@ -462,8 +484,9 @@ final class Welcome {
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs, guardOn(c), guardMinutes(c))) {
             markDecided();
-            Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000)
-                    + "s ago, away=" + (awayMs < 0 ? "none" : (awayMs / 1000) + "s")
+            Diag.log("Welcome suppressed (anti-double guard " + (guardOn(c) ? "on/" + guardMinutes(c) + "min" : "OFF")
+                    + ", greeted " + ((now - last) / 1000)
+                    + "s ago, away=" + (awayMs == -2 ? "genuine-unknown" : awayMs < 0 ? "none" : (awayMs / 1000) + "s")
                     + ", boot=" + bootTrigger + "): " + why);
             return;
         }
@@ -471,8 +494,12 @@ final class Welcome {
         // (BOOT_COMPLETED + SCREEN_ON + activity start after long
         // idle) race the persisted guard; in-memory claim + live
         // audio check make exactly one greeting win, others log.
+        // v1.6.32: a genuine >=8s stop (or proven cycle) replaces
+        // a still-fading music tail instead of being eaten by it;
+        // beginAudio hard-stops the old greeting.
         Audio live = audio;
-        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS) {
+        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS
+                && awayMs < 8000 && awayMs != -2) {
             markDecided();
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;

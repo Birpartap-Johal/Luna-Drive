@@ -520,6 +520,21 @@ public class LogicTest {
         assertTrue(Logic.greetSuppressed(L + 120000, L, false, -1, false, 3));
         assertTrue(Logic.greetSuppressed(61000, 60000, false, 400000, false, 3));
         assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000, false, 3));
+        // v1.6.32 (Johal: guard off, screen off 15-20s, no
+        // intro): off began 5s after the greet start (inside
+        // INTRO_DONE) but the stop was genuine — must greet.
+        assertFalse(Logic.greetSuppressed(80000, 60000, false, 15000, false, 3));
+        assertFalse(Logic.greetSuppressed(85000, 60000, false, 20000, false, 3));
+        assertFalse(Logic.greetSuppressed(73000, 60000, false, 8000, false, 3));
+        // Short flicker during intro still suppressed guard-off.
+        assertTrue(Logic.greetSuppressed(68000, 60000, false, 3000, false, 3));
+        // Proven genuine cycle, off duration unknown (-2):
+        // greets guard-off, still suppressed guard-on.
+        assertFalse(Logic.greetSuppressed(90000, 60000, false, -2, false, 3));
+        assertTrue(Logic.greetSuppressed(90000, 60000, false, -2, true, 3));
+        // Guard-on behaviour unchanged for the 15s stop inside
+        // the 3min window (off after intro, away <30s).
+        assertTrue(Logic.greetSuppressed(95000, 60000, false, 15000, true, 3));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);
