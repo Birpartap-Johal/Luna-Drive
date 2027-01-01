@@ -514,6 +514,10 @@ final class Logic {
             must not count the paused gap, even with the large
             steady-video catch-up cap. */
         void resetGap() { lastFrame = -1; }
+        /** v1.6.52 logo hold: freeze timeline at the S while
+            wake decode catches up; lastFrame already updated
+            by frame(), so release never jumps. */
+        void holdAt(long maxT) { if (t > maxT) t = maxT; }
     }
 
     /** Shine strength at a pixel: the band only ever shines where
@@ -629,18 +633,27 @@ final class Logic {
         First-frame deadline alone never latched once any frame
         had drawn. */
     static boolean frameLagFallback(boolean hq, int timelineIdx, int drawnIdx, int fps) {
-        // v1.6.44: 0.45s was too eager — switching HQ->bundled
-        // mid-segment is itself the flashing + dots Johal saw.
-        // Decode-skip catches up; only a truly stuck HQ (>0.9s)
-        // falls back.
-        // v1.6.50: NO mid-segment HQ->bundled fallback, ever.
-        // The switch itself is the flash + dots Johal saw
-        // (ac517 diag: HQ frame lag idx=60 drawn=47, bundled
-        // fallback). Catch-up clock + decode-skip + safe
-        // inBitmap reuse keep HQ; only the no-first-frame
-        // deadline (decode truly dead) may fall back.
-        return false;
+        // v1.6.52 (Johal 8f96: purple blank whole Vanish segment,
+        // appearance back): v1.6.50 removing this fallback left
+        // a held early-mist frame owning the screen when wake
+        // decode stalled. Restored, but only for a truly stuck
+        // decode (>1.5s of picture behind timeline); the logo
+        // hold below means a healthy wake never reaches it, so
+        // no flash/dots switch on the normal path.
+        return drawnIdx >= 0 && fps > 0
+                && timelineIdx - drawnIdx > fps * 3 / 2;
     }
+    /** v1.6.52 logo hold: S stays up until this many contiguous
+        frames from frame 0 are decoded (0.5s HQ / 0.8s bundled
+        of picture in hand), so the video never starts into an
+        empty ring on a cold wake. */
+    static final int LOGO_HOLD_READY_FRAMES = 12;
+    static boolean logoHoldReady(int contiguousReady, boolean seqFailed) {
+        return seqFailed || contiguousReady >= LOGO_HOLD_READY_FRAMES;
+    }
+    /** Max extra wall time the S is held per decode attempt
+        before falling back (HQ -> bundled -> plate). */
+    static long logoHoldTimeoutMs(boolean hq) { return hq ? 1800 : 1200; }
     /** Decode threads skip stale frames (v1.6.43): jump to the
         parity-aligned frame at/after the timeline's current
         frame (minus one, so the held frame can refresh), never

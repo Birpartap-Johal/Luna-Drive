@@ -446,12 +446,20 @@ public class LogicTest {
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_SYSTEM)); // Music only: video audio still plays
         assertTrue(Logic.videoAudioPlays(0, Logic.VOICE_OFF));
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_OFF));
-        // v1.6.50: no mid-segment HQ->bundled fallback (flash+dots).
+        // v1.6.52: fallback restored only for truly stuck decode
+        // (>1.5s behind); healthy lag never switches (flash+dots).
         assertFalse(Logic.frameLagFallback(true, 28, 7, 24));
-        assertFalse(Logic.frameLagFallback(true, 29, 7, 24));
-        assertFalse(Logic.frameLagFallback(true, 200, 7, 24));
-        assertFalse(Logic.frameLagFallback(false, 99, 7, 15));
+        assertFalse(Logic.frameLagFallback(true, 43, 7, 24));
+        assertTrue(Logic.frameLagFallback(true, 44, 7, 24));
+        assertTrue(Logic.frameLagFallback(true, 200, 7, 24));
+        assertTrue(Logic.frameLagFallback(false, 99, 7, 15));
         assertFalse(Logic.frameLagFallback(true, 99, -1, 24));
+        // Logo hold readiness + per-attempt timeout.
+        assertFalse(Logic.logoHoldReady(11, false));
+        assertTrue(Logic.logoHoldReady(12, false));
+        assertTrue(Logic.logoHoldReady(0, true));
+        assertEquals(1800, Logic.logoHoldTimeoutMs(true));
+        assertEquals(1200, Logic.logoHoldTimeoutMs(false));
         // Decode skip: parity-aligned jump to timeline, never stale.
         assertEquals(0, Logic.decodeSkipTo(0, -1, 0));
         assertEquals(1, Logic.decodeSkipTo(1, -1, 1));

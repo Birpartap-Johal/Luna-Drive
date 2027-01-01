@@ -140,6 +140,17 @@ final class WelcomeAnim extends FrameLayout {
     // Settings > Intro diagnostic. On-screen DIAG strip removed
     // v1.6.43 at Johal's request after it identified frame lag.
     private volatile int diagDecodeOk, diagDecodeFail, diagDrawCalls, diagPlateDrawn;
+    // v1.6.52 logo hold + decode diagnosis (Johal 8f96 purple
+    // blank, appearance back): timeline freezes at the S until
+    // enough contiguous frames are decoded; timeout falls back
+    // HQ -> bundled -> plate instead of starting into emptiness.
+    private boolean logoHoldReleased;
+    private long logoHoldStartWall = -1, diagLogoHoldMs = -1;
+    private int diagReadyAtRelease = -1;
+    private long decodeStartWall = -1;
+    private volatile long diagFirstDecodeMs = -1, diagReadyMs = -1;
+    private int lastDrawnSeen = -1;
+    private long lastDrawnAdvanceWall = -1;
     private volatile boolean diagCanvasHw;
     private volatile String diagFrameInfo = "none";
     private final Paint basePaint = new Paint();
@@ -252,7 +263,7 @@ final class WelcomeAnim extends FrameLayout {
         // through even between draws. 1:1 frame blit is memcpy-
         // class; redundant fullscreen fills removed below.
         setBackgroundColor(0xFF000000);
-        Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + 2000;
+        Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + 5000; // +logo hold headroom v1.6.52
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             setupFrames(); // decode frames + prepare audio during the S logo
@@ -318,6 +329,7 @@ final class WelcomeAnim extends FrameLayout {
         return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
     private void setupFrames() {
+        decodeStartWall = SystemClock.elapsedRealtime();
         seqStop = false;
         seqHq = IntroPack.ready(getContext(), style);
         if (seqHq) seqFps = IntroPack.HQ_FPS;
@@ -346,6 +358,61 @@ final class WelcomeAnim extends FrameLayout {
                 Diag.log("WelcomeAnim video audio ready");
             } catch (Throwable e) { Diag.log("WelcomeAnim video audio failed: " + e); }
         }, "intro-audio").start();
+    }
+    /** Contiguous decoded frames from frame 0 currently in
+        the ring (logo-hold readiness, v1.6.52). */
+    private int contiguousReady() {
+        boolean[] present = new boolean[SEQ_RING];
+        synchronized (seqRing) {
+            for (int i = 0; i < SEQ_RING; i++) {
+                int tg = seqTag[i];
+                if (tg >= 0 && tg < SEQ_RING && seqRing[i] != null
+                        && !seqRing[i].isRecycled()) present[tg] = true;
+            }
+        }
+        int n = 0;
+        while (n < SEQ_RING && present[n]) n++;
+        return n;
+    }
+    /** Logo hold gate, called from draw() with the advanced
+        timeline t. Returns the t to actually draw: frozen at
+        LOGO_OUT_START (S fully up, shine done) while wake
+        decode is not ready; releases once enough frames are
+        in hand, or after per-attempt timeout falls back
+        HQ -> bundled -> plate and keeps holding for the next
+        attempt. Voice/headlight audio are timeline-driven, so
+        they shift with the hold and stay aligned. */
+    private long logoHoldGate(long t, long wall) {
+        if (logoHoldReleased || style == Logic.INTRO_ORIGINAL) return t;
+        if (t < LOGO_OUT_START) return t;
+        int ready = contiguousReady();
+        if (Logic.logoHoldReady(ready, seqFailed)) {
+            logoHoldReleased = true;
+            diagReadyAtRelease = ready;
+            diagLogoHoldMs = logoHoldStartWall < 0 ? 0 : wall - logoHoldStartWall;
+            if (decodeStartWall > 0) diagReadyMs = wall - decodeStartWall;
+            Diag.log("WelcomeAnim logo hold released ready=" + ready
+                    + " heldMs=" + diagLogoHoldMs + " hq=" + seqHq
+                    + " decodeOk=" + diagDecodeOk + " decodeFail=" + diagDecodeFail
+                    + " firstDecodeMs=" + diagFirstDecodeMs);
+            return t;
+        }
+        if (logoHoldStartWall < 0) {
+            logoHoldStartWall = wall;
+            Diag.log("WelcomeAnim logo hold: ready=" + ready + "/"
+                    + Logic.LOGO_HOLD_READY_FRAMES + " hq=" + seqHq
+                    + " decodeOk=" + diagDecodeOk + " decodeFail=" + diagDecodeFail);
+        } else if (wall - logoHoldStartWall >= Logic.logoHoldTimeoutMs(seqHq)) {
+            Diag.log("WelcomeAnim logo hold timeout ready=" + ready
+                    + " hq=" + seqHq + " decodeOk=" + diagDecodeOk
+                    + " decodeFail=" + diagDecodeFail
+                    + " firstDecodeMs=" + diagFirstDecodeMs);
+            seqFallback("logo hold timeout ready=" + ready);
+            logoHoldStartWall = wall; // next attempt gets its own hold
+            if (seqFailed) return logoHoldGate(t, wall); // plate: release now
+        }
+        clock.holdAt(LOGO_OUT_START);
+        return LOGO_OUT_START;
     }
     /** HQ decode died/late on wake (v1.6.31, Johal Vanish pitch
         black, audio fine): fall back to the bundled frames so
@@ -410,6 +477,8 @@ final class WelcomeAnim extends FrameLayout {
                         // video shown, v1.6.49 frames moving).
                         Bitmap b = decodeFrame(dir, i, hq);
                         if (b == null) { diagDecodeFail++; continue; }
+                        if (diagDecodeOk == 0 && decodeStartWall > 0)
+                            diagFirstDecodeMs = SystemClock.elapsedRealtime() - decodeStartWall;
                         diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
                         synchronized (okCount) { okCount[0]++; }
@@ -790,6 +859,7 @@ final class WelcomeAnim extends FrameLayout {
                     ? 1000 // steady video: wall-clock like a video player; stalls skip frames, never slow-mo behind headlight audio
                     : effT < LOGO_OUT_END ? 80 : Logic.AnimClock.MAX_FRAME_MS; // S never slow-motions
             long t = clock.frame(wall, cap);
+            t = logoHoldGate(t, wall); // v1.6.52: S held until frames ready
             effT = t;
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
                     || chromeS.isRecycled()
@@ -835,6 +905,8 @@ final class WelcomeAnim extends FrameLayout {
                 + "\nvideoDrawn=" + seqDrawnCount + " plateDrawn=" + diagPlateDrawn
                 + " lastIdx=" + seqLastIdx + " drawnIdx=" + seqDrawnIdx
                 + "\nframe=" + diagFrameInfo + " ringTags=" + tags
+                + "\nlogoHoldMs=" + diagLogoHoldMs + " readyAtRelease=" + diagReadyAtRelease
+                + " firstDecodeMs=" + diagFirstDecodeMs + " readyMs=" + diagReadyMs
                 + "\nplate=" + (plateBmp == null ? "null" : plateBmp.getWidth() + "x" + plateBmp.getHeight())
                 + " ground=" + (groundBmp == null ? "null" : groundBmp.getWidth() + "x" + groundBmp.getHeight())
                 + " chrome=" + (chromeS == null ? "null" : "ok");
@@ -882,9 +954,16 @@ final class WelcomeAnim extends FrameLayout {
         // pitch black for the whole segment.
         if (!seqFailed && seqDrawnIdx < 0 && t >= seqDeadlineBase + 600)
             seqFallback("no drawn frame by deadline");
-        // v1.6.50: no adaptive lag fallback — HQ->bundled switch
-        // mid-segment IS the flash + dots (ac517). Catch-up
-        // clock, decode-skip and safe reuse keep HQ moving.
+        // v1.6.52: fallback restored for truly stuck decode
+        // only (>1.5s behind timeline AND no drawn advance for
+        // 900ms wall): v1.6.50 removing it left purple blank
+        // owning the segment (8f96). Logo hold keeps the
+        // healthy path from ever switching (flash+dots, ac517).
+        if (!seqFailed && seqDrawnIdx >= 0 && t < VIDEO_START + videoDur()
+                && Logic.frameLagFallback(seqHq, seqIdxAt(t), seqDrawnIdx, seqFps)
+                && lastDrawnAdvanceWall > 0
+                && SystemClock.elapsedRealtime() - lastDrawnAdvanceWall > 900)
+            seqFallback("decode stall drawn=" + seqDrawnIdx + " idx=" + seqIdxAt(t));
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
@@ -950,6 +1029,10 @@ final class WelcomeAnim extends FrameLayout {
         c.drawBitmap(frame, null, frameDst, seqPaint); // one sharp frame, no blend
         seqDrawnCount++;
         seqDrawnIdx = Math.max(seqDrawnIdx, seqLastIdx);
+        if (seqDrawnIdx > lastDrawnSeen) {
+            lastDrawnSeen = seqDrawnIdx;
+            lastDrawnAdvanceWall = SystemClock.elapsedRealtime();
+        }
         if (glide) c.restore();
         seqPaint.setAlpha(255);
         maybeStartSeqAudio(t); // audio follows painted picture (v1.6.43)
