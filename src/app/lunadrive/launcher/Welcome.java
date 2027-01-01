@@ -477,22 +477,49 @@ final class Welcome {
         Diag.log("Welcome greeting: " + why);
         greetDecidedAt = now;
         trace("greet");
+        beginIntro(c);
+    }
+
+    /** Settings preview (Johal, 1 Jan 2027): play the selected
+        intro style now, full sound, without turning the car off
+        and on again. Deliberately bypasses the welcome interval
+        and the anti-double-intro guard — and deliberately does
+        NOT touch them either: LAST_GREET, the in-memory claim
+        and the screen-off arm are all left exactly as they were,
+        so a genuine ignition start afterwards still greets
+        normally and a preview can never eat it. Everything else
+        is the genuine greeting path (beginIntro): same audio
+        arming, same animation attach, tap-to-skip, reverse
+        camera wins via pause, black watchdog in HomeActivity.
+        If a genuine wake lands mid-preview its greeting replaces
+        the preview (beginAudio hard-stops the old audio and
+        showWelcomeAnim finishes the old animation). */
+    static synchronized void preview(Context c) {
+        Diag.init(c);
+        migrate(c);
+        Diag.log("Welcome preview from Settings (guard/interval untouched)");
+        trace("preview");
+        beginIntro(c);
+    }
+
+    /** Arm intro audio, then attach the animation. Shared by a
+        genuine greeting and the Settings preview so the two can
+        never drift apart. */
+    private static void beginIntro(Context c) {
         // Arm the intro audio BEFORE the animation attaches, so its
         // first-frame (logo) and car-in callbacks find it waiting:
         // chime with the logo, voice as the car fades in (v1.2.5).
         beginAudio(c, true,
                 () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
-        {
-            requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
-            // Synchronous on the main thread: posting let the home
-            // screen draw for a frame before the animation attached
-            // (the brief home flash Johal saw on v1.2.1).
-            if (animListener != null) {
-                if (Looper.myLooper() == Looper.getMainLooper()) animListener.run();
-                else new Handler(Looper.getMainLooper()).post(animListener);
-            }
-            else Diag.log("Welcome: animation pending (no home screen yet)");
+        requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
+        // Synchronous on the main thread: posting let the home
+        // screen draw for a frame before the animation attached
+        // (the brief home flash Johal saw on v1.2.1).
+        if (animListener != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) animListener.run();
+            else new Handler(Looper.getMainLooper()).post(animListener);
         }
+        else Diag.log("Welcome: animation pending (no home screen yet)");
     }
 
     /** Intro audio (Johal, 30 Dec 2026): the chime plays ONLY while

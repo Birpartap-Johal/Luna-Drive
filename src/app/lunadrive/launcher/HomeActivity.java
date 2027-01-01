@@ -1588,12 +1588,25 @@ public class HomeActivity extends Activity {
         scroll.addView(list);
         settingY = 0;
 
-        // ---- Welcome intro: five rows, nothing scattered (v1.3.0) ----
+        // ---- Welcome intro: six rows, nothing scattered (v1.3.0;
+        // Preview row added v1.6.24 at Johal's request) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
         int introStyle = Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT));
         setting(list, "Intro style", "Current · Original OG · Vanish video", Logic.INTRO_STYLES[introStyle], () -> {
             Store.prefs(this).edit().putInt("intro style", Logic.nextIntroStyle(introStyle)).apply();
             openSettings();
+        });
+        setting(list, "Preview welcome intro",
+                "Play " + Logic.INTRO_STYLES[introStyle] + " now — full sound, tap to skip",
+                "Play", () -> {
+            // Explicit tap = he wants to hear it: clear a deliberate
+            // mute first, or the preview would play silent (the
+            // audio layer refuses to sound while muted).
+            if (muted) mute(); // toggle: abandons mute focus, restores volume
+            // showWelcomeAnim closes this sheet as the intro
+            // attaches over the dashboard; tap skips, and the
+            // anti-double guard is untouched (Welcome.preview).
+            Welcome.preview(getApplicationContext());
         });
         int sound = Welcome.soundChoice(this);
         int voiceChoice = Welcome.choice(this);
