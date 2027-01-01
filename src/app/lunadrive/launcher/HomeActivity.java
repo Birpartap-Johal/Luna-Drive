@@ -279,7 +279,7 @@ public class HomeActivity extends Activity {
             // dashboard frame flash before the S logo; holding it
             // OVER was the v1.6.21 black intro. Under + elevation
             // is neither. Once the logo has drawn, cover goes.
-            if (animFirstFrameSeen) removeCover(); else holdCover();
+            removeCover();
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
@@ -315,18 +315,14 @@ public class HomeActivity extends Activity {
 
     private void holdCover() {
         if (frame == null || cover == null) return;
+        if (animRunning()) { removeCover(); return; }
+        if (coverHeld && cover.getParent() == frame) return;
         if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
         cover.setElevation(0f);
         if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
-        // Under a running animation (its elevation 24 keeps it
-        // above regardless), over the dashboard otherwise.
-        int at = animRunning() ? frame.indexOfChild(welcomeAnim) : -1;
-        if (at >= 0) frame.addView(cover, at, new FrameLayout.LayoutParams(
+        frame.addView(cover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        else frame.addView(cover, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (welcomeAnim != null) welcomeAnim.bringToFront();
     }
 
     private void removeCover() {
@@ -358,7 +354,10 @@ public class HomeActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideStatusBar();
+        if (hasFocus) {
+            hideStatusBar();
+            main.post(this::maybeShowPendingAnim);
+        }
     }
 
     /** One-time v1.2.0 migration (360 turn, 30 Dec 2026): NaviBar blue
@@ -435,16 +434,29 @@ public class HomeActivity extends Activity {
         Diag.log("Luna Drive v1.2.7: background intro music on");
     }
 
+    private boolean introWindowReady() {
+        // Focus is diagnostic only: vendor overlays may temporarily hold it.
+        return visible && frame != null && root != null && frame.isAttachedToWindow()
+                && frame.getWindowVisibility() == View.VISIBLE
+                && frame.getWidth() > 0 && frame.getHeight() > 0;
+    }
+    private final Runnable retryIntro = this::maybeShowPendingAnim;
+    private void retryIntroWhenReady() {
+        main.removeCallbacks(retryIntro);
+        main.postDelayed(retryIntro, 150);
+    }
     private void showWelcomeAnim() {
         animPausedAt = 0; // a fresh greeting is not the kept animation
         if (frame == null) return;
-        if (!visible || root == null || frame.getWidth() <= 0) {
+        if (!introWindowReady()) {
             if (!Welcome.hasPendingAnim()) Welcome.requestAnim();
             holdCover(); // Dark until the animation can attach: no home flash.
-            main.postDelayed(this::maybeShowPendingAnim, 150);
+            retryIntroWhenReady();
             return;
         }
+        main.removeCallbacks(retryIntro);
         Welcome.consumePendingAnim();
+        Welcome.trace("intro-window-ready focus=" + frame.hasWindowFocus());
         if (welcomeAnim != null) welcomeAnim.finish("replaced");
         hideWelcomeAnim();
         closeSheet();
@@ -458,24 +470,25 @@ public class HomeActivity extends Activity {
         self[0] = welcomeAnim;
         // Sound follows the picture (Johal, v1.2.5): chime on the
         // first drawn frame (logo there), voice as the car fades in.
-        // The dark cover stays UNDER the animation until that first
-        // frame is actually drawn — removing it at attach left a
-        // dashboard frame on the vendor compositor.
+        // Black parent + hidden root replace the separate cover
+        // for the duration of the intro.
         animFirstFrameSeen = false;
         welcomeAnim.firstFrame = () -> {
             animFirstFrameSeen = true;
             Welcome.trace("anim-first-frame");
             Welcome.logoShown();
-            removeCover(); // logo drawn: cover under it has done its job
+            // No hierarchy changes during draw; the animation owns the screen.
         };
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
             Welcome.carShown();
         };
-        welcomeAnim.drawn = () -> {
-            if (!animFirstFrameSeen) { animFirstFrameSeen = true; removeCover(); }
-        };
-        welcomeAnim.glideStart = () -> frame.post(() -> { if (root != null) root.setVisibility(View.VISIBLE); removeCover(); });
+        welcomeAnim.drawn = () -> { animFirstFrameSeen = true; };
+        welcomeAnim.glideStart = () -> frame.post(() -> {
+            if (welcomeAnim != self[0]) return;
+            if (root != null) root.setVisibility(View.VISIBLE);
+            frame.setBackgroundColor(0xFF0A0D16);
+        });
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
         welcomeAnim.settled = Welcome::carSettled; // music tail = settle + 4s, actual not nominal
         animAttachedAt = SystemClock.elapsedRealtime();
@@ -483,17 +496,20 @@ public class HomeActivity extends Activity {
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
         if (root != null) root.setVisibility(View.INVISIBLE); // light: no dashboard raster under intro until glide
-        holdCover(); // under the animation until first frame: no home flash
+        frame.setBackgroundColor(Color.BLACK);
+        // Root is hidden and the parent is black: a second cover layer is
+        // unnecessary and can obscure a valid animation on vendor HWUI.
+        removeCover();
         welcomeAnim.invalidate();
-        frame.post(() -> { if (welcomeAnim != null) { if (animFirstFrameSeen) removeCover(); else holdCover(); welcomeAnim.bringToFront(); welcomeAnim.invalidate(); } });
+        frame.post(() -> { if (welcomeAnim == self[0]) welcomeAnim.invalidate(); });
         Welcome.trace("anim-attached");
     }
 
     private void maybeShowPendingAnim() {
         if (welcomeAnim != null) { Welcome.consumePendingAnim(); return; }
         if (!Welcome.hasPendingAnim()) return;
-        if (!visible || root == null || frame == null || frame.getWidth() <= 0) {
-            main.postDelayed(this::maybeShowPendingAnim, 150);
+        if (!introWindowReady()) {
+            retryIntroWhenReady();
             return;
         }
         showWelcomeAnim();
@@ -505,6 +521,7 @@ public class HomeActivity extends Activity {
 
     private void hideWelcomeAnim() {
         if (root != null) root.setVisibility(View.VISIBLE);
+        if (frame != null) frame.setBackgroundColor(0xFF0A0D16);
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
         if (Welcome.hasPendingAnim()) holdCover(); else removeCover();
@@ -591,11 +608,14 @@ public class HomeActivity extends Activity {
         Welcome.resumed(this, pausedAt, pausedScreenDark);
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
-        if (!Welcome.hasPendingAnim() && !animRunning()) DriveService.start(this);
+        boolean introMayStart = Welcome.hasPendingAnim() || animRunning()
+                || (!Welcome.greetDecidedSince(pausedAt)
+                    && (Welcome.armed(this) || pausedScreenDark || Welcome.bootGreetPending(this)));
+        if (!introMayStart) DriveService.start(this);
         else main.postDelayed(() -> { if (visible) DriveService.start(this); }, 15000); // wake CPU to intro first
         DriveService.onChange = () -> { if (!animRunning()) showCar(); };
         if (media == null) { try { media = new Media(this, this::showMedia); } catch (Throwable e) { Diag.log("media retry failed: " + e); } }
-        if (media != null && !Welcome.hasPendingAnim() && !animRunning()) media.start();
+        if (media != null && !introMayStart) media.start();
         else if (media != null) main.postDelayed(() -> { if (visible && media != null) media.start(); }, 15000);
         // Stuck mute/focus reconciliation: if Luna is not
         // deliberately muted but the stream is, phone music
@@ -625,7 +645,7 @@ public class HomeActivity extends Activity {
         if (fuelLog && SystemClock.elapsedRealtime() > fuelRead) readFuel();
         if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
         main.removeCallbacks(everySecond);
-        main.postDelayed(everySecond, (Welcome.hasPendingAnim() || animRunning()) ? 15000 : 0);
+        main.postDelayed(everySecond, introMayStart ? 15000 : 0);
         // Synchronous, before first draw after resume: attach the
         // animation now or uncover now. Posting this let the home
         // screen flash for a frame first (Johal, v1.2.1).
@@ -673,7 +693,8 @@ public class HomeActivity extends Activity {
         // pause before it was seen still re-arms a fresh greeting.
         if (welcomeAnim != null && !welcomeAnim.isFinished()) {
             animFirstFrameSeen = false; // wake must redraw before uncovering
-            if (welcomeAnim.shownMs() < 700) {
+            // A brief screen-on vendor overlay is not a new ignition.
+            if (pausedScreenDark && welcomeAnim.shownMs() < 700) {
                 Welcome.requestAnim();
                 welcomeAnim.finish("pause-early");
             } else { animPausedAt = SystemClock.elapsedRealtime(); welcomeAnim.pauseVideo(); }
@@ -697,6 +718,8 @@ public class HomeActivity extends Activity {
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); closeSheet(); }
 
     @Override protected void onDestroy() {
+        visible = false;
+        if (animRunning()) welcomeAnim.finish("activity-destroyed");
         if (muted) muted(false);
         getSystemService(AudioManager.class).abandonAudioFocus(focus);
         Auto.stop(this);
@@ -1045,6 +1068,8 @@ public class HomeActivity extends Activity {
             // resurrect the dashboard car: the animation car is the
             // only car on screen until it lands (Johal, 30 Dec 2026).
             gauge.hideCar(true);
+            root.setVisibility(welcomeAnim.glideStarted() ? View.VISIBLE : View.INVISIBLE);
+            if (!welcomeAnim.glideStarted()) frame.setBackgroundColor(Color.BLACK);
             welcomeAnim.setHomeBox(carHomeBox()); // landing follows resize/rebuild
             // NEVER remove/re-add a running animation here: the
             // detach recycled its bitmaps and stopped frame
@@ -1058,7 +1083,7 @@ public class HomeActivity extends Activity {
             }
             welcomeAnim.setElevation(24f);
             welcomeAnim.bringToFront();
-            if (animFirstFrameSeen) removeCover(); else holdCover();
+            removeCover();
             welcomeAnim.invalidate();
         }
         gauge.driving(movingNow(DriveService.trip.mode == Logic.Trip.DRIVE, DriveService.kmh), false);
