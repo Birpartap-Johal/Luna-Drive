@@ -208,7 +208,7 @@ final class Welcome {
         greeting records a pending animation and HomeActivity consumes it
         once resumed AND laid out. Expires so a stale greeting never
         animates minutes later mid-drive. */
-    private static long pendingAnimAt = -1;
+    private static volatile long pendingAnimAt = -1;
     private static final long ANIM_EXPIRY = 20000;
     static void requestAnim() { pendingAnimAt = SystemClock.elapsedRealtime(); }
     static boolean hasPendingAnim() {
@@ -449,6 +449,15 @@ final class Welcome {
         failure are logged; head-unit firmware is usually more permissive,
         and being default home is the reliable fix. */
     private static void bringFront(Context app, String why, boolean force) {
+        // On ignition the vendor sends SCREEN_ON/power/boot signals
+        // in quick succession. Launching an already resumed home
+        // pauses it and re-enters onResume mid-animation; a preview
+        // never suffers that churn. Actual background wakes still
+        // go through the original default-home check.
+        if (HomeActivity.welcomeAlreadyForeground()) {
+            Diag.log("Welcome: already foreground, skipped redundant launch on " + why);
+            return;
+        }
         String def = defaultHome(app);
         boolean isDefault = app.getPackageName().equals(def);
         if (!force && !isDefault) {
@@ -699,9 +708,9 @@ final class Welcome {
         // Arm the intro audio BEFORE the animation attaches, so its
         // first-frame (logo) and car-in callbacks find it waiting:
         // chime with the logo, voice as the car fades in (v1.2.5).
+        requestAnim(); // Recorded before arming; idle work must yield immediately.
         beginAudio(c, true,
                 () -> Diag.log("Welcome: greeting FAILED to play (recording/TTS) — check Welcome voice setting"));
-        requestAnim(); // Recorded even with no listener yet; HomeActivity picks it up when ready.
         // Synchronous on the main thread: posting let the home
         // screen draw for a frame before the animation attached
         // (the brief home flash Johal saw on v1.2.1).

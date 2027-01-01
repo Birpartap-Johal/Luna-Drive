@@ -169,6 +169,76 @@ public class HomeActivity extends Activity {
     private Weather weather;
     private boolean fuelLog;
     private boolean visible, fetching, reading, muted, showHidden;
+    private static HomeActivity resumedHome;
+    private boolean wakeRefreshPending;
+    private boolean twWarmed;
+    // Main-thread only: a redundant startActivity during SCREEN_ON can
+    // pause/resume an already visible intro on Topway firmware.
+    static boolean welcomeAlreadyForeground() {
+        HomeActivity h = resumedHome;
+        return h != null && h.visible && h.frame != null && h.frame.isAttachedToWindow()
+                && h.frame.getWindowVisibility() == View.VISIBLE;
+    }
+    private boolean introOwnsStartup() {
+        return animRunning() || Welcome.hasPendingAnim() || Welcome.introBusy() || coverHeld;
+    }
+    private final Runnable wakeRefresh = new Runnable() {
+        @Override public void run() {
+            if (!visible || !wakeRefreshPending) return;
+            if (introOwnsStartup()) {
+                main.postDelayed(this, 250);
+                return;
+            }
+            wakeRefreshPending = false;
+            refreshHomeAfterWake();
+        }
+    };
+    private void scheduleWakeRefresh(boolean deferred) {
+        wakeRefreshPending = true;
+        main.removeCallbacks(wakeRefresh);
+        if (deferred || introOwnsStartup()) main.postDelayed(wakeRefresh, 250);
+        else wakeRefresh.run();
+    }
+    private void refreshHomeAfterWake() {
+        // The original GPS start is deferred only if an intro is playing;
+        // an existing DriveService continues receiving fixes throughout.
+        DriveService.start(this);
+        if (!twWarmed) {
+            twWarmed = true;
+            try { if (TwBt.used()) TwBt.get(this); }
+            catch (Throwable e) { Diag.log("init TwBt failed: " + e); }
+        }
+        if (media == null) {
+            try { media = new Media(this, this::showMedia); }
+            catch (Throwable e) { Diag.log("media retry failed: " + e); }
+        }
+        if (media != null) media.start();
+        // Retain the Bluetooth source recovery, but do it after the
+        // welcome has finished instead of fighting its audio focus.
+        MediaController cur = media != null && media.allowed ? media.current() : null;
+        if (cur != null && Media.playing(cur)
+                && "com.tw.bt".equals(cur.getPackageName()) && TwBt.used())
+            TwBt.get(this).selectSource();
+        boolean had = fuelLog;
+        fuelLog = Fuel.installed(this);
+        boolean other = had != fuelLog || autoText != null && !autoName.equals(Auto.name(this));
+        if (root != null && (other || "Settings".equals(sheetName))) {
+            boolean settings = "Settings".equals(sheetName);
+            if (other) { build(); fitTag(); }
+            if (settings) openSettings();
+        }
+        if (Auto.NAME.equals(sheetName)) openAuto();
+        showAuto();
+        Auto.check(this);
+        if (fuelLog && SystemClock.elapsedRealtime() > fuelRead) readFuel();
+        if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
+        showCar();
+        showWeather();
+        showMedia();
+        main.removeCallbacks(everySecond);
+        main.post(everySecond);
+        Diag.log("Wake home refresh resumed after intro");
+    }
     private long nextWeather, fuelRead, asked;
     private boolean playOverride; private long playOverrideUntil;
     static final int RECORD_AUDIO = 71;
@@ -213,7 +283,6 @@ public class HomeActivity extends Activity {
         // dashboard + watchdog still come up.
         try { media = new Media(this, this::showMedia); }
         catch (Throwable e) { Diag.log("init media failed: " + e); }
-        try { if (TwBt.used()) TwBt.get(this); } catch (Throwable e) { Diag.log("init TwBt failed: " + e); }
         try {
             fuel = Fuel.saved(this);
             fuelLog = Fuel.installed(this);
@@ -528,6 +597,10 @@ public class HomeActivity extends Activity {
         if (gauge != null) gauge.hideCar(false); // landed: home car takes over, same box/composite
         if (root != null && visible) showCar(); // stats/speed fresh at landing
         if (visible) maybeShowPendingAnim();
+        if (wakeRefreshPending && visible) {
+            main.removeCallbacks(wakeRefresh);
+            main.post(wakeRefresh);
+        }
         IntroPack.prepareFastAsync(getApplicationContext());
     }
 
@@ -602,6 +675,7 @@ public class HomeActivity extends Activity {
         super.onResume();
         hideStatusBar();
         visible = true;
+        resumedHome = this;
         resumeAt = SystemClock.elapsedRealtime();
         coverBaseAt = 0;
         Welcome.trace("resume");
@@ -612,12 +686,8 @@ public class HomeActivity extends Activity {
         boolean introMayStart = Welcome.hasPendingAnim() || animRunning()
                 || (!Welcome.greetDecidedSince(pausedAt)
                     && (Welcome.armed(this) || pausedScreenDark || Welcome.bootGreetPending(this)));
-        if (!introMayStart) DriveService.start(this);
-        else main.postDelayed(() -> { if (visible) DriveService.start(this); }, 15000); // wake CPU to intro first
-        DriveService.onChange = () -> { if (!animRunning()) showCar(); };
-        if (media == null) { try { media = new Media(this, this::showMedia); } catch (Throwable e) { Diag.log("media retry failed: " + e); } }
-        if (media != null && !introMayStart) media.start();
-        else if (media != null) main.postDelayed(() -> { if (visible && media != null) media.start(); }, 15000);
+        DriveService.onChange = () -> { if (!introOwnsStartup()) showCar(); };
+        Auto.onChange = this::showAuto;
         // Stuck mute/focus reconciliation: if Luna is not
         // deliberately muted but the stream is, phone music
         // plays silently until the Bluetooth app is opened.
@@ -627,26 +697,11 @@ public class HomeActivity extends Activity {
             getSystemService(AudioManager.class).abandonAudioFocus(focus);
             Diag.log("Resume: cleared stuck muted state");
         }
-        MediaController cur = media != null && media.allowed ? media.current() : null;
-        if (cur != null && Media.playing(cur)
-                && "com.tw.bt".equals(cur.getPackageName()) && TwBt.used())
-            TwBt.get(this).selectSource();
-        boolean had = fuelLog;
-        fuelLog = Fuel.installed(this);
-        boolean other = had != fuelLog || autoText != null && !autoName.equals(Auto.name(this)); // An app came or went.
-        if (root != null && (other || "Settings".equals(sheetName))) {
-            boolean settings = "Settings".equals(sheetName);
-            if (other) { build(); fitTag(); }
-            if (settings) openSettings();
-        }
-        Auto.onChange = this::showAuto;
-        if (Auto.NAME.equals(sheetName)) openAuto();
-        showAuto();
-        Auto.check(this);
-        if (fuelLog && SystemClock.elapsedRealtime() > fuelRead) readFuel();
-        if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
+        // No package scans, media session enumeration, fuel reads,
+        // Android Auto status probes, or competing controller setup
+        // until the real wake intro has released its rendering budget.
         main.removeCallbacks(everySecond);
-        main.postDelayed(everySecond, introMayStart ? 15000 : 0);
+        main.postDelayed(everySecond, 1000);
         // Synchronous, before first draw after resume: attach the
         // animation now or uncover now. Posting this let the home
         // screen flash for a frame first (Johal, v1.2.1).
@@ -676,11 +731,15 @@ public class HomeActivity extends Activity {
         }
         maybeShowPendingAnim();
         decideCover("resume"); // v1.2.5: never uncover ahead of a wake greeting
+        scheduleWakeRefresh(introMayStart);
         IntroPack.prepareFastAsync(getApplicationContext());
     }
 
     @Override protected void onPause() {
         visible = false;
+        if (resumedHome == this) resumedHome = null;
+        wakeRefreshPending = false;
+        main.removeCallbacks(wakeRefresh);
         pausedAt = SystemClock.elapsedRealtime();
         android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
         pausedScreenDark = pm != null && !pm.isInteractive();
@@ -717,10 +776,15 @@ public class HomeActivity extends Activity {
         super.onPause();
     }
 
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); closeSheet(); }
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (!animRunning() && !Welcome.hasPendingAnim()) closeSheet();
+    }
 
     @Override protected void onDestroy() {
         visible = false;
+        if (resumedHome == this) resumedHome = null;
+        wakeRefreshPending = false;
         if (animRunning()) welcomeAnim.finish("activity-destroyed");
         if (muted) muted(false);
         getSystemService(AudioManager.class).abandonAudioFocus(focus);
@@ -734,8 +798,8 @@ public class HomeActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
-        if (!Welcome.hasPendingAnim() && !animRunning()) DriveService.start(this);
-        else main.postDelayed(() -> { if (visible) DriveService.start(this); }, 15000); // wake CPU to intro first
+        if (!introOwnsStartup()) DriveService.start(this);
+        else if (visible) scheduleWakeRefresh(true);
         // An answer this quick means Android showed nothing, because it was refused for good. Only the system's own page can allow it now.
         if (code == LOCATION && SystemClock.elapsedRealtime() - asked < 500 && !preciseLocated() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
             go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", getPackageName(), null)));
@@ -782,7 +846,7 @@ public class HomeActivity extends Activity {
             android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
             if (pm != null && !pm.isInteractive()) { Welcome.noteScreenDark(HomeActivity.this); return; }
             if (root == null) return;
-            if (animRunning()) return; // Dashboard redraws under the fading
+            if (introOwnsStartup()) return; // Dashboard redraws under the fading
                                        // ground stall the glide on the vendor
                                        // GPU; updates resume when it lands.
             showCar();
@@ -1159,7 +1223,7 @@ public class HomeActivity extends Activity {
     private static String figure(double v, int decimals) { return String.format(Locale.ROOT, "%." + decimals + "f", v); }
 
     private void showCar() {
-        if (root == null) return;
+        if (root == null || animRunning()) return;
         Logic.Trip t = DriveService.trip;
         boolean drive = t.mode == Logic.Trip.DRIVE;
         int limit = speedLimit();
@@ -1272,7 +1336,9 @@ public class HomeActivity extends Activity {
     private int drawable(String icon) { return getResources().getIdentifier("ic_" + icon, "drawable", getPackageName()); }
 
     private void showWeather() {
-        if (root == null) return;
+        // Static cached weather is safe to paint during the initial build;
+        // never redraw it while the intro owns the window.
+        if (root == null || animRunning()) return;
         Weather w = weather;
         long age = w == null ? Long.MAX_VALUE : Math.max(0, Store.now() - w.at);
         // Until the clock is set, the age is unknown, so an old reading is not passed off as a new one.
@@ -1298,7 +1364,16 @@ public class HomeActivity extends Activity {
     }
 
     private void showMedia() {
-        if (root == null) return;
+        if (root == null || media == null || animRunning()) return;
+        if (introOwnsStartup()) {
+            // Seed the newly built home tile from local state only.
+            // Avoid MediaSession/Bluetooth IPC until after the intro.
+            if (song.getText().length() == 0) {
+                set(song, media.allowed ? "Nothing playing" : "Show song names");
+                set(songState, media.allowed ? "Play music in any app" : "Tap to allow");
+            }
+            return;
+        }
         MediaController m = media.allowed ? media.current() : null;
         boolean on = SystemClock.elapsedRealtime() < playOverrideUntil ? playOverride : Media.playingNow(this, m);
         if (!media.allowed) {
@@ -1338,6 +1413,11 @@ public class HomeActivity extends Activity {
 
     // ---- Android Auto, with the separate app Open Headunit or another one the display has ----
     private void showAuto() {
+        if (introOwnsStartup()) {
+            if (!animRunning() && autoText != null && autoText.getText().length() == 0)
+                set(autoText, "Tap to open");
+            return;
+        }
         boolean ours = Auto.app(this).equals(Auto.APP);
         if (visible && Install.message != null) { Toast.makeText(this, Install.message, Toast.LENGTH_LONG).show(); Install.message = null; }
         if (visible && Install.question != null) {

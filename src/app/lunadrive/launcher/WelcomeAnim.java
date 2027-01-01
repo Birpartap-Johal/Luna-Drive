@@ -143,6 +143,12 @@ final class WelcomeAnim extends FrameLayout {
     private final java.util.concurrent.atomic.AtomicInteger diagDecodeOk = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger diagDecodeFail = new java.util.concurrent.atomic.AtomicInteger();
     private int diagDrawCalls, diagPlateDrawn, diagUniqueFrames, diagMaxFrameLag;
+    private final java.util.concurrent.atomic.AtomicLong decodeWallTotal = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong decodeCpuTotal = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicInteger decodeSamples = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger fastCacheMisses = new java.util.concurrent.atomic.AtomicInteger();
+    private long drawCostTotal, drawCostMax;
+    private int drawCostSamples;
     // v1.6.52 logo hold + decode diagnosis (Johal 8f96 purple
     // blank, appearance back): timeline freezes at the S until
     // enough contiguous frames are decoded; timeout falls back
@@ -461,6 +467,10 @@ final class WelcomeAnim extends FrameLayout {
             final int par = parity;
             Thread th = new Thread(() -> {
                 try {
+                    // Explicit foreground scheduling while these two short-lived
+                    // workers decode. Do not use realtime or audio priorities.
+                    try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND); }
+                    catch (RuntimeException ignored) { /* OEM may disallow a boost. */ }
                     // v1.6.43: start at the timeline, not frame 0 —
                     // a mid-segment fallback used to waste the wake
                     // CPU budget decoding stale frames in order.
@@ -481,7 +491,12 @@ final class WelcomeAnim extends FrameLayout {
                         // said frames drawn. Fresh bitmap per
                         // frame is the proven path (v1.6.43
                         // video shown, v1.6.49 frames moving).
+                        long decodeWall = SystemClock.elapsedRealtime();
+                        long decodeCpu = SystemClock.currentThreadTimeMillis();
                         Bitmap b = decodeFrame(dir, i, hq, fast);
+                        decodeWallTotal.addAndGet(SystemClock.elapsedRealtime() - decodeWall);
+                        decodeCpuTotal.addAndGet(SystemClock.currentThreadTimeMillis() - decodeCpu);
+                        decodeSamples.incrementAndGet();
                         if (b == null) { diagDecodeFail.incrementAndGet(); continue; }
                         if (!seqFrames.publish(gen, i, b)) { b.recycle(); return; }
                         if (diagDecodeOk.getAndIncrement() == 0 && decodeStartWall > 0)
@@ -528,6 +543,7 @@ final class WelcomeAnim extends FrameLayout {
                 if (b != null && b.getWidth() == 1280 && b.getHeight() == 800) return b;
                 if (b != null) b.recycle();
             } catch (Throwable ignored) { /* Original WebP remains available. */ }
+            fastCacheMisses.incrementAndGet();
         }
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
@@ -872,6 +888,7 @@ final class WelcomeAnim extends FrameLayout {
     private void storeCache(int W,int H){ cacheKey=W+"x"+H+"/"+style+"/"+glowColour; cacheChrome=chromeS; cacheGlow=glowBmp; cacheShine=shineFrames; cachePlate=plateBmp; cachedAssets=true; }
     @Override public void draw(Canvas c) {
         if (finished) return;
+        long drawEntered = SystemClock.elapsedRealtime();
         try {
             int W = getWidth(), H = getHeight();
             if (W <= 0 || H <= 0) return;
@@ -917,6 +934,11 @@ final class WelcomeAnim extends FrameLayout {
         } catch (Throwable e) { // v1.6.20: never sit pitch black on a draw failure
             Diag.log("WelcomeAnim draw failed: " + e);
             finish("draw-failed");
+        } finally {
+            long cost = SystemClock.elapsedRealtime() - drawEntered;
+            drawCostTotal += cost;
+            drawCostMax = Math.max(drawCostMax, cost);
+            drawCostSamples++;
         }
     }
     String diagSummary(String reason) {
@@ -927,6 +949,11 @@ final class WelcomeAnim extends FrameLayout {
                 + "\nhq=" + seqHq + " fastJPEG=" + seqFast + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
                 + " decodeFail=" + diagDecodeFail + " seqFailed=" + seqFailed
                 + " fallbackTried=" + seqFallbackTried
+                + "\ndecodeAvgWallMs=" + decodeWallTotal.get() / Math.max(1, decodeSamples.get())
+                + " decodeAvgCpuMs=" + decodeCpuTotal.get() / Math.max(1, decodeSamples.get())
+                + " fastMisses=" + fastCacheMisses.get()
+                + "\ndrawAvgMs=" + drawCostTotal / Math.max(1, drawCostSamples)
+                + " drawMaxMs=" + drawCostMax
                 + "\nvideoDrawn=" + seqDrawnCount + " unique=" + diagUniqueFrames
                 + " maxLagFrames=" + diagMaxFrameLag + " plateDrawn=" + diagPlateDrawn
                 + " lastIdx=" + seqLastIdx + " drawnIdx=" + seqDrawnIdx
