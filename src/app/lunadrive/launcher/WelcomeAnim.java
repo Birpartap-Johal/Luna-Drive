@@ -191,7 +191,7 @@ final class WelcomeAnim extends FrameLayout {
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
     private Bitmap[] shineFrames;
-    private static final int SHINE_FRAMES = 14;
+    private static final int SHINE_FRAMES = 10; // v1.6.50 light: fewer cold-wake renders
     /** Frame-driven clock: starts at first draw, capped per frame. */
     private final Logic.AnimClock clock = new Logic.AnimClock();
     private boolean finished;
@@ -217,7 +217,7 @@ final class WelcomeAnim extends FrameLayout {
         long steadyEnd = cbStyle == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : VIDEO_START + VIDEO_DUR;
         boolean steadyVideo = cbStyle != Logic.INTRO_ORIGINAL
                 && t >= VIDEO_START + 300 && t < steadyEnd;
-        if (!steadyVideo || now - lastInvalidateWall >= 42) { // v1.6.46: ~24Hz = HQ fps, less CPU for decode
+        if (!steadyVideo || now - lastInvalidateWall >= 33) { // v1.6.50: 30Hz so each 24fps frame lands promptly (42ms juddered)
             lastInvalidateWall = now;
             invalidate();
         }
@@ -398,12 +398,24 @@ final class WelcomeAnim extends FrameLayout {
                         }
                         if (seqStop || gen != seqGen) return;
                         int slot = i % SEQ_RING;
-                        // v1.6.49: NO inBitmap reuse. v1.6.48 reuse
-                        // regressed wake compositing (diag: frames
-                        // drawn=199, stalls=9, yet purple/invisible).
-                        // Fresh bitmap per frame, as v1.6.41-v1.6.47;
-                        // light deferrals/original music stay.
-                        Bitmap b = decodeFrame(dir, i, null, hq);
+                        // v1.6.50 SAFE inBitmap reuse: fresh
+                        // 1280x800 ARGB per frame = 4.1MB alloc
+                        // x24fps = ~98MB/s churn -> GC wake
+                        // stalls (ac517 stalls=25 maxDelta=653).
+                        // Reuse the slot's old bitmap ONLY when
+                        // it is provably not on screen: its tag
+                        // is behind the drawn frame and it is not
+                        // the held seqLast frame. (v1.6.48 reuse
+                        // was blamed for purple; actual culprit
+                        // was the frozen frame index, v1.6.49.)
+                        Bitmap reuse = null;
+                        synchronized (seqRing) {
+                            Bitmap old = seqRing[slot];
+                            if (old != null && !old.isRecycled() && old != seqLast
+                                    && seqTag[slot] >= 0 && seqTag[slot] < seqDrawnIdx - 1)
+                                reuse = old;
+                        }
+                        Bitmap b = decodeFrame(dir, i, reuse, hq);
                         if (b == null) { diagDecodeFail++; continue; }
                         diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
@@ -412,7 +424,12 @@ final class WelcomeAnim extends FrameLayout {
                         // ring/tag writes were invisible to the draw
                         // thread on wake — purple blank whole segment
                         // while decode had actually finished.
-                        synchronized (seqRing) { seqRing[slot] = b; seqTag[slot] = i; }
+                        synchronized (seqRing) {
+                            Bitmap old = seqRing[slot];
+                            seqRing[slot] = b; seqTag[slot] = i;
+                            if (old != null && old != b && old != seqLast && !old.isRecycled())
+                                old.recycle();
+                        }
                     }
                 } catch (Throwable e) {
                     // OutOfMemoryError here used to kill the thread
@@ -429,7 +446,7 @@ final class WelcomeAnim extends FrameLayout {
                     }
                 }
             }, "intro-frames-" + par);
-            th.setPriority(Thread.NORM_PRIORITY + 2); // max priority starved main/audio on wake
+            th.setPriority(Thread.NORM_PRIORITY + 1); // v1.6.50: decode must not starve main/audio on wake
             th.start();
         }
     }
@@ -484,26 +501,23 @@ final class WelcomeAnim extends FrameLayout {
                 if (into > 120) mp.seekTo((int) into);
                 mp.start();
                 Diag.log("WelcomeAnim video audio start into=" + into + "ms");
-            } else if (!seqAudioPaused && t - seqAudioSyncT >= 250) {
+            } else if (!seqAudioPaused && t - seqAudioSyncT >= 1000) {
                 seqAudioSyncT = t;
-                // v1.6.49 safe alignment: NO re-seek (error -38
-                // v1.6.44). If headlight audio runs >400ms ahead
-                // of painted picture, pause it; resume when
-                // picture catches up. Never seek, never kill.
+                // v1.6.50: NO drift pause/resume — Johal heard
+                // the headlight music stop and restart (ac517).
+                // No re-seek either (error -38 history). The
+                // catch-up AnimClock keeps picture on wall time,
+                // so audio started aligned stays aligned.
                 int pos = mp.getCurrentPosition();
-                if (!seqAudioDriftPaused && mp.isPlaying() && pos - into > 400) {
-                    mp.pause(); seqAudioDriftPaused = true;
-                    Diag.log("WelcomeAnim video audio drift-pause pos=" + pos + " into=" + into);
-                } else if (seqAudioDriftPaused && into >= pos - 120) {
-                    mp.start(); seqAudioDriftPaused = false;
-                    Diag.log("WelcomeAnim video audio drift-resume pos=" + pos + " into=" + into);
-                }
+                if (Math.abs(pos - into) > 600)
+                    Diag.log("WelcomeAnim video audio drift pos=" + pos + " into=" + into + " (no pause)");
             }
         } catch (RuntimeException e) { Diag.log("WelcomeAnim video audio sync failed: " + e); }
     }
     /** Reverse camera / pause wins: video audio pauses with
         the animation (frame clock caps the gap), resumes after. */
     void pauseVideo() {
+        clock.resetGap(); // paused gap never jumps the timeline
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
         if (mp != null && seqAudioStarted && !seqAudioPaused) {
             try { if (mp.isPlaying()) { mp.pause(); seqAudioPaused = true; } }
@@ -511,6 +525,7 @@ final class WelcomeAnim extends FrameLayout {
         }
     }
     void resumeVideo() {
+        clock.resetGap();
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
         if (mp != null && seqAudioPaused && !finished) {
             try { mp.start(); seqAudioPaused = false; } catch (RuntimeException ignored) {}
@@ -549,6 +564,7 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         driving = false;
+        clock.resetGap();
         Choreographer.getInstance().removeFrameCallback(frameCb);
         if (!finished) {
             // Transient detach (dashboard rebuild re-adding this
@@ -732,7 +748,7 @@ final class WelcomeAnim extends FrameLayout {
             chromeS = Bitmap.createScaledBitmap(badge, lw, lh, true);
             // Soft glow bloom behind the badge:
             // radial gradient pre-rendered once, theme-tinted.
-            int gw = Math.round(lw * 2.3f), gh = Math.round(lh * 2.3f);
+            int gw = Math.max(2, Math.round(lw * 1.15f)), gh = Math.max(2, Math.round(lh * 1.15f)); // v1.6.50: soft glow at half res, drawn scaled
             glowBmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
             if (glowBmp != null && !glowBmp.isRecycled()) {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -776,7 +792,11 @@ final class WelcomeAnim extends FrameLayout {
             diagDrawCalls++; diagCanvasHw = c.isHardwareAccelerated();
             long wall = SystemClock.elapsedRealtime();
             if (firstFrameWall < 0) firstFrameWall = wall;
-            long t = clock.frame(wall);
+            long cap = style == Logic.INTRO_ORIGINAL ? Logic.AnimClock.MAX_FRAME_MS
+                    : effT >= VIDEO_START - 200 && effT < (style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT())
+                    ? 1000 // steady video: wall-clock like a video player; stalls skip frames, never slow-mo behind headlight audio
+                    : effT < LOGO_OUT_END ? 80 : Logic.AnimClock.MAX_FRAME_MS; // S never slow-motions
+            long t = clock.frame(wall, cap);
             effT = t;
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
                     || chromeS.isRecycled()
@@ -789,7 +809,12 @@ final class WelcomeAnim extends FrameLayout {
             // wake, purple dashboard root never shows through.
             long baseOut = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
             int baseAlpha = Math.round(255 * (1 - ease(seg(t, baseOut, baseOut + 350))));
-            if (baseAlpha > 0) {
+            // v1.6.50 light: opaque frame covering the view needs
+            // no fullscreen black fill under it (software raster
+            // pays per fill on wake).
+            boolean opaqueFrame = style != Logic.INTRO_ORIGINAL && seqDrawnIdx >= 0 && !seqFailed
+                    && t > VIDEO_START + 250 && t < baseOut;
+            if (baseAlpha > 0 && !opaqueFrame) {
                 basePaint.setColor(0xFF000000); basePaint.setAlpha(baseAlpha);
                 c.drawRect(0, 0, W, H, basePaint);
             }
@@ -864,12 +889,9 @@ final class WelcomeAnim extends FrameLayout {
         // pitch black for the whole segment.
         if (!seqFailed && seqDrawnIdx < 0 && t >= seqDeadlineBase + 600)
             seqFallback("no drawn frame by deadline");
-        // Adaptive lag fallback (v1.6.43): HQ drawn frame stuck
-        // >~0.45s behind timeline = decode cannot keep up on
-        // this wake/preview; bundled frames play the segment
-        // instead of a held stale mist frame (purple screen).
-        if (!seqFailed && Logic.frameLagFallback(seqHq, seqIdxAt(t), seqDrawnIdx, seqFps))
-            seqFallback("frame lag idx=" + seqIdxAt(t) + " drawn=" + seqDrawnIdx);
+        // v1.6.50: no adaptive lag fallback — HQ->bundled switch
+        // mid-segment IS the flash + dots (ac517). Catch-up
+        // clock, decode-skip and safe reuse keep HQ moving.
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.

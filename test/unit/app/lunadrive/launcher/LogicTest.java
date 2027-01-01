@@ -446,9 +446,10 @@ public class LogicTest {
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_SYSTEM)); // Music only: video audio still plays
         assertTrue(Logic.videoAudioPlays(0, Logic.VOICE_OFF));
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_OFF));
-        // v1.6.43 frame lag: HQ stuck >~0.45s behind falls back.
+        // v1.6.50: no mid-segment HQ->bundled fallback (flash+dots).
         assertFalse(Logic.frameLagFallback(true, 28, 7, 24));
-        assertTrue(Logic.frameLagFallback(true, 29, 7, 24));
+        assertFalse(Logic.frameLagFallback(true, 29, 7, 24));
+        assertFalse(Logic.frameLagFallback(true, 200, 7, 24));
         assertFalse(Logic.frameLagFallback(false, 99, 7, 15));
         assertFalse(Logic.frameLagFallback(true, 99, -1, 24));
         // Decode skip: parity-aligned jump to timeline, never stale.

@@ -490,17 +490,30 @@ final class Logic {
         long maxDelta;
         /** Call once per drawn frame with a monotonic timestamp;
             returns animation time in ms. First frame is t=0. */
-        long frame(long nowMs) {
+        long frame(long nowMs) { return frame(nowMs, MAX_FRAME_MS); }
+        /** v1.6.50 (Johal ac517: wake stalls=25 maxDelta=653,
+            preview stalls=0; headlight music drift-paused and
+            HQ fell back to bundled dots): during the steady
+            video segment the cap is larger so the picture
+            timeline tracks wall time / headlight audio after a
+            wake stall instead of slow-motioning behind it
+            (frames skip, like any video player). Logo/glide/
+            appearance keep the small cap for smooth motion. */
+        long frame(long nowMs, long capMs) {
             frames++;
             if (lastFrame < 0) { lastFrame = nowMs; return t; }
             long delta = Math.max(0, nowMs - lastFrame);
             lastFrame = nowMs;
             if (delta > maxDelta) maxDelta = delta;
             if (delta > 100) stalls++;
-            t += Math.min(delta, MAX_FRAME_MS);
+            t += Math.min(delta, capMs);
             return t;
         }
         long time() { return t; }
+        /** Pause/resume (reverse camera, detach): next frame
+            must not count the paused gap, even with the large
+            steady-video catch-up cap. */
+        void resetGap() { lastFrame = -1; }
     }
 
     /** Shine strength at a pixel: the band only ever shines where
@@ -620,7 +633,13 @@ final class Logic {
         // mid-segment is itself the flashing + dots Johal saw.
         // Decode-skip catches up; only a truly stuck HQ (>0.9s)
         // falls back.
-        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(10, fps / 2); // v1.6.48 smoothness over HQ
+        // v1.6.50: NO mid-segment HQ->bundled fallback, ever.
+        // The switch itself is the flash + dots Johal saw
+        // (ac517 diag: HQ frame lag idx=60 drawn=47, bundled
+        // fallback). Catch-up clock + decode-skip + safe
+        // inBitmap reuse keep HQ; only the no-first-frame
+        // deadline (decode truly dead) may fall back.
+        return false;
     }
     /** Decode threads skip stale frames (v1.6.43): jump to the
         parity-aligned frame at/after the timeline's current

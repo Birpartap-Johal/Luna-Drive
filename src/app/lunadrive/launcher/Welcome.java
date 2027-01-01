@@ -1086,13 +1086,20 @@ final class Welcome {
             Diag.log("Welcome audio gen=" + gen + ": finish, music fade-out then stop");
             if (ch != null) fade(ch, Logic.CHIME_DUCK_LEVEL, 0f, 400);
             if (b != null) {
-                fadeBed(0f, Logic.MUSIC_FADE_OUT_COS_MS);
+                // v1.6.50: original straight bed (15.15s) can end
+                // before a 2.2s fade completes on a laggy wake —
+                // fade inside the remaining bed, never cut off.
+                long fadeMs = Logic.MUSIC_FADE_OUT_COS_MS;
+                try { int rem = b.getDuration() - b.getCurrentPosition();
+                      if (rem > 0) fadeMs = Math.max(300, Math.min(fadeMs, rem)); }
+                catch (RuntimeException ignored) {}
+                fadeBed(0f, fadeMs);
                 main.postDelayed(() -> {
                     synchronized (this) { if (bed == b) bed = null; }
                     try { b.stop(); } catch (RuntimeException ignored) {}
                     try { b.release(); } catch (RuntimeException ignored) {}
                     synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
-                }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release at 11.0s
+                }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release after fade
             } else {
                 synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
             }
