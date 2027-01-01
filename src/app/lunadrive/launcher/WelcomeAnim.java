@@ -103,15 +103,20 @@ final class WelcomeAnim extends FrameLayout {
     // TextureView.draw (v1.6.24 static plate), animated WebP
     // delta glitch (v1.6.25), TextureView child (v1.6.26:
     // never rendered, fallback plate + audio killed). The
-    // videos are now INDIVIDUAL WebP frames (960x540, 12fps)
-    // decoded by a paced background thread into a ring buffer
-    // and drawn on the normal canvas — the exact path the
-    // S logo, car cutout and Vanish appearance frames already
-    // prove works on this unit. Video audio is a separate
-    // MP3 (Johal's chimes/dings) started on the same timeline
-    // frame the first picture frame shows: sync by timeline,
-    // and audio can never be killed by a picture failure.
-    private static final int SEQ_FPS = 12, SEQ_RING = 10;
+    // videos are now INDIVIDUAL WebP frames decoded by a paced
+    // background thread into a ring buffer and drawn on the
+    // normal canvas — the exact path the S logo, car cutout
+    // and Vanish appearance frames already prove works on
+    // this unit. Video audio is a separate MP3 (Johal's
+    // chimes/dings) started on the same timeline frame the
+    // first picture frame shows: sync by timeline, and audio
+    // can never be killed by a picture failure.
+    // v1.6.28 quality/smoothness: 896x504 at 15fps (was
+    // 832x468 at 12fps; measured PSNR vs source higher),
+    // plus a crossfade blend toward the next frame on every
+    // display frame so motion reads smooth at 60Hz instead
+    // of stepping at the sequence rate.
+    private static final int SEQ_FPS = 15, SEQ_RING = 12;
     private final Bitmap[] seqRing = new Bitmap[SEQ_RING];
     private final int[] seqTag = new int[SEQ_RING];
     private volatile boolean seqStop, seqFailed;
@@ -558,9 +563,26 @@ final class WelcomeAnim extends FrameLayout {
         float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                 * (1 - ease(seg(t, outStart, outEnd)));
         if (va <= 0.01f) return true;
-        bmpPaint.setAlpha(Math.round(255 * va));
-        if (style == Logic.INTRO_CURRENT && t >= glideStartT()
-                && homeBox != null && centreBox.width() > 0) {
+        // Crossfade toward the next sequence frame by the
+        // fractional position between frames (v1.6.28): the
+        // 16fps sequence then moves on every 60Hz display
+        // frame instead of stepping. Only when the next frame
+        // is already decoded and the base is the true idx
+        // frame (never blend from a held lag frame).
+        Bitmap next = null; float blend = 0f;
+        if (idx >= 0 && seqLastIdx == idx && idx + 1 < seqCount()) {
+            float frac = (t - VIDEO_START) * SEQ_FPS / 1000f - idx;
+            if (frac > 0.04f && frac < 0.98f) {
+                int nslot = (idx + 1) % SEQ_RING;
+                if (seqTag[nslot] == idx + 1) {
+                    Bitmap nb = seqRing[nslot];
+                    if (nb != null && !nb.isRecycled()) { next = nb; blend = frac * frac * (3 - 2 * frac); }
+                }
+            }
+        }
+        boolean glide = style == Logic.INTRO_CURRENT && t >= glideStartT()
+                && homeBox != null && centreBox.width() > 0;
+        if (glide) {
             float g = ease(seg(t, glideStartT(), glideEndT()));
             float sc = lerp(centreBox.width(), homeBox.width(), g) / centreBox.width();
             c.save();
@@ -568,11 +590,14 @@ final class WelcomeAnim extends FrameLayout {
                     lerp(centreBox.centerY(), homeBox.centerY(), g));
             c.scale(sc, sc);
             c.translate(-centreBox.centerX(), -centreBox.centerY());
-            c.drawBitmap(frame, null, plateDst, bmpPaint);
-            c.restore();
-        } else {
-            c.drawBitmap(frame, null, plateDst, bmpPaint);
         }
+        bmpPaint.setAlpha(Math.round(255 * va));
+        c.drawBitmap(frame, null, plateDst, bmpPaint);
+        if (next != null && blend > 0.01f) {
+            bmpPaint.setAlpha(Math.round(255 * va * blend));
+            c.drawBitmap(next, null, plateDst, bmpPaint);
+        }
+        if (glide) c.restore();
         bmpPaint.setAlpha(255);
         return true;
     }

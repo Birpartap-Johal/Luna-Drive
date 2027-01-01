@@ -50,6 +50,21 @@ javac -encoding UTF-8 -Xlint:all -nowarn --release 11 -cp "$JAR" -d build/classe
   build/gen/app/lunadrive/launcher/R.java src/app/lunadrive/launcher/*.java
 "$BT/d8" --release --min-api 26 --lib "$JAR" --output build build/classes/app/lunadrive/launcher/*.class
 (cd build && zip -q base.apk classes.dex)
+# v1.6.28: deflate assets + drawables (aapt2 stores WebP);
+# raw audio and resources.arsc stay stored for fd/mmap access.
+# Frees updater-channel room for the higher-fps intro frames.
+python3 - <<'PYEOF'
+import zipfile, shutil
+src = zipfile.ZipFile('build/base.apk')
+with zipfile.ZipFile('build/base2.apk', 'w') as out:
+    for i in src.infolist():
+        data = src.read(i.filename)
+        if i.filename.startswith(('assets/', 'res/drawable')):
+            out.writestr(i.filename, data, zipfile.ZIP_DEFLATED, compresslevel=9)
+        else:
+            out.writestr(i.filename, data, zipfile.ZIP_STORED)
+shutil.move('build/base2.apk', 'build/base.apk')
+PYEOF
 "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
 KS="${KEYSTORE:-$HOME/workspace/tools/android/johal-debug.keystore}"
 if [ ! -f "$KS" ]; then
