@@ -338,6 +338,10 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onSizeChanged(int W, int H, int oldW, int oldH) {
         super.onSizeChanged(W, H, oldW, oldH);
+        try { sizeChanged(W, H, oldW, oldH); }
+        catch (Throwable e) { Diag.log("WelcomeAnim size failed (OOM?): " + e); }
+    }
+    private void sizeChanged(int W, int H, int oldW, int oldH) {
         if (W <= 0 || H <= 0) return;
         if (W == oldW && H == oldH && groundBmp != null) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
@@ -445,6 +449,13 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override public void draw(Canvas c) {
         if (finished) return;
+        try { drawInner(c); }
+        catch (Throwable e) { // v1.6.20: never sit pitch black on a draw failure
+            Diag.log("WelcomeAnim draw failed: " + e);
+            finish("draw-failed");
+        }
+    }
+    private void drawInner(Canvas c) {
         int W = getWidth(), H = getHeight();
         if (W <= 0 || H <= 0) return;
         long wall = SystemClock.elapsedRealtime();

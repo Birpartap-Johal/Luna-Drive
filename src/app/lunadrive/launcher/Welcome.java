@@ -687,10 +687,12 @@ final class Welcome {
             synchronized (this) { b = preparedBed; preparedBed = null; }
             if (b == null) b = MediaPlayer.create(c, R.raw.music_bed);
             if (b == null) return;
-            // Seamless instrumental loop asset (no singer): looping
-            // is the safety net for the longer Current intro; the
-            // fade timeline + watchdog always stop it.
-            b.setLooping(true);
+            // v1.6.20 (Johal: loop doesn't sound good): NO loop.
+            // The bed is one straight instrumental clip of his
+            // song (0-23s, before the first vocal ~25s), longer
+            // than every style's fade timeline; it fades out and
+            // stops, never repeats.
+            b.setLooping(false);
             b.setVolume(0f, 0f);
             b.setOnCompletionListener(x -> { x.release(); synchronized (this) { if (bed == x) bed = null; } });
             b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (bed == x) bed = null; } return true; });

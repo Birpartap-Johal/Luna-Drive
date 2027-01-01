@@ -102,6 +102,43 @@ public class HomeActivity extends Activity {
     private long coverBaseAt;
     private boolean animFirstFrameSeen;
     private final Runnable uncoverCheck = () -> decideCover("grace-end");
+    private long animAttachedAt;
+    /** v1.6.20 black-screen watchdog (Johal: pitch black after
+        updating to v1.6.19): the cover/animation must NEVER hold
+        black indefinitely. Every stall path found in audit —
+        animation attached but never drawn (vendor window/compositor
+        after an update install), pending animation waiting on a
+        root that never builds, cover grace re-armed by pause/resume
+        cycles, animation clock frozen — ends here: finish the
+        animation / drop the cover and show the dashboard. Normal
+        intros (Vanish longest, ~13s) are untouched: limits are
+        first-frame 3s, total style duration + 8s, cover-only 9s. */
+    private final Runnable blackWatchdog = new Runnable() {
+        @Override public void run() {
+            main.postDelayed(this, 1000);
+            if (!visible || frame == null) return;
+            long now = SystemClock.elapsedRealtime();
+            if (animRunning()) {
+                long attached = animAttachedAt > 0 ? now - animAttachedAt : 0;
+                int style = Logic.introStyle(Store.prefs(HomeActivity.this)
+                        .getInt("intro style", Logic.INTRO_CURRENT));
+                long cap = Logic.introSettledMs(style) + 10000;
+                if ((!animFirstFrameSeen && attached > 3000) || attached > cap) {
+                    Diag.log("Black watchdog: finishing stalled animation attached="
+                            + attached + "ms firstFrame=" + animFirstFrameSeen);
+                    welcomeAnim.finish("black-watchdog");
+                }
+                return;
+            }
+            if (coverHeld && resumeAt > 0 && now - resumeAt > 9000) {
+                Diag.log("Black watchdog: dropping held cover, pending="
+                        + Welcome.hasPendingAnim() + " root=" + (root != null));
+                Welcome.consumePendingAnim();
+                if (root == null && frame.getWidth() > 0) fit();
+                removeCover();
+            }
+        }
+    };
     private android.graphics.Bitmap hero;
     private boolean movingShown;
     private long stillSince;
@@ -136,6 +173,8 @@ public class HomeActivity extends Activity {
         frame.addView(cover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(frame); // dark first frame before any init (v1.6.5 white-screen guard)
+        resumeAt = SystemClock.elapsedRealtime();
+        main.postDelayed(blackWatchdog, 1000); // v1.6.20: black can never persist
         bold = font("barlow_semibold.ttf", "sans-serif-medium");
         medium = font("barlow_medium.ttf", "sans-serif-medium");
         figures = font("barlow_semicondensed.ttf", "sans-serif-condensed");
@@ -149,13 +188,19 @@ public class HomeActivity extends Activity {
         migrateV124();
         migrateV127();
         Welcome.migrate(this);
-        media = new Media(this, this::showMedia);
-        if (TwBt.used()) TwBt.get(this); // Open the Topway BT channel early.
-        fuel = Fuel.saved(this);
-        fuelLog = Fuel.installed(this);
-        weather = Weather.saved(this);
-        DriveService.log(this);
-        Auto.listen(this);
+        // v1.6.20: an init failure after the dark first frame used
+        // to crash-loop on pitch black. Each block is guarded; the
+        // dashboard + watchdog still come up.
+        try { media = new Media(this, this::showMedia); }
+        catch (Throwable e) { Diag.log("init media failed: " + e); }
+        try { if (TwBt.used()) TwBt.get(this); } catch (Throwable e) { Diag.log("init TwBt failed: " + e); }
+        try {
+            fuel = Fuel.saved(this);
+            fuelLog = Fuel.installed(this);
+            weather = Weather.saved(this);
+            DriveService.log(this);
+            Auto.listen(this);
+        } catch (Throwable e) { Diag.log("init services failed: " + e); }
         // Newer Android draws apps behind its own bars; keep clear of them.
         frame.setOnApplyWindowInsetsListener((v, i) -> {
             // Top status bar hidden fullscreen (Johal, 30 Dec 2026); the
@@ -396,6 +441,7 @@ public class HomeActivity extends Activity {
         welcomeAnim.glideStart = () -> frame.post(this::removeCover);
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
         holdCover();
+        animAttachedAt = SystemClock.elapsedRealtime();
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
         Welcome.trace("anim-attached");
@@ -504,7 +550,8 @@ public class HomeActivity extends Activity {
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
         DriveService.start(this);
         DriveService.onChange = () -> { if (!animRunning()) showCar(); };
-        media.start();
+        if (media == null) { try { media = new Media(this, this::showMedia); } catch (Throwable e) { Diag.log("media retry failed: " + e); } }
+        if (media != null) media.start();
         // Stuck mute/focus reconciliation: if Luna is not
         // deliberately muted but the stream is, phone music
         // plays silently until the Bluetooth app is opened.
@@ -514,7 +561,7 @@ public class HomeActivity extends Activity {
             getSystemService(AudioManager.class).abandonAudioFocus(focus);
             Diag.log("Resume: cleared stuck muted state");
         }
-        MediaController cur = media.allowed ? media.current() : null;
+        MediaController cur = media != null && media.allowed ? media.current() : null;
         if (cur != null && Media.playing(cur)
                 && "com.tw.bt".equals(cur.getPackageName()) && TwBt.used())
             TwBt.get(this).selectSource();
@@ -592,7 +639,7 @@ public class HomeActivity extends Activity {
         Welcome.paused(this);
         DriveService.onChange = Auto.onChange = null;
         main.removeCallbacks(everySecond);
-        media.stop();
+        if (media != null) media.stop();
         super.onPause();
     }
 

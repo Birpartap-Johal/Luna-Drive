@@ -655,8 +655,8 @@ final class Logic {
         Current video intro 1.4s S + 7s video + 1.8s glide =
         10.2s; Original 4.45s (fade 8.45s, total ~10.65s — the
         normal length); Vanish appearance ends 12.7s. The bed asset
-        is a seamless-crossfade instrumental loop (no singer),
-        player looping as a safety net, hard-stopped by finish. */
+        is one straight instrumental clip (0-23s of his song, no
+        singer, NO loop — Johal v1.6.20), faded/stopped by finish. */
     static long introSettledMs(int style) {
         switch (introStyle(style)) {
             case INTRO_VANISH: return 12700;
