@@ -123,6 +123,20 @@ public class HomeActivity extends Activity {
                 int style = Logic.introStyle(Store.prefs(HomeActivity.this)
                         .getInt("intro style", Logic.INTRO_CURRENT));
                 long cap = Logic.introSettledMs(style) + 10000;
+                if (!animFirstFrameSeen && attached > 1000 && attached <= 3000) {
+                    // v1.6.22: black intro, sound only (Johal, all styles).
+                    // The opaque cover was being re-held OVER the running
+                    // animation (decideCover/build/onPause re-added it and
+                    // bringToFront is not honoured reliably on the vendor
+                    // compositor once a TextureView child exists), so the
+                    // S logo/video drew underneath pitch black while the
+                    // independent audio timers played. Cover now never
+                    // coexists with a running animation; force it off and
+                    // repaint before ever giving up on the intro.
+                    removeCover();
+                    welcomeAnim.bringToFront();
+                    welcomeAnim.invalidate();
+                }
                 if ((!animFirstFrameSeen && attached > 3000) || attached > cap) {
                     Diag.log("Black watchdog: finishing stalled animation attached="
                             + attached + "ms firstFrame=" + animFirstFrameSeen);
@@ -258,7 +272,7 @@ public class HomeActivity extends Activity {
             // once gliding it must NEVER come back — a re-hold
             // mid-glide blanked the dashboard blue/black while
             // the car travelled (Johal video f58ab, v1.6.8).
-            if (welcomeAnim.glideStarted()) removeCover(); else holdCover();
+            removeCover(); // v1.6.22: animation ground is opaque; cover over it = black intro
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
@@ -287,7 +301,7 @@ public class HomeActivity extends Activity {
 
     private void holdCover() {
         if (frame == null || cover == null) return;
-        if (animRunning() && welcomeAnim.glideStarted()) { removeCover(); return; }
+        if (animRunning()) { removeCover(); return; } // v1.6.22 never cover a running intro
         if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
         if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
@@ -440,10 +454,13 @@ public class HomeActivity extends Activity {
         };
         welcomeAnim.glideStart = () -> frame.post(this::removeCover);
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
-        holdCover();
         animAttachedAt = SystemClock.elapsedRealtime();
+        welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
+        removeCover(); // opaque animation ground replaces cover (v1.6.22 black-intro fix)
+        welcomeAnim.invalidate();
+        frame.post(() -> { if (welcomeAnim != null) { removeCover(); welcomeAnim.bringToFront(); welcomeAnim.invalidate(); } });
         Welcome.trace("anim-attached");
     }
 
@@ -595,7 +612,7 @@ public class HomeActivity extends Activity {
             else {
                 // Cover only until the animation's first frame: a
                 // pause before that frame must not uncover home.
-                holdCover(); // under opaque ground until glideStart removes it
+                removeCover(); // v1.6.22 cover must never sit over intro
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
                 welcomeAnim.resumeVideo();
@@ -634,7 +651,7 @@ public class HomeActivity extends Activity {
         // Always when animation is on: the screen-off arm may not be
         // recorded yet at pause time, and guessing wrong is exactly
         // the home flash. Resume decides synchronously.
-        if ((!animRunning() || !animFirstFrameSeen) && Logic.holdCover(true, false,
+        if (!animRunning() && Logic.holdCover(true, false,
                 true, Welcome.armed(this), false)) holdCover();
         Welcome.paused(this);
         DriveService.onChange = Auto.onChange = null;
@@ -977,7 +994,7 @@ public class HomeActivity extends Activity {
 
         if (oldRoot != null && oldRoot.getParent() == frame) frame.removeView(oldRoot);
         frame.addView(root, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (coverHeld && cover != null) {
+        if (coverHeld && cover != null && welcomeAnim == null) {
             if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
             frame.addView(cover, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -991,9 +1008,12 @@ public class HomeActivity extends Activity {
             welcomeAnim.setHomeBox(carHomeBox()); // landing follows resize/rebuild
             if (welcomeAnim.getParent() != null)
                 ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
+            welcomeAnim.setElevation(24f);
             frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             welcomeAnim.bringToFront();
+            removeCover();
+            welcomeAnim.invalidate();
         }
         gauge.driving(movingNow(DriveService.trip.mode == Logic.Trip.DRIVE, DriveService.kmh), false);
         // Pre-built under the animation: no refresh stall mid-glide.

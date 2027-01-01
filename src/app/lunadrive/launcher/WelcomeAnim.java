@@ -170,10 +170,13 @@ final class WelcomeAnim extends FrameLayout {
         this.style = Logic.introStyle(style);
         this.done = done;
         setClickable(true);
+        setWillNotDraw(false); // FrameLayout defaults willNotDraw; logo/overlay must draw
+        setElevation(24f);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             videoView = new TextureView(c);
-            videoView.setOpaque(true);
-            videoView.setAlpha(0f); // VISIBLE so its surface exists to prepare during the S logo
+            videoView.setOpaque(false); // opaque TextureView composites black over S logo on vendor GPU
+            videoView.setAlpha(0f);
+            // stays VISIBLE (alpha 0) so its surface exists to prepare during S logo
             addView(videoView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { prepareVideo(st); }
@@ -272,6 +275,8 @@ final class WelcomeAnim extends FrameLayout {
             driving = true;
             Choreographer.getInstance().postFrameCallback(frameCb);
         }
+        invalidate();
+        post(this::invalidate);
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -496,8 +501,9 @@ final class WelcomeAnim extends FrameLayout {
                 videoView.setTranslationY(bcy - centreBox.centerY());
             }
             videoView.setAlpha(Math.max(0f, Math.min(1f, va)));
-            videoView.draw(c); // video first, overlay (glide car) over it
+            videoView.draw(c); // record video layer first, overlay over it
         }
+        if (!videoUnder && videoView != null) videoView.setAlpha(0f);
         drawOverlay(c, t, videoUnder, wall);
     }
 
