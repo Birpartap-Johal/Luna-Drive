@@ -121,7 +121,7 @@ public class HomeActivity extends Activity {
             if (animRunning()) {
                 long attached = animAttachedAt > 0 ? now - animAttachedAt : 0;
                 long cap = welcomeAnim.durMs() + 8000; // live duration incl. capped late-video shift
-                if (!animFirstFrameSeen && attached > 1000 && attached <= 3000) {
+                if (!animFirstFrameSeen && attached > 1000 && attached <= 6000) {
                     // v1.6.22: black intro, sound only (Johal, all styles).
                     // The opaque cover was being re-held OVER the running
                     // animation (decideCover/build/onPause re-added it and
@@ -131,11 +131,19 @@ public class HomeActivity extends Activity {
                     // independent audio timers played. Cover now never
                     // coexists with a running animation; force it off and
                     // repaint before ever giving up on the intro.
-                    removeCover();
+                    // Revive, never just kill: a wake detach/rebuild
+                    // can leave the view unparented or unlaid-out
+                    // while audio plays (Johal v1.6.32).
+                    if (welcomeAnim.getParent() == null)
+                        frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    welcomeAnim.setVisibility(View.VISIBLE);
                     welcomeAnim.bringToFront();
+                    welcomeAnim.requestLayout();
                     welcomeAnim.invalidate();
+                    if (attached > 2500) removeCover();
                 }
-                if ((!animFirstFrameSeen && attached > 3000) || attached > cap) {
+                if ((!animFirstFrameSeen && attached > 6000) || attached > cap) {
                     Diag.log("Black watchdog: finishing stalled animation attached="
                             + attached + "ms firstFrame=" + animFirstFrameSeen);
                     welcomeAnim.finish("black-watchdog");
@@ -442,9 +450,12 @@ public class HomeActivity extends Activity {
         closeSheet();
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
         Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
+        final WelcomeAnim[] self = new WelcomeAnim[1];
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
                 pal.floorColour(), pal.floorMode(), pal.glowColour(), carHomeBox(), Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT)),
-                () -> { Welcome.animFinished(welcomeAnim == null ? "" : welcomeAnim.finishReason); hideWelcomeAnim(); });
+                () -> { Welcome.animFinished(self[0] == null ? "" : self[0].finishReason);
+                        if (welcomeAnim == self[0]) hideWelcomeAnim(); });
+        self[0] = welcomeAnim;
         // Sound follows the picture (Johal, v1.2.5): chime on the
         // first drawn frame (logo there), voice as the car fades in.
         // The dark cover stays UNDER the animation until that first
@@ -460,6 +471,9 @@ public class HomeActivity extends Activity {
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
             Welcome.carShown();
+        };
+        welcomeAnim.drawn = () -> {
+            if (!animFirstFrameSeen) { animFirstFrameSeen = true; removeCover(); }
         };
         welcomeAnim.glideStart = () -> frame.post(this::removeCover);
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
@@ -620,9 +634,14 @@ public class HomeActivity extends Activity {
             if (animPausedAt > 0 && SystemClock.elapsedRealtime() - animPausedAt > 45000)
                 welcomeAnim.finish("pause-expired");
             else {
-                // Cover only until the animation's first frame: a
-                // pause before that frame must not uncover home.
-                if (animFirstFrameSeen) removeCover(); else holdCover(); // under, never over
+                // Cover until the animation redraws after this
+                // wake: firstFrameSeen from before the sleep let
+                // the purple root show through a dead animation
+                // (Johal v1.6.32). Watchdog base resets too, so a
+                // long sleep cannot cap-kill the kept intro.
+                animFirstFrameSeen = false;
+                animAttachedAt = SystemClock.elapsedRealtime();
+                holdCover(); // under, never over
                 if (gauge != null) gauge.hideCar(true);
                 welcomeAnim.bringToFront();
                 welcomeAnim.resumeVideo();
@@ -649,6 +668,7 @@ public class HomeActivity extends Activity {
         // the gap), or expires quietly after a long absence. A
         // pause before it was seen still re-arms a fresh greeting.
         if (welcomeAnim != null && !welcomeAnim.isFinished()) {
+            animFirstFrameSeen = false; // wake must redraw before uncovering
             if (welcomeAnim.shownMs() < 700) {
                 Welcome.requestAnim();
                 welcomeAnim.finish("pause-early");
@@ -1021,11 +1041,17 @@ public class HomeActivity extends Activity {
             // only car on screen until it lands (Johal, 30 Dec 2026).
             gauge.hideCar(true);
             welcomeAnim.setHomeBox(carHomeBox()); // landing follows resize/rebuild
-            if (welcomeAnim.getParent() != null)
-                ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
+            // NEVER remove/re-add a running animation here: the
+            // detach recycled its bitmaps and stopped frame
+            // decode, leaving a transparent intro on wake
+            // (Johal v1.6.32). It is already a frame child.
+            if (welcomeAnim.getParent() != frame) {
+                if (welcomeAnim.getParent() != null)
+                    ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
+                frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
             welcomeAnim.setElevation(24f);
-            frame.addView(welcomeAnim, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             welcomeAnim.bringToFront();
             if (animFirstFrameSeen) removeCover(); else holdCover();
             welcomeAnim.invalidate();

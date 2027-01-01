@@ -153,6 +153,7 @@ final class WelcomeAnim extends FrameLayout {
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
     Runnable firstFrame, carIn, glideStart, landed, settled;
+    Runnable drawn; // every successful draw (wake cover lift, v1.6.33)
     private boolean settledFired;
     long durMs() { return durT(); } // frame timeline never shifts (watchdog cap)
     private boolean landedFired;
@@ -212,7 +213,13 @@ final class WelcomeAnim extends FrameLayout {
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
             setupFrames(); // decode frames + prepare audio during the S logo
         }
-        if (style == Logic.INTRO_VANISH) {
+        if (style == Logic.INTRO_VANISH) startAppearDecode();
+    }
+    private boolean appearDecodeStarted;
+    private void startAppearDecode() {
+        if (appearDecodeStarted) return;
+        appearDecodeStarted = true;
+        {
             // Pre-decode appearance frames during the 9s
             // disappearance video so reappearance never pays a
             // decode stall. Scaled to ~448px wide (home box size).
@@ -246,6 +253,7 @@ final class WelcomeAnim extends FrameLayout {
         return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
     private void setupFrames() {
+        seqStop = false;
         seqHq = IntroPack.ready(getContext(), style);
         if (seqHq) seqFps = IntroPack.HQ_FPS;
         Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x800/24fps exact" : "bundled 896x504/15fps"));
@@ -289,6 +297,8 @@ final class WelcomeAnim extends FrameLayout {
         }
     }
     private void startDecodeThreads() {
+        if (finished) return;
+        seqStop = false; // a transient detach must never kill decode for good (v1.6.33)
         final int gen = ++seqGen;
         java.util.Arrays.fill(seqTag, -1);
         final String dir = IntroPack.dirName(style);
@@ -399,9 +409,24 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (!finished && !driving) {
-            driving = true;
-            Choreographer.getInstance().postFrameCallback(frameCb);
+        if (!finished) {
+            // Revive after a transient detach (build() re-add,
+            // window sleep on wake): decode/audio/bitmaps must
+            // come back, or the intro draws transparent/black
+            // while music plays (Johal v1.6.32 wake video).
+            seqStop = false;
+            if (style == Logic.INTRO_VANISH && appearFrames == null) {
+                appearDecodeStarted = false; startAppearDecode();
+            }
+            if (getWidth() > 0 && getHeight() > 0
+                    && (groundBmp == null || chromeS == null)) {
+                try { sizeChanged(getWidth(), getHeight(), 0, 0); }
+                catch (Throwable e) { Diag.log("WelcomeAnim revive size failed: " + e); }
+            }
+            if (!driving) {
+                driving = true;
+                Choreographer.getInstance().postFrameCallback(frameCb);
+            }
         }
         invalidate();
         post(this::invalidate);
@@ -409,6 +434,17 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         driving = false;
+        Choreographer.getInstance().removeFrameCallback(frameCb);
+        if (!finished) {
+            // Transient detach (dashboard rebuild re-adding this
+            // view, vendor window sleep): keep bitmaps, frame
+            // decode and video audio alive. v1.6.31 recycled
+            // everything here, so a wake rebuild left a dead,
+            // transparent animation over the purple root while
+            // the music played and home appeared ~0.5s later.
+            super.onDetachedFromWindow();
+            return;
+        }
         releaseVideo();
         // Recycle everything this animation owns (v1.6.31):
         // retained 1280x800 ring/ground/plate bitmaps starved
@@ -422,7 +458,7 @@ final class WelcomeAnim extends FrameLayout {
         if (groundBmp != null) { groundBmp.recycle(); groundBmp = null; }
         if (plateBmp != null) { plateBmp.recycle(); plateBmp = null; }
         if (chromeS != null) { chromeS.recycle(); chromeS = null; }
-        if (glowBmp != null) { glowBmp.recycle(); glowBmp = null; }
+        if (glowBmp != null && !glowBmp.isRecycled()) { glowBmp.recycle(); glowBmp = null; }
         if (wipeBmp != null) { wipeBmp.recycle(); wipeBmp = null; }
         if (shineFrames != null) {
             for (Bitmap f : shineFrames) if (f != null) f.recycle();
@@ -557,7 +593,7 @@ final class WelcomeAnim extends FrameLayout {
             // radial gradient pre-rendered once, theme-tinted.
             int gw = Math.round(lw * 2.3f), gh = Math.round(lh * 2.3f);
             glowBmp = Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888);
-            if (glowBmp != null) {
+            if (glowBmp != null && !glowBmp.isRecycled()) {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             int gc = glowColour & 0x00FFFFFF;
             glowPaint.setShader(new RadialGradient(gw / 2f, gh / 2f, gw / 2f,
@@ -598,8 +634,17 @@ final class WelcomeAnim extends FrameLayout {
             if (firstFrameWall < 0) firstFrameWall = wall;
             long t = clock.frame(wall);
             effT = t;
+            if (groundBmp == null || chromeS == null) {
+                try { sizeChanged(W, H, 0, 0); }
+                catch (Throwable e) { Diag.log("WelcomeAnim draw revive failed: " + e); }
+            }
             boolean videoUnder = drawFrames(c, t, W, H);
             if (!finished) drawOverlay(c, t, videoUnder, wall);
+            if (!finished && !firstFired) {
+                firstFired = true;
+                if (firstFrame != null) firstFrame.run();
+            }
+            if (!finished && drawn != null) drawn.run();
         } catch (Throwable e) { // v1.6.20: never sit pitch black on a draw failure
             Diag.log("WelcomeAnim draw failed: " + e);
             finish("draw-failed");
@@ -652,7 +697,7 @@ final class WelcomeAnim extends FrameLayout {
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
-            if (style == Logic.INTRO_VANISH && plateBmp != null) {
+            if (style == Logic.INTRO_VANISH && plateBmp != null && !plateBmp.isRecycled()) {
                 float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                         * (1 - ease(seg(t, outStart, outEnd)));
                 bmpPaint.setAlpha(Math.round(255 * pa));
@@ -680,7 +725,7 @@ final class WelcomeAnim extends FrameLayout {
         if (frame == null || frame.isRecycled()) {
             // First frames still decoding: mist/end plate, never
             // pitch black (Johal v1.6.30 Vanish wake).
-            if (plateBmp != null) {
+            if (plateBmp != null && !plateBmp.isRecycled()) {
                 float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                         * (1 - ease(seg(t, outStart, outEnd)));
                 bmpPaint.setAlpha(Math.round(255 * pa));
@@ -739,7 +784,7 @@ final class WelcomeAnim extends FrameLayout {
                 ? (plateBmp != null && t >= VIDEO_START ? 0 // mist plate owns ground; black over it = black gap
                         : Math.round(255 * (1 - ease(seg(t, vt(VANISH_BG_OUT_START), vt(VANISH_BG_OUT_END))))))
                 : Math.round(255 * (1 - ease(seg(t, glideStartT(), glideStartT() + 350))));
-        if (!videoUnder && groundAlpha > 0 && groundBmp != null) {
+        if (!videoUnder && groundAlpha > 0 && groundBmp != null && !groundBmp.isRecycled()) {
             bmpPaint.setAlpha(groundAlpha);
             c.drawBitmap(groundBmp, 0, 0, bmpPaint);
             bmpPaint.setAlpha(255);
@@ -748,7 +793,7 @@ final class WelcomeAnim extends FrameLayout {
         // Magic centre (v1.5.0): Johal's composite plate emerges
         // from black — background a hair first (dim plate), then
         // full brightening as car fades in; crossfades out on glide.
-        if (!videoUnder && plateBmp != null && style != Logic.INTRO_VANISH) { // Vanish plate drawn under video above
+        if (!videoUnder && plateBmp != null && !plateBmp.isRecycled() && style != Logic.INTRO_VANISH) { // Vanish plate drawn under video above
             float pa = style == Logic.INTRO_VANISH
                     ? ease(seg(t, VIDEO_START, VIDEO_START + 250)) * (1 - ease(seg(t, vt(VANISH_BG_OUT_START), vt(VANISH_BG_OUT_END))))
                     : ease(seg(t, CAR_IN_START, CAR_IN_END))
@@ -776,8 +821,8 @@ final class WelcomeAnim extends FrameLayout {
         // the car fades in.
         float logoAlpha = Math.min(ease(seg(t, 0, LOGO_IN_END)),
                 1 - ease(seg(t, LOGO_OUT_START, LOGO_OUT_END)));
-        if (logoAlpha > 0.01f && chromeS != null) {
-            if (glowBmp != null) {
+        if (logoAlpha > 0.01f && chromeS != null && !chromeS.isRecycled()) {
+            if (glowBmp != null && !glowBmp.isRecycled()) {
                 float bloom = 0.82f + 0.18f * ease(seg(t, 0, 750));
                 float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
                 float cx = logoBox.centerX(), cy = logoBox.centerY();
@@ -878,7 +923,7 @@ final class WelcomeAnim extends FrameLayout {
         // sweeping right-to-left over the car panel as the shadow
         // settles — intentional, subtle, replaces the landing
         // flash. Peak alpha low; gone before handoff completes.
-        if (wipeBmp != null && homeBox != null && t >= reflStartT() && t < dur) {
+        if (wipeBmp != null && !wipeBmp.isRecycled() && homeBox != null && t >= reflStartT() && t < dur) {
             float k = seg(t, reflStartT(), dur);
             float bandW = homeBox.width() * 0.85f;
             float cx = lerp(homeBox.right + bandW / 2, homeBox.left - bandW / 2, ease(k));
