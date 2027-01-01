@@ -25,13 +25,18 @@ base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
 base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4
 base64 -d assets-b64/vanish_end.jpg.b64 > res/drawable-nodpi/vanish_end.jpg
-rm -rf assets/vanish_appear; mkdir -p assets/vanish_appear
-base64 -d assets-b64/vanish_appear.zip.b64 > build-appear.zip
-python3 -m zipfile -e build-appear.zip assets/vanish_appear
-rm -f build-appear.zip
-# Intro videos are real MP4s in res/raw (H.264 + muxed audio,
-# v1.6.26) played in a TextureView child; no frame assets.
-rm -rf assets/intro_current assets/intro_vanish assets/intro_current.webp assets/intro_vanish.webp
+for a in vanish_appear intro_current intro_vanish; do
+  rm -rf "assets/$a"; mkdir -p "assets/$a"
+  base64 -d "assets-b64/$a.zip.b64" > "build-$a.zip"
+  python3 -m zipfile -e "build-$a.zip" "assets/$a"
+  rm -f "build-$a.zip"
+done
+# v1.6.27: intro videos are individual WebP frame sequences in
+# assets/ drawn on canvas (every video-surface path failed on
+# the Topway unit); welcome_video/vanish_disappear raw files
+# now hold the videos' MP3 audio only (names kept for ID
+# stability). welcome_plate/welcome_bg are unused tiny
+# placeholders kept for resource-ID stability.
 base64 -d docs/home-mockup.jpg.b64         > docs/home-mockup.jpg
 rm -rf build; mkdir -p build/classes build/gen
 sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.xml > build/AndroidManifest.xml
