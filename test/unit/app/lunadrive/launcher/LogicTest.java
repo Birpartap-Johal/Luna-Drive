@@ -478,14 +478,14 @@ public class LogicTest {
         // Proven cycle, duration unknown (-2): greets at once.
         assertFalse(Logic.greetSuppressed(61000, 60000, false, -2));
         assertFalse(Logic.greetSuppressed(L + 2000, L, false, -2));
-        // Duplicate, no cycle evidence: suppressed 15 min.
-        assertTrue(Logic.greetSuppressed(90000, 60000, true));
-        assertTrue(Logic.greetSuppressed(90000, 60000, false, -1));
-        assertTrue(Logic.greetSuppressed(L + 240000, L, false, -1));
-        assertFalse(Logic.greetSuppressed(L + 960000, L, false, -1));
-        // Stale arm predating greet: same start.
-        assertTrue(Logic.greetSuppressed(420000, 60000, false, 370000));
-        assertFalse(Logic.greetSuppressed(960000, 60000, false, 910000));
+        // v1.6.38: no-cycle-evidence suppression removed
+        // (Last wake screenshot case). Only live-claim window.
+        assertTrue(Logic.greetSuppressed(90000, 60000, true)); // boot same start
+        assertFalse(Logic.greetSuppressed(90000, 60000, false, -1)); // screenshot case greets
+        assertTrue(Logic.greetSuppressed(63000, 60000, false, -1)); // same-wake duplicate
+        assertFalse(Logic.greetSuppressed(66000, 60000, false, -1));
+        assertFalse(Logic.greetSuppressed(L + 240000, L, false, -1));
+        assertFalse(Logic.greetSuppressed(420000, 60000, false, 370000)); // stale arm greets
         // Reboot / first greet.
         assertFalse(Logic.greetSuppressed(5000, 60000, true));
         assertFalse(Logic.greetSuppressed(900000, -1, true));

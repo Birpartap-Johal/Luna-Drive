@@ -620,17 +620,17 @@ final class Logic {
         AUDIO_MAX_MS (watchdog) so the longer music cannot
         suppress a genuine short stop. */
     static final long INTRO_DONE_MS = 14000;
-    /** Minimal duplicate protection only (v1.6.36, Johal:
-        guard feature removed completely). A genuine recorded
-        screen-off/on cycle ALWAYS greets — instant off/on
-        included, even during the intro/music tail. Only a
-        duplicate trigger with no cycle evidence (boot /
-        SCREEN_ON / resume broadcasts for the same wake, away
-        unknown) or a stale arm predating the last greet is
-        suppressed, for 15 min. awayMs == -2 = proven cycle
-        (a later SCREEN_ON; that broadcast only fires on an
-        off->on transition), duration unknown: greets.
-        Elapsed-clock reset (reboot, now < last) greets. */
+    /** Live-claim duplicate window only (v1.6.38, Johal:
+        Last wake proved the 15-min no-cycle-evidence
+        suppression was eating genuine wakes whose screen-off
+        was never recorded). Any wake trigger greets without
+        cycle evidence; only a duplicate arriving within this
+        window of the intro starting (same wake, several
+        paths) is suppressed. A genuine recorded cycle or
+        proven cycle (-2) greets even inside the window.
+        Boot triggers keep the long same-start suppression:
+        BOOT_COMPLETED is never a screen-on. */
+    static final long DUP_CLAIM_MS = 5000;
     static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
         return greetSuppressed(now, last, bootTrigger, -1);
     }
@@ -638,14 +638,9 @@ final class Logic {
         if (last < 0 || now < last) return false;
         long since = now - last;
         if (awayMs == -2) return false;
-        if (awayMs >= 0) {
-            // Recorded off that began after the last greet is a
-            // genuine cycle, however short. An arm predating
-            // the greet is the same start (stale).
-            if (now - awayMs > last) return false;
-            return since < 900000;
-        }
-        return since < 900000;
+        if (awayMs >= 0 && now - awayMs > last) return false;
+        if (bootTrigger) return since < 900000;
+        return since < DUP_CLAIM_MS;
     }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */

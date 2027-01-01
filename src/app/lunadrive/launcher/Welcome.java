@@ -602,7 +602,7 @@ final class Welcome {
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
-            decision(c.getApplicationContext(), "Suppressed: duplicate trigger, no off/on cycle evidence — " + why);
+            decision(c.getApplicationContext(), "Suppressed: duplicate trigger within live-claim window - " + why);
             Diag.log("Welcome suppressed (duplicate, no cycle"
                     + ", greeted " + ((now - last) / 1000)
                     + "s ago, away=" + (awayMs == -2 ? "genuine-unknown" : awayMs < 0 ? "none" : (awayMs / 1000) + "s")
@@ -617,7 +617,7 @@ final class Welcome {
         // a still-fading music tail instead of being eaten by it;
         // beginAudio hard-stops the old greeting.
         Audio live = audio;
-        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS
+        if (live != null && !live.finished && now - lastGreetClaimAt < Logic.DUP_CLAIM_MS
                 && awayMs == -1) {
             markDecided();
             decision(c.getApplicationContext(), "Suppressed: intro audio already live — " + why);
