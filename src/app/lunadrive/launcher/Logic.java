@@ -596,6 +596,15 @@ final class Logic {
     static int effectiveWelcomeSound(int saved, int voiceChoice) {
         return voiceChoice(voiceChoice) == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
     }
+    /** Video chimes/dings (Current/Vanish MP3) are chime, so
+        they play ONLY in effective Chime + Music. Music only
+        and voice Off must be bed (+ voice rules) with no
+        chime anywhere (Johal v1.6.34: chime overlapping the
+        music on long-idle wake despite Music only — the
+        video audio ignored the setting entirely). */
+    static boolean videoChimePlays(int saved, int voiceChoice) {
+        return effectiveWelcomeSound(saved, voiceChoice) == SOUND_CHIME_MUSIC;
+    }
     static boolean welcomeMusicPlays(int voiceChoice) {
         return true; // Off and System both keep the background music
     }
@@ -667,7 +676,11 @@ final class Logic {
             // evidence, an off predating the last greet with a
             // short away (same start), or a short flicker off
             // DURING the intro.
-            if (awayMs == -2) return false;
+            // Weak -2 evidence (missed off) within 60s of the
+            // greet is vendor settling flicker, not a new start
+            // (v1.6.35 double music after long idle): suppress.
+            // A recorded genuine off >=8s still re-greets below.
+            if (awayMs == -2) return since < 60000;
             if (awayMs < 0) return since < 900000
                     || (bootTrigger && last <= 300000 && since < 900000);
             long offAt = now - awayMs;
@@ -698,6 +711,10 @@ final class Logic {
         // of >=20s is genuine whenever it began — turning off
         // during the intro/music tail then waiting 30s was
         // classed as settling because offAt < last+14s.
+        // Stale arm predating the greet is the same start for
+        // 15min (v1.6.35: was only 5min via the since<300000
+        // rule, so a delayed duplicate at 6-15min re-greeted).
+        if (awayMs >= 0 && now - awayMs <= last && since < 900000) return true;
         boolean genuineRearm = (awayMs >= 20000 && now - awayMs > last)
                 || (awayMs >= 3000
                 && now - awayMs >= last + INTRO_DONE_MS

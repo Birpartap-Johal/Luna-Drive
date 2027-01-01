@@ -263,6 +263,14 @@ final class WelcomeAnim extends FrameLayout {
         // during the logo, started by the draw timeline at
         // VIDEO_START. Raw names kept from the MP4 era for
         // resource-ID stability; content is MP3.
+        // v1.6.35: these ARE chime — prepare only in effective
+        // Chime + Music. Music only / voice Off previously got
+        // them unconditionally, overlapping the music bed.
+        if (!Logic.videoChimePlays(Welcome.soundChoice(getContext()),
+                Welcome.choice(getContext()))) {
+            Diag.log("WelcomeAnim video audio skipped (Music only / voice Off)");
+            return;
+        }
         new Thread(() -> {
             try {
                 MediaPlayer mp = MediaPlayer.create(getContext(),
@@ -386,7 +394,10 @@ final class WelcomeAnim extends FrameLayout {
         Called every frame until started. */
     private void maybeStartSeqAudio(long t) {
         if (seqAudioStarted || t < VIDEO_START || t > VIDEO_START + videoDur()) return;
-        if (Store.prefs(getContext()).getBoolean("muted", false)) { seqAudioStarted = true; return; }
+        if (Store.prefs(getContext()).getBoolean("muted", false)
+                || Welcome.effectiveSound(getContext()) != Logic.SOUND_CHIME_MUSIC) {
+            seqAudioStarted = true; return;
+        }
         MediaPlayer mp;
         synchronized (this) { mp = seqAudioReady ? seqAudio : null; }
         if (mp == null) return; // retry next frame; picture never waits

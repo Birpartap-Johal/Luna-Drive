@@ -439,6 +439,13 @@ public class LogicTest {
         assertEquals(Logic.VOICE_SYSTEM, Logic.voiceChoice(99));
         assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_OFF));
         assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_SYSTEM));
+        // v1.6.35: video chimes/dings are chime — only effective
+        // Chime + Music plays them. Music only and voice Off:
+        // zero chime anywhere (Johal long-idle overlap).
+        assertTrue(Logic.videoChimePlays(0, Logic.VOICE_SYSTEM));
+        assertFalse(Logic.videoChimePlays(1, Logic.VOICE_SYSTEM));
+        assertFalse(Logic.videoChimePlays(0, Logic.VOICE_OFF));
+        assertFalse(Logic.videoChimePlays(1, Logic.VOICE_OFF));
         // Voice starts when the Swift appears (v1.6.30): Original
         // car fade-in 1.4s; Current/Vanish 1.4 logo + 2.8 video.
         assertEquals(1400, Logic.introVoiceAtMs(Logic.INTRO_ORIGINAL));
@@ -528,10 +535,23 @@ public class LogicTest {
         assertFalse(Logic.greetSuppressed(73000, 60000, false, 8000, false, 3));
         // Short flicker during intro still suppressed guard-off.
         assertTrue(Logic.greetSuppressed(68000, 60000, false, 3000, false, 3));
-        // Proven genuine cycle, off duration unknown (-2):
-        // greets guard-off, still suppressed guard-on.
-        assertFalse(Logic.greetSuppressed(90000, 60000, false, -2, false, 3));
+        // Proven genuine cycle, off duration unknown (-2).
+        // v1.6.35 double music: weak -2 evidence within 60s of
+        // the greet is settling flicker (missed off), suppressed
+        // even guard-off; after 60s it greets guard-off, and
+        // guard-on still suppresses inside its window. A
+        // recorded genuine off >=8s (above) is unaffected.
+        assertTrue(Logic.greetSuppressed(90000, 60000, false, -2, false, 3));
+        assertTrue(Logic.greetSuppressed(119000, 60000, false, -2, false, 3));
+        assertFalse(Logic.greetSuppressed(120000, 60000, false, -2, false, 3));
+        assertFalse(Logic.greetSuppressed(L + 120000, L, false, -2, false, 3));
         assertTrue(Logic.greetSuppressed(90000, 60000, false, -2, true, 3));
+        // v1.6.35 stale arm guard-on: arm predating the greet
+        // (off 50s, greet 60s) claiming a long away, duplicate
+        // at 6-15min is the same start; after 15min it greets.
+        assertTrue(Logic.greetSuppressed(420000, 60000, false, 370000, true, 3));
+        assertTrue(Logic.greetSuppressed(900000, 60000, false, 850000, true, 3));
+        assertFalse(Logic.greetSuppressed(960000, 60000, false, 910000, true, 3));
         // Guard-on behaviour unchanged for the 15s stop inside
         // the 3min window (off after intro, away <30s).
         assertTrue(Logic.greetSuppressed(95000, 60000, false, 15000, true, 3));

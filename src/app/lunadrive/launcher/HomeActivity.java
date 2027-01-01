@@ -1666,7 +1666,7 @@ public class HomeActivity extends Activity {
         setting(list, "Welcome sound", voiceChoice == Welcome.OFF
                 ? "Music only — no voice"
                 : "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
-            Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).apply();
+            Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).commit(); // commit: ignition power cut must not revert it (v1.6.35)
             openSettings();
         });
         setting(list, "Welcome voice", "Off: music only · System: voice + music", new String[] {"Off", "System"}[Welcome.choice(this)], this::openVoice);
@@ -1686,13 +1686,13 @@ public class HomeActivity extends Activity {
                 guard ? "Short off/on inside the guard interval does not replay the intro"
                         : "Off: genuine off/on replays; flicker during intro still blocked",
                 guard ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("double intro guard", !guard).apply();
+            Store.prefs(this).edit().putBoolean("double intro guard", !guard).commit();
             openSettings();
         });
         int guardMin = Welcome.guardMinutes(this);
         setting(list, "Guard interval", "Guard window after the intro starts",
                 guardMin + " min", () -> {
-            Store.prefs(this).edit().putInt("guard interval", guardMin % 3 + 1).apply();
+            Store.prefs(this).edit().putInt("guard interval", guardMin % 3 + 1).commit();
             openSettings();
         });
 
@@ -1799,7 +1799,7 @@ public class HomeActivity extends Activity {
     }
 
     private void voice(int choice) {
-        Store.prefs(this).edit().putInt("voice", choice).apply();
+        Store.prefs(this).edit().putInt("voice", choice).commit();
         openSettings();
         if (!muted) Welcome.play(getApplicationContext(), () -> say("This display has no voice installed"));
     }

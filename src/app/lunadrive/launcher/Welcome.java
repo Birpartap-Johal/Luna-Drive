@@ -110,6 +110,11 @@ final class Welcome {
     static int soundChoice(Context c) {
         return Logic.welcomeSound(Store.prefs(c).getInt("welcome sound", Logic.SOUND_CHIME_MUSIC));
     }
+    /** Effective welcome sound incl. voice mode (voice Off
+        forces Music only). Video chimes gate on this too. */
+    static int effectiveSound(Context c) {
+        return Logic.effectiveWelcomeSound(soundChoice(c), choice(c));
+    }
     /** v1.3.0 migration, run before ANY greeting can read prefs
         (boot receiver included): old chime/music/anim switches
         become the Welcome sound toggle; animation always on. */
@@ -965,18 +970,24 @@ final class Welcome {
         void stopNow(String why) {
             MediaPlayer b, ch, v;
             TextToSpeech t;
+            MediaPlayer pb, pc;
             synchronized (this) {
-                if (finished && bed == null && chime == null && voice == null && tts == null) {
-                    if (audio == this) audio = null;
-                    return;
-                }
+                // Always epoch-bump + release prepared players
+                // (v1.6.35): the old early return when finished
+                // with main players null left the epoch live and
+                // pre-prepared bed/chime unreleased, so a stale
+                // generation could still sound (double music).
                 finished = true;
                 epoch++;
                 bedFadeToken++;
                 b = bed; ch = chime; v = voice; t = tts;
+                pb = preparedBed; pc = preparedChime;
                 bed = null; chime = null; voice = null; tts = null;
+                preparedBed = null; preparedChime = null;
                 if (audio == this) audio = null;
             }
+            if (pb != null) try { pb.release(); } catch (RuntimeException ignored) {}
+            if (pc != null) try { pc.release(); } catch (RuntimeException ignored) {}
             Diag.log("Welcome audio gen=" + gen + ": hard stop (" + why + ")");
             if (b != null) { try { b.stop(); } catch (RuntimeException ignored) {} try { b.release(); } catch (RuntimeException ignored) {} }
             if (ch != null) try { ch.release(); } catch (RuntimeException ignored) {}
