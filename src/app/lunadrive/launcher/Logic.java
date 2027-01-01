@@ -694,9 +694,14 @@ final class Logic {
         // for 15min. A recorded genuine cycle (off after the
         // intro, away >=30s, or back on >=3min after the greet)
         // still greets, as does any wake after a long stop.
-        boolean genuineRearm = awayMs >= 3000
+        // v1.6.34 (Johal: off/on after 30s, no intro): a stop
+        // of >=20s is genuine whenever it began — turning off
+        // during the intro/music tail then waiting 30s was
+        // classed as settling because offAt < last+14s.
+        boolean genuineRearm = (awayMs >= 20000 && now - awayMs > last)
+                || (awayMs >= 3000
                 && now - awayMs >= last + INTRO_DONE_MS
-                && (awayMs >= 30000 || since >= guardMs);
+                && (awayMs >= 30000 || since >= guardMs));
         if (genuineRearm) return false;
         if (since < 300000) return true;
         if (awayMs < 0 && since < 900000) return true;

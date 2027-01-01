@@ -543,7 +543,9 @@ final class WelcomeAnim extends FrameLayout {
     private void sizeChanged(int W, int H, int oldW, int oldH) {
         if (W <= 0 || H <= 0) return;
         if (W == oldW && H == oldH && groundBmp != null && !groundBmp.isRecycled()
-                && chromeS != null && !chromeS.isRecycled()) return; // no re-render storm
+                && chromeS != null && !chromeS.isRecycled()
+                && (style == Logic.INTRO_ORIGINAL
+                    || (plateBmp != null && !plateBmp.isRecycled()))) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
                 new int[] {0xFF000000, 0xFF000000}, null, Shader.TileMode.CLAMP));
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
