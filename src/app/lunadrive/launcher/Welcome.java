@@ -939,8 +939,14 @@ final class Welcome {
                 if (finished || tapFaded || !Logic.welcomeMusicPlays(voiceChoice)) return;
                 settledSeen = true; ep = epoch;
             }
-            Diag.log("Welcome audio gen=" + gen + ": car settled, music fade in 4s");
-            scheduleMusicFinish(4000, ep);
+            long fadeIn = 4000;
+            try { MediaPlayer b; synchronized (this) { b = bed; }
+                if (b != null && b.getDuration() > 0)
+                    fadeIn = Math.max(0, Math.min(4000,
+                        b.getDuration() - b.getCurrentPosition() - Logic.MUSIC_FADE_OUT_COS_MS));
+            } catch (RuntimeException ignored) {}
+            Diag.log("Welcome audio gen=" + gen + ": car settled, music fade in " + fadeIn + "ms");
+            scheduleMusicFinish(fadeIn, ep);
             armWatchdog(4000 + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
         }
         /** Start the bed (off-main), fading in to the chime-duck
@@ -973,7 +979,7 @@ final class Welcome {
             // completed mid-fade. Loop the seamless bed so the
             // fade always owns the ending; finish()/watchdog
             // hard-stop it, so it can never play on forever.
-            b.setLooping(true);
+            b.setLooping(false); // v1.6.48 Johal: original straight bed, never restart/stop-play
             b.setVolume(0f, 0f);
             b.setOnCompletionListener(x -> { x.release(); synchronized (this) { if (bed == x) bed = null; } });
             b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (bed == x) bed = null; } return true; });

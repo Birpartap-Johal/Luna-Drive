@@ -180,6 +180,8 @@ final class WelcomeAnim extends FrameLayout {
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
+    private static Bitmap cacheChrome, cacheGlow, cachePlate; private static Bitmap[] cacheShine;
+    private static String cacheKey; private boolean cachedAssets;
     private Bitmap glowBmp;   // pre-rendered soft glow behind badge (v1.2.6)
     private final RectF glowBox = new RectF();
     private Bitmap groundBmp;
@@ -189,7 +191,7 @@ final class WelcomeAnim extends FrameLayout {
         on a software canvas (see class comment): only the logo
         shines, never a rectangle around it. */
     private Bitmap[] shineFrames;
-    private static final int SHINE_FRAMES = 28;
+    private static final int SHINE_FRAMES = 14;
     /** Frame-driven clock: starts at first draw, capped per frame. */
     private final Logic.AnimClock clock = new Logic.AnimClock();
     private boolean finished;
@@ -274,6 +276,7 @@ final class WelcomeAnim extends FrameLayout {
             for (int parity = 0; parity < 2; parity++) {
                 final int par = parity;
                 Thread th = new Thread(() -> {
+                    try { Thread.sleep(4500); } catch (InterruptedException e) { return; }
                     try {
                         BitmapFactory.Options o = new BitmapFactory.Options();
                         o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
@@ -290,7 +293,7 @@ final class WelcomeAnim extends FrameLayout {
                         else Diag.log("WelcomeAnim appear frames incomplete " + ok + "/" + APPEAR_FRAMES + " (cutout fallback)");
                     }
                 }, "vanish-appear-decode-" + par);
-                th.setPriority(Thread.NORM_PRIORITY + 2);
+                th.setPriority(Thread.NORM_PRIORITY - 2); // light: appearance yields to disappearance decode
                 th.start();
             }
         }
@@ -302,7 +305,7 @@ final class WelcomeAnim extends FrameLayout {
 
     private int seqCount() { return (int) (videoDur() * seqFps / 1000); }
     private int seqIdxAt(long t) {
-        long into = t - VIDEO_START;
+        long into = seqDrawnIdx >= 0 ? seqDrawnIdx * 1000L / seqFps : t - VIDEO_START; // align to painted frame, not capped clock
         if (into < 0) return -1;
         return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
@@ -393,7 +396,7 @@ final class WelcomeAnim extends FrameLayout {
                             if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
                                 reuse = null;
                         }
-                        Bitmap b = decodeFrame(dir, i, null, hq); // v1.6.41: NO inBitmap reuse — mutable shared frame bitmaps are the prime suspect for purple/transparent wake compositing
+                        Bitmap b = decodeFrame(dir, i, reuse, hq); // v1.6.48 light: reuse slot (software layer = synchronous raster, no GPU race); 4MB alloc/frame was GC lag
                         if (b == null) { diagDecodeFail++; continue; }
                         diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
@@ -419,7 +422,7 @@ final class WelcomeAnim extends FrameLayout {
                     }
                 }
             }, "intro-frames-" + par);
-            th.setPriority(Thread.MAX_PRIORITY - 1);
+            th.setPriority(Thread.NORM_PRIORITY + 2); // max priority starved main/audio on wake
             th.start();
         }
     }
@@ -466,7 +469,7 @@ final class WelcomeAnim extends FrameLayout {
         MediaPlayer mp;
         synchronized (this) { mp = seqAudioReady ? seqAudio : null; }
         if (mp == null) return; // retry next frame; picture never waits
-        long into = t - VIDEO_START;
+        long into = seqDrawnIdx >= 0 ? seqDrawnIdx * 1000L / seqFps : t - VIDEO_START; // align to painted frame, not capped clock
         try {
             if (!seqAudioStarted) {
                 seqAudioStarted = true;
@@ -556,11 +559,13 @@ final class WelcomeAnim extends FrameLayout {
         }
         seqLast = null; seqLastIdx = -1;
         if (groundBmp != null) { groundBmp.recycle(); groundBmp = null; }
+        if (!cachedAssets) {
         if (plateBmp != null) { plateBmp.recycle(); plateBmp = null; }
         if (chromeS != null) { chromeS.recycle(); chromeS = null; }
         if (glowBmp != null && !glowBmp.isRecycled()) { glowBmp.recycle(); glowBmp = null; }
+        }
         if (wipeBmp != null) { wipeBmp.recycle(); wipeBmp = null; }
-        if (shineFrames != null) {
+        if (!cachedAssets && shineFrames != null) {
             for (Bitmap f : shineFrames) if (f != null) f.recycle();
             shineFrames = null;
         }
@@ -634,14 +639,31 @@ final class WelcomeAnim extends FrameLayout {
     }
     private void sizeChanged(int W, int H, int oldW, int oldH) {
         if (W <= 0 || H <= 0) return;
+        String key = W + "x" + H + "/" + style + "/" + glowColour;
+        if (key.equals(cacheKey) && cacheChrome != null && !cacheChrome.isRecycled()) {
+            chromeS = cacheChrome; glowBmp = cacheGlow; shineFrames = cacheShine; plateBmp = cachePlate;
+            cachedAssets = true;
+            groundBmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            wipeBmp = Bitmap.createBitmap(256, 1, Bitmap.Config.ARGB_8888);
+            Paint wp2 = new Paint(); wp2.setShader(new LinearGradient(0,0,256,0,new int[]{0,0xFF000000,0},new float[]{0f,.5f,1f},Shader.TileMode.CLAMP));
+            new Canvas(wipeBmp).drawRect(0,0,256,1,wp2);
+            float ps2 = Math.max(W/1280f,H/720f);
+            plateDst.set((W-1280f*ps2)/2f,(H-720f*ps2)/2f,(W+1280f*ps2)/2f,(H+720f*ps2)/2f);
+            if (car != null) {
+                if (bundled && plateBmp != null) centreBox.set(plateDst.left+307f*ps2,plateDst.top+153f*ps2,plateDst.left+987f*ps2,plateDst.top+553f*ps2);
+                else fit(centreBox,W/2f,H/2f-H*0.03f,W*0.62f,H*0.80f,car.getWidth()/(float)car.getHeight());
+            }
+            float size2 = Math.min(W,H)*0.46f;
+            fit(logoBox,W/2f,H/2f,size2,size2,chromeS.getWidth()/(float)chromeS.getHeight());
+            return;
+        }
         if (W == oldW && H == oldH && groundBmp != null && !groundBmp.isRecycled()
                 && chromeS != null && !chromeS.isRecycled()
                 && (style == Logic.INTRO_ORIGINAL
                     || (plateBmp != null && !plateBmp.isRecycled()))) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
                 new int[] {0xFF000000, 0xFF000000}, null, Shader.TileMode.CLAMP));
-        groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
-        new Canvas(groundBmp).drawRect(0, 0, W, H, groundPaint);
+        groundBmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888); // light: was fullscreen bitmap, base rect covers
         groundPaint.setShader(null);
         // Landing wipe band: soft black gradient, transparent ->
         // black -> transparent, pre-rendered once (no per-frame
@@ -730,8 +752,10 @@ final class WelcomeAnim extends FrameLayout {
                 shineFrames[i] = f;
             }
         }
+        storeCache(W,H);
     }
 
+    private void storeCache(int W,int H){ cacheKey=W+"x"+H+"/"+style+"/"+glowColour; cacheChrome=chromeS; cacheGlow=glowBmp; cacheShine=shineFrames; cachePlate=plateBmp; cachedAssets=true; }
     @Override public void draw(Canvas c) {
         if (finished) return;
         try {
@@ -935,7 +959,7 @@ final class WelcomeAnim extends FrameLayout {
                 : Math.round(255 * (1 - ease(seg(t, glideStartT(), glideStartT() + 350))));
         if (!videoUnder && groundAlpha > 0 && groundBmp != null && !groundBmp.isRecycled()) {
             bmpPaint.setAlpha(groundAlpha);
-            c.drawBitmap(groundBmp, 0, 0, bmpPaint);
+            c.drawRect(0, 0, W, H, bmpPaint);
             bmpPaint.setAlpha(255);
         }
 

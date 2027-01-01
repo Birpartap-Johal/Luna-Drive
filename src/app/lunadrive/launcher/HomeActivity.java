@@ -475,13 +475,14 @@ public class HomeActivity extends Activity {
         welcomeAnim.drawn = () -> {
             if (!animFirstFrameSeen) { animFirstFrameSeen = true; removeCover(); }
         };
-        welcomeAnim.glideStart = () -> frame.post(this::removeCover);
+        welcomeAnim.glideStart = () -> frame.post(() -> { if (root != null) root.setVisibility(View.VISIBLE); removeCover(); });
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
         welcomeAnim.settled = Welcome::carSettled; // music tail = settle + 4s, actual not nominal
         animAttachedAt = SystemClock.elapsedRealtime();
         welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
+        if (root != null) root.setVisibility(View.INVISIBLE); // light: no dashboard raster under intro until glide
         holdCover(); // under the animation until first frame: no home flash
         welcomeAnim.invalidate();
         frame.post(() -> { if (welcomeAnim != null) { if (animFirstFrameSeen) removeCover(); else holdCover(); welcomeAnim.bringToFront(); welcomeAnim.invalidate(); } });
@@ -503,6 +504,7 @@ public class HomeActivity extends Activity {
     }
 
     private void hideWelcomeAnim() {
+        if (root != null) root.setVisibility(View.VISIBLE);
         if (welcomeAnim != null && welcomeAnim.getParent() != null) ((ViewGroup) welcomeAnim.getParent()).removeView(welcomeAnim);
         welcomeAnim = null;
         if (Welcome.hasPendingAnim()) holdCover(); else removeCover();
@@ -589,10 +591,12 @@ public class HomeActivity extends Activity {
         Welcome.resumed(this, pausedAt, pausedScreenDark);
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
-        DriveService.start(this);
+        if (!Welcome.hasPendingAnim() && !animRunning()) DriveService.start(this);
+        else main.postDelayed(() -> { if (visible) DriveService.start(this); }, 15000); // wake CPU to intro first
         DriveService.onChange = () -> { if (!animRunning()) showCar(); };
         if (media == null) { try { media = new Media(this, this::showMedia); } catch (Throwable e) { Diag.log("media retry failed: " + e); } }
-        if (media != null) media.start();
+        if (media != null && !Welcome.hasPendingAnim() && !animRunning()) media.start();
+        else if (media != null) main.postDelayed(() -> { if (visible && media != null) media.start(); }, 15000);
         // Stuck mute/focus reconciliation: if Luna is not
         // deliberately muted but the stream is, phone music
         // plays silently until the Bluetooth app is opened.
@@ -621,7 +625,7 @@ public class HomeActivity extends Activity {
         if (fuelLog && SystemClock.elapsedRealtime() > fuelRead) readFuel();
         if (!fuelLog) DriveService.log(this).forgetBefore(Store.now() - 40 * 86400000L);
         main.removeCallbacks(everySecond);
-        main.post(everySecond);
+        main.postDelayed(everySecond, (Welcome.hasPendingAnim() || animRunning()) ? 15000 : 0);
         // Synchronous, before first draw after resume: attach the
         // animation now or uncover now. Posting this let the home
         // screen flash for a frame first (Johal, v1.2.1).
@@ -705,7 +709,8 @@ public class HomeActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
-        DriveService.start(this);
+        if (!Welcome.hasPendingAnim() && !animRunning()) DriveService.start(this);
+        else main.postDelayed(() -> { if (visible) DriveService.start(this); }, 15000); // wake CPU to intro first
         // An answer this quick means Android showed nothing, because it was refused for good. Only the system's own page can allow it now.
         if (code == LOCATION && SystemClock.elapsedRealtime() - asked < 500 && !preciseLocated() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
             go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", getPackageName(), null)));

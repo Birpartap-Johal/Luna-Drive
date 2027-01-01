@@ -620,7 +620,7 @@ final class Logic {
         // mid-segment is itself the flashing + dots Johal saw.
         // Decode-skip catches up; only a truly stuck HQ (>0.9s)
         // falls back.
-        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(12, fps * 90 / 100);
+        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(10, fps / 2); // v1.6.48 smoothness over HQ
     }
     /** Decode threads skip stale frames (v1.6.43): jump to the
         parity-aligned frame at/after the timeline's current

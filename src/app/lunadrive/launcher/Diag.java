@@ -40,7 +40,9 @@ final class Diag {
         // v1.6.44: sync commit on EVERY line stalled intro decode
         // (GPS watchdog + drift logs mid-video). Commit at most
         // every 5s; apply() otherwise (still persisted async).
-        if (app != null) {
+        // v1.6.48: no prefs I/O at all while intro plays; lines
+        // stay in memory and the next post-intro log persists them.
+        if (app != null && !Welcome.introBusy()) {
             long nowMs = System.currentTimeMillis();
             android.content.SharedPreferences.Editor e =
                     Store.prefs(app).edit().putString("diag", String.join("\n", LINES));
