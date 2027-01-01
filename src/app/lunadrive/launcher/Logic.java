@@ -674,8 +674,10 @@ final class Logic {
         10.2s; Original 4.45s (fade 8.45s, total ~10.65s — the
         normal length); Vanish appearance ends 12.7s. The bed asset
         is a pre-rendered seamless instrumental loop of his song
-        (0-10.16s + crossfaded 3.76-10.16s repeats to 28s, vocal
-        from ~15s never included — Johal v1.6.39), faded/stopped
+        (straight 0-11.3s, then one 3s level-matched crossfade
+        back by the song's 6.4s phrase period, repeats to 28s,
+        vocal from ~15s never included — Johal v1.6.40: he could
+        still feel the v1.6.39 0.5s joins), faded/stopped
         by finish. */
     static long introSettledMs(int style) {
         switch (introStyle(style)) {

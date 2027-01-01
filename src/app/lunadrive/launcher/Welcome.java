@@ -923,10 +923,11 @@ final class Welcome {
             // v1.6.39 (Johal: singer starts at the end, wants
             // music only, perfectly looped): the old 0-23s clip
             // contained the vocal from ~15s. The bed asset is now
-            // pre-rendered seamless: song 0-10.16s, then its
-            // 3.76-10.16s instrumental phrase (6.4s period,
-            // waveform-matched) repeats with 0.5s equal-power
-            // crossfades to 28s — no singer ever, no audible
+            // pre-rendered seamless: song straight 0-11.3s, then
+            // 3s level-matched crossfades back by the 6.4s phrase
+            // period (v1.6.40, Johal could feel the 0.5s joins;
+            // now one join before the settle+4 fade ends) to 28s
+            // — no singer ever, no audible
             // join, no MediaPlayer loop gap. Player stays
             // non-looping; fade = settle+4s as before.
             b.setLooping(false);
