@@ -120,6 +120,12 @@ final class Welcome {
         become the Welcome sound toggle; animation always on. */
     static void migrate(Context c) {
         Context app = c.getApplicationContext();
+        // v1.6.36 (Johal): guard feature removed completely.
+        if (Store.prefs(app).contains("double intro guard")
+                || Store.prefs(app).contains("guard interval")) {
+            Store.prefs(app).edit().remove("double intro guard")
+                    .remove("guard interval").commit();
+        }
         if (Store.prefs(app).getInt("voice", SPOKEN) == 2) {
             Store.prefs(app).edit().putInt("voice", SPOKEN).commit();
             Diag.init(app);
@@ -184,14 +190,6 @@ final class Welcome {
     static String intervalLabel(Context c) {
         int m = intervalMinutes(c);
         return m == 0 ? "None" : m + " min";
-    }
-    /** Double-intro guard (v1.6.31, Johal): on/off + 1/2/3 min
-        window, default on/3 (previous hard-coded behaviour). */
-    static boolean guardOn(Context c) {
-        return Store.prefs(c).getBoolean("double intro guard", true);
-    }
-    static int guardMinutes(Context c) {
-        return Logic.guardMinutes(Store.prefs(c).getInt("guard interval", 3));
     }
     /** True if this wake may greet under the interval. awayMs < 0 means the
         off duration is unknown (screen-off missed while process was dead):
@@ -297,12 +295,12 @@ final class Welcome {
         // sleep, process frozen), awayMs stayed -1 and the guard
         // suppressed for 15min even with the guard OFF. But this
         // SCREEN_ON is itself cycle evidence: the broadcast only
-        // fires on an off->on transition, so a second one >=8s
+        // fires on an off->on transition, so a second one >1.5s
         // after the previous screen-on means the screen really
         // went off in between. Mark it -2 (genuine cycle,
         // duration unknown); Logic only honours it guard-off,
-        // and a same-wake duplicate (<8s) stays suppressed.
-        if (awayMs < 0 && prevOn > 0 && nowOn - prevOn >= 8000) {
+        // and a same-wake duplicate (<1.5s) stays suppressed.
+        if (awayMs < 0 && prevOn > 0 && nowOn - prevOn >= 1500) {
             awayMs = -2;
             why += ", genuine cycle (prev screen-on " + ((nowOn - prevOn) / 1000) + "s ago)";
         }
@@ -475,8 +473,7 @@ final class Welcome {
         exactly the long-idle double intro. */
     private static synchronized boolean claimGreet(Context c, long now, long awayMs) {
         if (lastGreetClaimAt >= 0
-                && Logic.greetSuppressed(now, lastGreetClaimAt, false, awayMs,
-                        guardOn(c), guardMinutes(c))) return false;
+                && Logic.greetSuppressed(now, lastGreetClaimAt, false, awayMs)) return false;
         lastGreetClaimAt = now; return true;
     }
     private static synchronized void greet(final Context c, String why, boolean bootTrigger, long awayMs) {
@@ -487,9 +484,9 @@ final class Welcome {
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
-        if (Logic.greetSuppressed(now, last, bootTrigger, awayMs, guardOn(c), guardMinutes(c))) {
+        if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
-            Diag.log("Welcome suppressed (anti-double guard " + (guardOn(c) ? "on/" + guardMinutes(c) + "min" : "OFF")
+            Diag.log("Welcome suppressed (duplicate, no cycle"
                     + ", greeted " + ((now - last) / 1000)
                     + "s ago, away=" + (awayMs == -2 ? "genuine-unknown" : awayMs < 0 ? "none" : (awayMs / 1000) + "s")
                     + ", boot=" + bootTrigger + "): " + why);
@@ -504,7 +501,7 @@ final class Welcome {
         // beginAudio hard-stops the old greeting.
         Audio live = audio;
         if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS
-                && awayMs < 8000 && awayMs != -2) {
+                && awayMs == -1) {
             markDecided();
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
@@ -528,7 +525,7 @@ final class Welcome {
     /** Settings preview (Johal, 1 Jan 2027): play the selected
         intro style now, full sound, without turning the car off
         and on again. Deliberately bypasses the welcome interval
-        and the anti-double-intro guard — and deliberately does
+        and the duplicate protection — and deliberately does
         NOT touch them either: LAST_GREET, the in-memory claim
         and the screen-off arm are all left exactly as they were,
         so a genuine ignition start afterwards still greets
@@ -545,7 +542,7 @@ final class Welcome {
         // v1.6.30: never download the HQ pack during a playing
         // intro (decode+network together hung frames). Download
         // is the explicit Settings HQ row / Update tap instead.
-        Diag.log("Welcome preview from Settings (guard/interval untouched)");
+        Diag.log("Welcome preview from Settings (interval untouched)");
         trace("preview");
         beginIntro(c);
     }

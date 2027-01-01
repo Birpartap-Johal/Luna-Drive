@@ -1647,7 +1647,7 @@ public class HomeActivity extends Activity {
             if (muted) mute(); // toggle: abandons mute focus, restores volume
             // showWelcomeAnim closes this sheet as the intro
             // attaches over the dashboard; tap skips, and the
-            // anti-double guard is untouched (Welcome.preview).
+            // duplicate protection is untouched (Welcome.preview).
             Welcome.preview(getApplicationContext());
         });
         setting(list, "Crystal-clear intro frames",
@@ -1681,21 +1681,6 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
             openSettings();
         });
-        boolean guard = Welcome.guardOn(this);
-        setting(list, "Double-intro guard",
-                guard ? "Short off/on inside the guard interval does not replay the intro"
-                        : "Off: genuine off/on replays; flicker during intro still blocked",
-                guard ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("double intro guard", !guard).commit();
-            openSettings();
-        });
-        int guardMin = Welcome.guardMinutes(this);
-        setting(list, "Guard interval", "Guard window after the intro starts",
-                guardMin + " min", () -> {
-            Store.prefs(this).edit().putInt("guard interval", guardMin % 3 + 1).commit();
-            openSettings();
-        });
-
         // ---- Appearance: theme and the car picture ----
         section(list, Logic.SETTINGS_SECTIONS[1]);
         int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));

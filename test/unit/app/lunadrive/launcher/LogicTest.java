@@ -462,99 +462,33 @@ public class LogicTest {
         assertEquals(14200, Logic.musicFadeAtMs(Logic.INTRO_CURRENT));
         assertEquals(8450, Logic.musicFadeAtMs(Logic.INTRO_ORIGINAL));
         assertEquals(16700, Logic.musicFadeAtMs(Logic.INTRO_VANISH));
-        // v1.6.7 single claim across boot/wake: second trigger
-        // suppressed regardless of boot-count change; reboot
-        // (elapsed reset) and genuine later wake allowed.
-        assertTrue(Logic.greetSuppressed(90000, 60000, true));
-        assertTrue(Logic.greetSuppressed(90000, 60000, false));
-        // Wake after boot greet with a genuine screen-off (off at
-        // 100s, after the intro, away 100s): MUST greet (v1.6.8).
+        // v1.6.36 (Johal): guard removed completely. Genuine
+        // recorded off/on ALWAYS greets — instant, 15/20/30s,
+        // during intro tail, long idle. Only duplicate with no
+        // cycle evidence / stale arm suppressed (15 min).
+        assertFalse(Logic.greetSuppressed(61000, 60000, false, 500)); // instant
+        assertFalse(Logic.greetSuppressed(67000, 60000, false, 5000)); // during intro
+        assertFalse(Logic.greetSuppressed(80000, 60000, false, 15000));
+        assertFalse(Logic.greetSuppressed(85000, 60000, false, 20000));
+        assertFalse(Logic.greetSuppressed(95000, 60000, false, 30000));
         assertFalse(Logic.greetSuppressed(200000, 60000, false, 100000));
-        // Same wake but no recorded screen-off: slow-boot second
-        // trigger, same start — suppressed (v1.6.13 double intro).
-        assertTrue(Logic.greetSuppressed(200000, 60000, false, -1));
-        assertTrue(Logic.greetSuppressed(350000, 100000, true)); // slow boot
-        assertFalse(Logic.greetSuppressed(5000, 60000, true)); // reboot
-        assertFalse(Logic.greetSuppressed(1000000, 60000, false));
-        assertFalse(Logic.greetSuppressed(900000, -1, true));
-        // v1.6.13 long-idle flicker: greet at 60s, screen off at
-        // 62s (during intro), back on at 67s — suppressed even
-        // though away >3s (old resetClaimIfAway let it greet).
-        assertTrue(Logic.greetSuppressed(67000, 60000, false, 5000));
-        // Flicker off during intro but away 10 min: new start.
-        assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000));
-        // v1.6.19 deep-audit matrix. Settling flicker off AFTER
-        // the intro finished (off 80s, away 4s) is still the
-        // same start; a >=30s off is a genuine cycle; a short
-        // cycle back on >=3min after the greet greets.
-        assertTrue(Logic.greetSuppressed(84000, 60000, false, 4000));
-        assertTrue(Logic.greetSuppressed(154000, 60000, false, 4000));
-        assertFalse(Logic.greetSuppressed(120000, 60000, false, 40000));
-        assertFalse(Logic.greetSuppressed(250000, 60000, false, 10000));
-        // Slow BOOT_COMPLETED 6min after the cold-boot greet.
-        assertTrue(Logic.greetSuppressed(420000, 60000, true, -1));
-        // Long-idle sleep wake (elapsed 10h): duplicate
-        // SCREEN_ON / QUICKBOOT with no recorded screen-off
-        // minutes later is the same start; a recorded genuine
-        // cycle and a long stop still greet.
         long L = 36000000L;
-        assertTrue(Logic.greetSuppressed(L + 120000, L, false, -1));
-        assertTrue(Logic.greetSuppressed(L + 240000, L, false, -1));
-        assertTrue(Logic.greetSuppressed(L + 120000, L, true, -1));
-        assertTrue(Logic.greetSuppressed(L + 24000, L, false, 4000));
+        assertFalse(Logic.greetSuppressed(L + 1000, L, false, 500));
         assertFalse(Logic.greetSuppressed(L + 660000, L, false, 60000));
-        assertFalse(Logic.greetSuppressed(L + 3600000, L, false, -1));
-        // v1.6.31 guard settings: interval 1/2/3 (default 3),
-        // toggle off. Short cycle off 80s away 4s back 84s:
-        // guard 3 suppresses, guard 1 also (since 24s <1min),
-        // back at 154s (since 94s): guard 1 greets, 2/3 suppress.
-        assertEquals(3, Logic.guardMinutes(0));
-        assertEquals(1, Logic.guardMinutes(1));
-        assertEquals(2, Logic.guardMinutes(2));
-        assertEquals(3, Logic.guardMinutes(9));
-        assertTrue(Logic.greetSuppressed(84000, 60000, false, 4000, true, 1));
-        assertFalse(Logic.greetSuppressed(154000, 60000, false, 4000, true, 1));
-        assertTrue(Logic.greetSuppressed(154000, 60000, false, 4000, true, 2));
-        assertFalse(Logic.greetSuppressed(214000, 60000, false, 4000, true, 2));
-        assertTrue(Logic.greetSuppressed(214000, 60000, false, 4000, true, 3));
-        // Guard off: genuine short off/on after intro greets at
-        // once; flicker during intro, duplicate with no recorded
-        // off, and same-start duplicate still suppressed.
-        assertFalse(Logic.greetSuppressed(84000, 60000, false, 4000, false, 3));
-        assertFalse(Logic.greetSuppressed(77000, 60000, false, 1000, false, 3));
-        assertTrue(Logic.greetSuppressed(67000, 60000, false, 5000, false, 3));
-        assertTrue(Logic.greetSuppressed(90000, 60000, false, -1, false, 3));
-        assertTrue(Logic.greetSuppressed(L + 120000, L, false, -1, false, 3));
-        assertTrue(Logic.greetSuppressed(61000, 60000, false, 400000, false, 3));
-        assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000, false, 3));
-        // v1.6.32 (Johal: guard off, screen off 15-20s, no
-        // intro): off began 5s after the greet start (inside
-        // INTRO_DONE) but the stop was genuine — must greet.
-        assertFalse(Logic.greetSuppressed(80000, 60000, false, 15000, false, 3));
-        assertFalse(Logic.greetSuppressed(85000, 60000, false, 20000, false, 3));
-        assertFalse(Logic.greetSuppressed(73000, 60000, false, 8000, false, 3));
-        // Short flicker during intro still suppressed guard-off.
-        assertTrue(Logic.greetSuppressed(68000, 60000, false, 3000, false, 3));
-        // Proven genuine cycle, off duration unknown (-2).
-        // v1.6.35 double music: weak -2 evidence within 60s of
-        // the greet is settling flicker (missed off), suppressed
-        // even guard-off; after 60s it greets guard-off, and
-        // guard-on still suppresses inside its window. A
-        // recorded genuine off >=8s (above) is unaffected.
-        assertTrue(Logic.greetSuppressed(90000, 60000, false, -2, false, 3));
-        assertTrue(Logic.greetSuppressed(119000, 60000, false, -2, false, 3));
-        assertFalse(Logic.greetSuppressed(120000, 60000, false, -2, false, 3));
-        assertFalse(Logic.greetSuppressed(L + 120000, L, false, -2, false, 3));
-        assertTrue(Logic.greetSuppressed(90000, 60000, false, -2, true, 3));
-        // v1.6.35 stale arm guard-on: arm predating the greet
-        // (off 50s, greet 60s) claiming a long away, duplicate
-        // at 6-15min is the same start; after 15min it greets.
-        assertTrue(Logic.greetSuppressed(420000, 60000, false, 370000, true, 3));
-        assertTrue(Logic.greetSuppressed(900000, 60000, false, 850000, true, 3));
-        assertFalse(Logic.greetSuppressed(960000, 60000, false, 910000, true, 3));
-        // Guard-on behaviour unchanged for the 15s stop inside
-        // the 3min window (off after intro, away <30s).
-        assertTrue(Logic.greetSuppressed(95000, 60000, false, 15000, true, 3));
+        // Proven cycle, duration unknown (-2): greets at once.
+        assertFalse(Logic.greetSuppressed(61000, 60000, false, -2));
+        assertFalse(Logic.greetSuppressed(L + 2000, L, false, -2));
+        // Duplicate, no cycle evidence: suppressed 15 min.
+        assertTrue(Logic.greetSuppressed(90000, 60000, true));
+        assertTrue(Logic.greetSuppressed(90000, 60000, false, -1));
+        assertTrue(Logic.greetSuppressed(L + 240000, L, false, -1));
+        assertFalse(Logic.greetSuppressed(L + 960000, L, false, -1));
+        // Stale arm predating greet: same start.
+        assertTrue(Logic.greetSuppressed(420000, 60000, false, 370000));
+        assertFalse(Logic.greetSuppressed(960000, 60000, false, 910000));
+        // Reboot / first greet.
+        assertFalse(Logic.greetSuppressed(5000, 60000, true));
+        assertFalse(Logic.greetSuppressed(900000, -1, true));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);

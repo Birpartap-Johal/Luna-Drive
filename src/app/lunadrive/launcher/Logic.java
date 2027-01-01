@@ -620,109 +620,32 @@ final class Logic {
         AUDIO_MAX_MS (watchdog) so the longer music cannot
         suppress a genuine short stop. */
     static final long INTRO_DONE_MS = 14000;
-    /** Single greeting claim across boot/wake (v1.6.7, Johal full
-        restart: music intro, then a second chime-only intro).
-        BOOT_COMPLETED, cold-boot activity start and SCREEN_ON are
-        one start however the vendor sequences them — BOOT_COUNT
-        can even increment between triggers, so the persisted
-        guard must not require the same boot count. Elapsed clock
-        resets on reboot (now < last), which re-allows greeting.
-        A boot greeting also holds the claim for 3 min against
-        wake flickers; arm() must not clear it in that window. */
+    /** Minimal duplicate protection only (v1.6.36, Johal:
+        guard feature removed completely). A genuine recorded
+        screen-off/on cycle ALWAYS greets — instant off/on
+        included, even during the intro/music tail. Only a
+        duplicate trigger with no cycle evidence (boot /
+        SCREEN_ON / resume broadcasts for the same wake, away
+        unknown) or a stale arm predating the last greet is
+        suppressed, for 15 min. awayMs == -2 = proven cycle
+        (a later SCREEN_ON; that broadcast only fires on an
+        off->on transition), duration unknown: greets.
+        Elapsed-clock reset (reboot, now < last) greets. */
     static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
         return greetSuppressed(now, last, bootTrigger, -1);
     }
-    /** v1.6.13 (Johal: still 2 intro sounds turning on after a
-        long idle). The loopholes were arm() clearing the persisted
-        guard on ANY screen-off and a >3s wake flicker resetting
-        the in-memory claim: cold-boot greet, vendor screen
-        off/on settling flicker, second greet. Now the guard is
-        never cleared by screen-off; a re-greet inside the window
-        needs a GENUINE re-arm — screen went off only after the
-        previous intro had finished (last + AUDIO_MAX_MS) and
-        stayed off >=3s (ignition off/on after the intro: greet,
-        v1.6.8). A flicker off during the intro, or a second
-        trigger with no recorded screen-off at all (slow boot:
-        BOOT_COMPLETED then SCREEN_ON minutes later), is the same
-        start and is suppressed. awayMs < 0 = off duration
-        unknown / no screen-off recorded. */
-    /** Guard settings (v1.6.31, Johal): toggle + 1/2/3 min
-        window (default on, 3 = pre-v1.6.31 behaviour). */
-    static int guardMinutes(int saved) {
-        return saved == 1 || saved == 2 ? saved : 3;
-    }
     static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs) {
-        return greetSuppressed(now, last, bootTrigger, awayMs, true, 3);
-    }
-    static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs,
-                                   boolean guardOn, int guardMinutes) {
         if (last < 0 || now < last) return false;
         long since = now - last;
-        if (!guardOn) {
-            // Guard off (Johal): a genuine off/on greets again.
-            // v1.6.32: his 15-20s stop still did not greet — the
-            // old rule suppressed any off that BEGAN within
-            // INTRO_DONE_MS (14s) of the greet start when away
-            // was <30s, so switching off right after the intro
-            // (music tail still counted as "during") ate the
-            // next greet. A stop of >=8s is a genuine stop, not
-            // a settling flicker (those return in seconds),
-            // whenever it began. awayMs == -2: Welcome proved a
-            // genuine cycle (second SCREEN_ON >=8s after the
-            // previous one; that broadcast only fires on an
-            // off->on transition) but the off itself was missed,
-            // so its duration is unknown. Still never
-            // double-greet: duplicate trigger with no cycle
-            // evidence, an off predating the last greet with a
-            // short away (same start), or a short flicker off
-            // DURING the intro.
-            // Weak -2 evidence (missed off) within 60s of the
-            // greet is vendor settling flicker, not a new start
-            // (v1.6.35 double music after long idle): suppress.
-            // A recorded genuine off >=8s still re-greets below.
-            if (awayMs == -2) return since < 60000;
-            if (awayMs < 0) return since < 900000
-                    || (bootTrigger && last <= 300000 && since < 900000);
-            long offAt = now - awayMs;
-            // Stale arm predating the greet is the same start,
-            // however long it claims the screen was off.
-            if (offAt <= last) return since < 900000;
-            if (awayMs >= 8000) return false;
-            if (offAt < last + INTRO_DONE_MS) return true;
-            return false;
+        if (awayMs == -2) return false;
+        if (awayMs >= 0) {
+            // Recorded off that began after the last greet is a
+            // genuine cycle, however short. An arm predating
+            // the greet is the same start (stale).
+            if (now - awayMs > last) return false;
+            return since < 900000;
         }
-        long guardMs = guardMinutes(guardMinutes) * 60000L;
-        // v1.6.19 deep audit (simulated every trigger): three
-        // holes remained. (1) A duplicate wake trigger with NO
-        // recorded screen-off >90s after a long-idle wake greet
-        // (elapsed large, so the early-boot rule missed it)
-        // greeted again. (2) A settling flicker off AFTER the
-        // intro finished, away >=3s, counted as a genuine
-        // re-arm. (3) A slow BOOT_COMPLETED >5min after the
-        // cold-boot greet greeted again. Fixes: a short off/on
-        // inside 3min of the greet is settling, not a new start
-        // (a >=30s off still is); any duplicate trigger inside
-        // 5min is the same start; a no-arm trigger or a boot
-        // trigger after an early-boot greet is the same start
-        // for 15min. A recorded genuine cycle (off after the
-        // intro, away >=30s, or back on >=3min after the greet)
-        // still greets, as does any wake after a long stop.
-        // v1.6.34 (Johal: off/on after 30s, no intro): a stop
-        // of >=20s is genuine whenever it began — turning off
-        // during the intro/music tail then waiting 30s was
-        // classed as settling because offAt < last+14s.
-        // Stale arm predating the greet is the same start for
-        // 15min (v1.6.35: was only 5min via the since<300000
-        // rule, so a delayed duplicate at 6-15min re-greeted).
-        if (awayMs >= 0 && now - awayMs <= last && since < 900000) return true;
-        boolean genuineRearm = (awayMs >= 20000 && now - awayMs > last)
-                || (awayMs >= 3000
-                && now - awayMs >= last + INTRO_DONE_MS
-                && (awayMs >= 30000 || since >= guardMs));
-        if (genuineRearm) return false;
-        if (since < 300000) return true;
-        if (awayMs < 0 && since < 900000) return true;
-        return bootTrigger && last <= 300000 && since < 900000;
+        return since < 900000;
     }
     /** A player/callback may act only for the live greeting
         generation and epoch (rearm/stop bump the epoch). */
