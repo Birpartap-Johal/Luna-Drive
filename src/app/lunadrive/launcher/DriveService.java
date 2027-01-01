@@ -123,6 +123,9 @@ public class DriveService extends Service implements LocationListener {
             stopSelf();
             return;
         }
+        // v1.6.37: sticky foreground service = wake backstop.
+        Welcome.watch(getApplicationContext());
+        Welcome.pollScreenState(getApplicationContext(), "drive service start");
         main.post(tick);
     }
 
@@ -245,6 +248,7 @@ public class DriveService extends Service implements LocationListener {
         because the power goes without warning. */
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            Welcome.pollScreenState(getApplicationContext(), "drive service");
             long t = SystemClock.elapsedRealtime();
             notePermission();
             if (!hasLocation(DriveService.this)) {

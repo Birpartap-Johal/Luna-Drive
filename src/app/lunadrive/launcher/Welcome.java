@@ -57,6 +57,31 @@ final class Welcome {
     private static final String LAST_GREET_BOOT = "last greet boot";
     private static long lastScreenOn = -1;
     private static long lastScreenOff = -1;
+    /** v1.6.37 wake state machine. The dynamic SCREEN_ON receiver
+        dies with the process, and vendor sleep can freeze it, so a
+        long screen-off could wake with NO trigger at all (Johal:
+        guard removal changed nothing — wrong door). Polling
+        PowerManager from the sticky DriveService + resume paths
+        is the backstop; this state dedupes the paths so one wake
+        greets once, while a recorded dark after a greet re-arms. */
+    private static Boolean lastInteractive;
+    private static long wakeHandledAt = -1;
+    private static final String DECISION = "last wake decision";
+    static String lastDecision(Context c) {
+        return Store.prefs(c).getString(DECISION, "No wake seen yet");
+    }
+    private static void decision(Context app, String d) {
+        Store.prefs(app).edit().putString(DECISION, d).commit();
+        Diag.log("Wake decision: " + d);
+    }
+    /** True if this wake was already handled by another path and
+        no dark screen has been recorded since. */
+    private static synchronized boolean wakeAlreadyHandled(long now) {
+        return wakeHandledAt > 0 && now - wakeHandledAt < 5000
+                && lastScreenOff <= wakeHandledAt
+                && (appCtx == null || Store.prefs(appCtx).getLong(ARMED, 0) == 0);
+    }
+    private static Context appCtx;
     /** True if a screen-off was seen after t (elapsedRealtime). Lets
         HomeActivity tell a wake resume (cover must wait for the
         greeting) from a quick app-switch return (uncover at once). */
@@ -199,8 +224,8 @@ final class Welcome {
         int m = intervalMinutes(c);
         if (m == 0) return true;
         if (awayMs >= m * 60000L) return true;
-        Diag.log("Welcome suppressed (interval " + m + " min, off " +
-                (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + "): " + why);
+        decision(c, "Suppressed by Welcome interval " + m + " min (off "
+                + (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + ") — " + why);
         markDecided();
         return false;
     }
@@ -226,7 +251,7 @@ final class Welcome {
             Store.prefs(app).edit().remove(ARMED).apply(); // From before the reboot.
             if (SystemClock.elapsedRealtime() <= 180000) { greet(app, "cold boot", true); return; }
         }
-        consumeArm(app, "start after screen off");
+        if (!consumeArm(app, "start after screen off")) pollScreenState(app, "activity start");
     }
 
     /** Watch for the display sleeping and waking. Safe to call again. The
@@ -236,6 +261,7 @@ final class Welcome {
     static void watch(Context c) {
         if (screen != null) return;
         final Context app = c.getApplicationContext();
+        appCtx = app;
         Diag.init(app);
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent i) {
@@ -244,6 +270,8 @@ final class Welcome {
                     arm(app, "screen off");
                 } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
                     onScreenOn(app);
+                } else if (Intent.ACTION_USER_PRESENT.equals(a)) {
+                    onUserPresent(app);
                 } else if (Intent.ACTION_POWER_CONNECTED.equals(a)) {
                     Diag.log("Welcome: power connected (ignition?)");
                     // Only act if this is part of a wake (screen just came on);
@@ -259,6 +287,7 @@ final class Welcome {
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_USER_PRESENT);
         f.addAction(Intent.ACTION_POWER_CONNECTED);
         f.addAction(Intent.ACTION_POWER_DISCONNECTED);
         try {
@@ -275,7 +304,15 @@ final class Welcome {
         the process was dead) and come to the front. This broadcast never
         fires while navigating with the screen already on. */
     private static void onScreenOn(Context app) {
+        appCtx = app;
         long nowOn = SystemClock.elapsedRealtime();
+        lastInteractive = Boolean.TRUE;
+        if (wakeAlreadyHandled(nowOn)) {
+            decision(app, "SCREEN_ON duplicate of wake already handled "
+                    + ((nowOn - wakeHandledAt) / 1000) + "s ago — single intro kept");
+            bringFront(app, "screen on (duplicate)");
+            return;
+        }
         long prevOn = lastScreenOn;
         lastScreenOn = nowOn;
         trace("screen-on");
@@ -305,8 +342,53 @@ final class Welcome {
             why += ", genuine cycle (prev screen-on " + ((nowOn - prevOn) / 1000) + "s ago)";
         }
         armStopToken++; // wake: cancel arm()'s delayed intro stop
+        wakeHandledAt = nowOn;
+        decision(app, "SCREEN_ON received — " + why + ", interval "
+                + intervalLabel(app));
         if (intervalAllows(app, awayMs, why)) greet(app, why, false, awayMs);
         bringFront(app, "screen on");
+    }
+
+    /** Unlock/user-present: some vendor sleeps deliver this but
+        not SCREEN_ON. Only greet with dark evidence, so unlocking
+        during navigation never fires the intro. */
+    private static void onUserPresent(Context app) {
+        appCtx = app;
+        long now = SystemClock.elapsedRealtime();
+        lastInteractive = Boolean.TRUE;
+        if (wakeAlreadyHandled(now)) return;
+        if (Store.prefs(app).getLong(ARMED, 0) != 0 || lastScreenOff > wakeHandledAt) {
+            decision(app, "USER_PRESENT with recorded screen-off — greeting");
+            onScreenOn(app);
+        } else {
+            decision(app, "USER_PRESENT, no screen-off recorded — no intro (not a wake)");
+        }
+    }
+
+    /** Backstop wake detector (v1.6.37), polled by the sticky
+        DriveService every 2s and on resume/start. Catches wakes
+        where SCREEN_ON was missed: process frozen/killed during
+        a long off, vendor backlight sleep with no broadcast.
+        Dark->light transition greets; light->light never does,
+        so navigating with the screen on is safe. */
+    static void pollScreenState(Context c, String source) {
+        Context app = c.getApplicationContext();
+        appCtx = app;
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (pm == null) return;
+        boolean light = pm.isInteractive();
+        long now = SystemClock.elapsedRealtime();
+        if (!light) {
+            if (lastInteractive == null || lastInteractive) arm(app, source + " saw screen dark");
+            lastInteractive = Boolean.FALSE;
+            return;
+        }
+        boolean wasDark = (lastInteractive != null && !lastInteractive)
+                || Store.prefs(app).getLong(ARMED, 0) != 0;
+        lastInteractive = Boolean.TRUE;
+        if (!wasDark || wakeAlreadyHandled(now)) return;
+        decision(app, "Wake found by " + source + " poll (SCREEN_ON missed) — greeting");
+        onScreenOn(app);
     }
 
     /** Full reboot / ignition boot broadcast: greet and come to the front
@@ -360,9 +442,31 @@ final class Welcome {
         the screen is on again (the wake broadcast was missed, e.g. the process
         was dead). Returning from another app or from settings with the screen
         on throughout does not greet. */
-    static void resumed(Context c) {
-        watch(c.getApplicationContext());
-        consumeArm(c.getApplicationContext(), "resume after screen off");
+    static void resumed(Context c) { resumed(c, 0, false); }
+
+    /** Resume backstop: if the activity paused with the screen
+        dark (or a screen-off was seen while paused), this resume
+        IS the wake even if every broadcast was missed. Returning
+        from another app (screen on throughout) never greets. */
+    static void resumed(Context c, long pausedAt, boolean pausedDark) {
+        Context app = c.getApplicationContext();
+        appCtx = app;
+        watch(app);
+        if (consumeArm(app, "resume after screen off")) return;
+        long now = SystemClock.elapsedRealtime();
+        if ((pausedDark || (pausedAt > 0 && screenOffSince(pausedAt)))
+                && !wakeAlreadyHandled(now)) {
+            long away = pausedAt > 0 ? now - pausedAt : -2;
+            wakeHandledAt = now;
+            lastInteractive = Boolean.TRUE;
+            decision(app, "Resume after dark pause (off ~" + (away / 1000)
+                    + "s, broadcasts missed) — greeting");
+            armStopToken++;
+            if (intervalAllows(app, away, "resume after dark pause"))
+                greet(app, "resume after dark pause, off ~" + (away / 1000) + "s", false, away);
+            return;
+        }
+        pollScreenState(app, "resume");
     }
 
     /** Activity paused. Only a pause with the screen already dark counts as a
@@ -390,6 +494,8 @@ final class Welcome {
     /** Cancels arm()'s delayed intro stop when the screen returns. */
     private static int armStopToken;
     private static void arm(Context app, String why) {
+        appCtx = app;
+        lastInteractive = Boolean.FALSE;
         lastScreenOff = SystemClock.elapsedRealtime();
         trace("screen-off");
         Diag.init(app);
@@ -400,7 +506,13 @@ final class Welcome {
         // now decides from the recorded off time instead — a
         // genuine off after the intro finished re-greets, a flicker
         // during it does not.
-        if (Store.prefs(app).getLong(ARMED, 0) == 0) {
+        long armedAt = Store.prefs(app).getLong(ARMED, 0);
+        long lastGreet = Store.prefs(app).getLong(LAST_GREET, -1);
+        // v1.6.37: a stale arm from before the last greet (never
+        // consumed) must not keep its old timestamp — it made the
+        // next genuine cycle look like a same-start duplicate and
+        // suppressed it for 15 min. Refresh it to this dark start.
+        if (armedAt == 0 || armedAt <= lastGreet) {
             // commit, not apply: power may be cut right after this.
             Store.prefs(app).edit()
                     .putLong(ARMED, SystemClock.elapsedRealtime())
@@ -431,10 +543,14 @@ final class Welcome {
         Store.prefs(app).edit().remove(ARMED).commit();
         long away = SystemClock.elapsedRealtime() - off;
         if (away < 0) { // Clock reset: the arm predates a reboot.
-            Diag.log("Welcome: stale screen-off from before a reboot ignored");
+            decision(app, "Stale screen-off from before a reboot ignored — " + why);
             return true;
         }
+        if (wakeAlreadyHandled(SystemClock.elapsedRealtime())) return true;
+        wakeHandledAt = SystemClock.elapsedRealtime();
+        lastInteractive = Boolean.TRUE;
         armStopToken++;
+        decision(app, "Recorded screen-off consumed — " + why + ", off " + (away / 1000) + "s");
         if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s", false, away);
         return true;
     }
@@ -479,13 +595,14 @@ final class Welcome {
     private static synchronized void greet(final Context c, String why, boolean bootTrigger, long awayMs) {
         Diag.init(c);
         migrate(c);
-        if (Store.prefs(c).getBoolean("muted", false)) { markDecided(); Diag.log("Welcome suppressed (muted): " + why); return; }
+        if (Store.prefs(c).getBoolean("muted", false)) { markDecided(); decision(c.getApplicationContext(), "Suppressed: muted — " + why); return; }
         long now = SystemClock.elapsedRealtime();
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
+            decision(c.getApplicationContext(), "Suppressed: duplicate trigger, no off/on cycle evidence — " + why);
             Diag.log("Welcome suppressed (duplicate, no cycle"
                     + ", greeted " + ((now - last) / 1000)
                     + "s ago, away=" + (awayMs == -2 ? "genuine-unknown" : awayMs < 0 ? "none" : (awayMs / 1000) + "s")
@@ -503,7 +620,7 @@ final class Welcome {
         if (live != null && !live.finished && now - lastGreetClaimAt < Logic.INTRO_DONE_MS
                 && awayMs == -1) {
             markDecided();
-            Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
+            decision(c.getApplicationContext(), "Suppressed: intro audio already live — " + why);
             return;
         }
         if (!claimGreet(c, now, awayMs)) {
@@ -512,11 +629,11 @@ final class Welcome {
             // when BOOT_COUNT changed between triggers — Johal's
             // music intro followed by a chime-only intro.
             markDecided();
-            Diag.log("Welcome suppressed (claim held): " + why);
+            decision(c.getApplicationContext(), "Suppressed: greeting already claimed this wake — " + why);
             return;
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
-        Diag.log("Welcome greeting: " + why);
+        decision(c.getApplicationContext(), "Intro playing — " + why);
         greetDecidedAt = now;
         trace("greet");
         beginIntro(c);

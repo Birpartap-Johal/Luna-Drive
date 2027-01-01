@@ -586,7 +586,7 @@ public class HomeActivity extends Activity {
         coverBaseAt = 0;
         Welcome.trace("resume");
         WelcomeAnim keptAnim = welcomeAnim;
-        Welcome.resumed(this);
+        Welcome.resumed(this, pausedAt, pausedScreenDark);
         Install.asked = 0; // The driver is back from it.
         Logic.h24 = android.text.format.DateFormat.is24HourFormat(this);
         DriveService.start(this);
@@ -1678,9 +1678,10 @@ public class HomeActivity extends Activity {
         setting(list, "Welcome interval", "Screen must be off at least this long", Welcome.intervalLabel(this), () -> {
             int cur = Welcome.intervalMinutes(this), i = 0;
             while (i < Welcome.INTERVALS.length - 1 && Welcome.INTERVALS[i] != cur) i++;
-            Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
+            Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).commit();
             openSettings();
         });
+        setting(list, "Last wake", Welcome.lastDecision(this), "", this::openSettings);
         // ---- Appearance: theme and the car picture ----
         section(list, Logic.SETTINGS_SECTIONS[1]);
         int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));

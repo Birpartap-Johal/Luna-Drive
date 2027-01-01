@@ -35,7 +35,7 @@
         <package android:name="com.nwd.eq" />
         <package android:name="com.junsun.eq" />
     </queries>
-    <application android:hardwareAccelerated="true" android:label="Luna Drive" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Car" android:enableOnBackInvokedCallback="false">
+    <application android:name=".App" android:hardwareAccelerated="true" android:label="Luna Drive" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Car" android:enableOnBackInvokedCallback="false">
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true" android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale">
             <intent-filter>
