@@ -14,15 +14,21 @@ import java.util.zip.ZipInputStream;
 
 /** Crystal-clear intro frames (v1.6.29, Johal: low-bitrate dots).
     The bundled frames are capped by the updater/GitHub push size
-    limit (896x504, 15fps, q42) and the v1.6.28 crossfade blend
-    ghosted checker dots across the car. The HQ pack — 1280x720,
-    24fps, q62 individual WebP frames, drawn sharp with NO blend —
-    is too large for the APK channel, so it lives in the repo as
-    packs/*.zip.b64 and is fetched once, only on an explicit tap
-    (Update Luna Drive or Preview welcome intro, hotspot on),
-    then cached in filesDir across updates. Bundled frames remain
-    the offline fallback: no pack, no internet, no problem — the
-    intro still plays, just at bundled quality. */
+    limit (896x504, 15fps, q42). v1.6.30 (Johal: still not crisp,
+    check the real cause): his 1920x1080 sources were downscaled
+    to 1280x720 then UPSCALED by the 1280x800 screen (cover-fit
+    1422x800, bilinear) — measured 62% of source sharpness. The
+    HQ pack is now EXACT 1280x800 (centre crop 1728x1080 from
+    the 1080p source — aspect preserved, car never stretched —
+    Lanczos downscale, mild unsharp, WebP q82, 24fps), drawn 1:1
+    with no runtime scaling/filtering. Too large for the APK
+    channel, so it lives in the repo as packs/*.zip.b64, fetched
+    once only on an explicit tap (Update Luna Drive or the
+    Settings crystal-clear row, hotspot on — never during a
+    playing intro), cached in filesDir/intro_hq2 across updates
+    (v2 dir: a v1.6.29 1280x720 cache can never be mistaken for
+    these frames, and rollback keeps its own cache). Bundled
+    frames remain the offline fallback. */
 final class IntroPack {
     static final int HQ_FPS = 24;
     private static final String BASE =
@@ -36,7 +42,7 @@ final class IntroPack {
     }
 
     private static File dir(Context c, int style) {
-        return new File(new File(c.getFilesDir(), "intro_hq"), dirName(style));
+        return new File(new File(c.getFilesDir(), "intro_hq2"), dirName(style));
     }
 
     /** Frame file if the HQ pack for this style is complete, else null. */
@@ -49,6 +55,20 @@ final class IntroPack {
 
     static boolean ready(Context c, int style) {
         return new File(dir(c, style), "complete").exists();
+    }
+
+    static boolean fetching() { return fetching; }
+
+    /** Settings row value (v1.6.30): Johal can see whether the
+        crystal-clear pack actually loaded — before, a missing
+        pack silently meant bundled quality, Vanish looking worse
+        because its pack is larger and landed later. */
+    static String statusLabel(Context c) {
+        boolean cur = ready(c, Logic.INTRO_CURRENT), van = ready(c, Logic.INTRO_VANISH);
+        if (cur && van) return "Ready";
+        if (fetching) return "Downloading\u2026";
+        if (cur || van) return "Half \u2014 tap";
+        return "Download";
     }
 
     /** Fetch both packs in the background (explicit tap only).
@@ -71,24 +91,31 @@ final class IntroPack {
         String name = dirName(style) + "_hq.zip.b64";
         File tmpZip = new File(c.getCacheDir(), name + ".zip");
         try {
-            HttpURLConnection h = (HttpURLConnection) new URL(
-                    BASE + name + "?t=" + System.currentTimeMillis()).openConnection();
-            h.setConnectTimeout(20000); h.setReadTimeout(30000);
-            h.setUseCaches(false);
-            h.setRequestProperty("Cache-Control", "no-cache");
-            h.setRequestProperty("User-Agent", "LunaDrive");
-            h.setRequestProperty("Accept-Encoding", "identity");
-            h.setRequestProperty("Accept", "application/vnd.github.raw");
-            try {
-                if (h.getResponseCode() != 200) throw new IOException("GitHub " + h.getResponseCode());
-                int all = h.getContentLength();
-                if (all <= 0 || all > 12_000_000) throw new IOException("Bad pack size " + all);
-                try (InputStream in = java.util.Base64.getMimeDecoder().wrap(h.getInputStream());
-                     OutputStream out = new FileOutputStream(tmpZip)) {
-                    byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            // Pack is split in two repo files (.1/.2): a single
+            // 7-9MB snapshot push hit GitHub HTTP 413 (v1.6.30).
+            // Parts are base64 text split on a line boundary;
+            // decode each and append to the zip in order.
+            try (OutputStream out = new FileOutputStream(tmpZip)) {
+                for (int part = 1; part <= 2; part++) {
+                    HttpURLConnection h = (HttpURLConnection) new URL(
+                            BASE + name + "." + part + "?t=" + System.currentTimeMillis()).openConnection();
+                    h.setConnectTimeout(20000); h.setReadTimeout(30000);
+                    h.setUseCaches(false);
+                    h.setRequestProperty("Cache-Control", "no-cache");
+                    h.setRequestProperty("User-Agent", "LunaDrive");
+                    h.setRequestProperty("Accept-Encoding", "identity");
+                    h.setRequestProperty("Accept", "application/vnd.github.raw");
+                    try {
+                        if (h.getResponseCode() != 200) throw new IOException("GitHub " + h.getResponseCode());
+                        int all = h.getContentLength();
+                        if (all <= 0 || all > 6_000_000) throw new IOException("Bad pack part size " + all);
+                        try (InputStream in = java.util.Base64.getMimeDecoder().wrap(h.getInputStream())) {
+                            byte[] buf = new byte[65536];
+                            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                        }
+                    } finally { h.disconnect(); }
                 }
-            } finally { h.disconnect(); }
+            }
             File d = dir(c, style);
             File staging = new File(d.getParentFile(), dirName(style) + ".tmp");
             deleteTree(staging);
@@ -108,6 +135,13 @@ final class IntroPack {
             }
             int want = style == Logic.INTRO_VANISH ? 216 : 168;
             if (count != want) throw new IOException("Pack frames " + count + "/" + want);
+            // Exact-native guard: a stale/wrong pack (e.g. the
+            // v1.6.29 1280x720 set) must never be marked complete.
+            android.graphics.BitmapFactory.Options bo = new android.graphics.BitmapFactory.Options();
+            bo.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(new File(staging, "f001.webp").getPath(), bo);
+            if (bo.outWidth != 1280 || bo.outHeight != 800)
+                throw new IOException("Pack frame size " + bo.outWidth + "x" + bo.outHeight);
             new FileOutputStream(new File(staging, "complete")).close();
             deleteTree(d);
             if (!staging.renameTo(d)) throw new IOException("pack rename");

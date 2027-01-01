@@ -53,7 +53,7 @@ import java.util.concurrent.Executors;
 
 /** The home screen. All positions are in the units of {@link Logic.Grid}, which fits them to any display. */
 public class HomeActivity extends Activity {
-    private static final int LOCATION = 1, SOUND = 3, BLUETOOTH = 4;
+    private static final int LOCATION = 1, BLUETOOTH = 4;
     private static final int[] LIMITS = {0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130};
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -1619,17 +1619,26 @@ public class HomeActivity extends Activity {
             // anti-double guard is untouched (Welcome.preview).
             Welcome.preview(getApplicationContext());
         });
+        setting(list, "Crystal-clear intro frames",
+                IntroPack.ready(this, Logic.INTRO_CURRENT) && IntroPack.ready(this, Logic.INTRO_VANISH)
+                        ? "HQ frames on this display (1280\u00d7800) \u2014 Current + Vanish"
+                        : "Tap to download HQ frames (hotspot on), then preview",
+                IntroPack.statusLabel(this), () -> {
+            IntroPack.ensureAsync(getApplicationContext());
+            say(IntroPack.ready(this, Logic.INTRO_CURRENT) && IntroPack.ready(this, Logic.INTRO_VANISH)
+                    ? "Crystal-clear frames already downloaded"
+                    : "Downloading crystal-clear frames \u2014 keep hotspot on");
+            main.postDelayed(() -> { if (sheet != null && "Settings".equals(sheetName)) openSettings(); }, 4000);
+        });
         int sound = Welcome.soundChoice(this);
         int voiceChoice = Welcome.choice(this);
-        setting(list, "Welcome sound", voiceChoice == Welcome.OWN
-                ? "Only your recording plays — no chime, no music"
-                : voiceChoice == Welcome.OFF
+        setting(list, "Welcome sound", voiceChoice == Welcome.OFF
                 ? "Music only — no voice"
                 : "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
             Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).apply();
             openSettings();
         });
-        setting(list, "Welcome voice", "Off: music only · System: voice + music · Yours: recording only", new String[] {"Off", "System", "Your recording"}[Welcome.choice(this)], this::openVoice);
+        setting(list, "Welcome voice", "Off: music only · System: voice + music", new String[] {"Off", "System"}[Welcome.choice(this)], this::openVoice);
         int musicVol = Logic.musicVolume(Store.prefs(this).getInt("music volume", Logic.MUSIC_MEDIUM));
         setting(list, "Music volume", "How loud the background intro sits", Logic.MUSIC_VOLUMES[musicVol], () -> {
             Store.prefs(this).edit().putInt("music volume", Logic.nextMusicVolume(musicVol)).apply();
@@ -1742,13 +1751,12 @@ public class HomeActivity extends Activity {
         FrameLayout s = openSheet("Welcome voice");
         choice(s, 98, "Off", "No voice — background music only", R.drawable.ic_muted, () -> voice(Welcome.OFF));
         choice(s, 240, "System voice", "\u201c" + Welcome.LINE.replace(". ", ".\n") + "\u201d", R.drawable.ic_sound, () -> voice(Welcome.SPOKEN));
-        choice(s, 382, "Your own recording", "Only this plays — no chime, no music", R.drawable.ic_plus, () -> pick(SOUND, "audio/*"));
     }
 
     private void voice(int choice) {
         Store.prefs(this).edit().putInt("voice", choice).apply();
         openSettings();
-        if (!muted) Welcome.play(getApplicationContext(), () -> say(choice == Welcome.OWN ? "This display can't play that file" : "This display has no voice installed. Use your own recording"));
+        if (!muted) Welcome.play(getApplicationContext(), () -> say("This display has no voice installed"));
     }
 
     private void openAbout() {
@@ -1767,44 +1775,6 @@ public class HomeActivity extends Activity {
         TextView t = text(s, TextUtils.join("\n\n", lines), 32, 120, w - 64, grid.at[Logic.SHEET][3] - 140, 23, medium, p.ink, Gravity.START);
         t.setSingleLine(false);
         t.setGravity(Gravity.TOP | Gravity.START);
-    }
-
-    // ---- The driver's own picture and sound, copied into this app so the original can be moved ----
-    private void pick(int what, String type) {
-        try {
-            startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), what);
-        } catch (RuntimeException e) {
-            say("This display has no app for choosing files");
-        }
-    }
-
-    @Override protected void onActivityResult(int what, int result, Intent data) {
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
-        android.net.Uri from = data.getData();
-        background.execute(() -> {
-boolean ok = copySound(from);
-            main.post(() -> {
-                if (root == null) build(); // Android closed the app while the file was being chosen.
-                if (!ok) say("Couldn't use that file. Choose a sound under 5 MB");
-                else voice(Welcome.OWN);
-            });
-        });
-    }
-
-    private boolean copySound(android.net.Uri from) {
-        File part = new File(getFilesDir(), "part");
-        try (InputStream in = getContentResolver().openInputStream(from); OutputStream out = new FileOutputStream(part)) {
-            byte[] b = new byte[16384];
-            long all = 0;
-            for (int n; (n = in.read(b)) > 0; ) {
-                all += n;
-                if (all > 5_000_000) return false;
-                out.write(b, 0, n);
-            }
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
-        return part.renameTo(Welcome.file(this));
     }
 
     // ---- All apps ----

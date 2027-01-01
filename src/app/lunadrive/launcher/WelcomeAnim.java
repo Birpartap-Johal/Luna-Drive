@@ -97,7 +97,9 @@ final class WelcomeAnim extends FrameLayout {
     private long handoffT() { return glideEndT() + (HANDOFF_START - GLIDE_END); }
     private long durT() { return style == Logic.INTRO_VANISH ? vt(VANISH_DUR) : glideEndT() + (DUR - GLIDE_END); }
     private long videoDur() { return style == Logic.INTRO_VANISH ? VANISH_VIDEO_DUR : VIDEO_DUR; }
-    private long carInT() { return style == Logic.INTRO_VANISH ? 3900 : CAR_IN_START; }
+    // Voice when the Swift first clearly appears (v1.6.30):
+    // Original 1.4s, Current/Vanish 4.2s (1.4 logo + 2.8 video).
+    private long carInT() { return Logic.introVoiceAtMs(style); }
     // v1.6.27 (10000% fix): NO video surface at all. Every
     // surface path failed on Johal's Topway unit — manual
     // TextureView.draw (v1.6.24 static plate), animated WebP
@@ -111,12 +113,17 @@ final class WelcomeAnim extends FrameLayout {
     // chimes/dings) started on the same timeline frame the
     // first picture frame shows: sync by timeline, and audio
     // can never be killed by a picture failure.
-    // v1.6.29 crystal clear (Johal: low-bitrate dots): the
-    // v1.6.28 crossfade blend is REMOVED — blending two frames
-    // ghosted checker dots across the car. One sharp frame
-    // only. Bundled fallback 896x504/15fps; HQ pack (fetched
-    // once on an Update/Preview tap, cached) 1280x720/24fps.
-    private static final int SEQ_FPS = 15, SEQ_RING = 16;
+    // v1.6.29: crossfade blend REMOVED (ghosted checker dots).
+    // v1.6.30 crisp+lag (Johal video): HQ pack is EXACT
+    // 1280x800 q82 (centre crop from 1080p, aspect preserved,
+    // never stretched) drawn 1:1, no scale/filter pass — the
+    // old 1280x720 pack was upscaled by the 800px screen.
+    // Lag: two decode threads (even/odd frames, each owns its
+    // ring slots), smaller ring, inBitmap reuse (no 4MB alloc
+    // churn/GC per frame), first frames pre-decoded during the
+    // S logo, no pack download during a playing intro.
+    // Bundled fallback stays 896x504/15fps cover-fit.
+    private static final int SEQ_FPS = 15, SEQ_RING = 10;
     private int seqFps = SEQ_FPS;
     private boolean seqHq;
     private final Bitmap[] seqRing = new Bitmap[SEQ_RING];
@@ -153,7 +160,9 @@ final class WelcomeAnim extends FrameLayout {
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint shinePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF centreBox = new RectF();
-    private final RectF plateDst = new RectF(); // cover-fit, aspect kept
+    private final RectF plateDst = new RectF(); // 1280x720 plate/bundled cover-fit, aspect kept
+    private final RectF frameDst = new RectF(); // HQ exact-native dst (1280x800 design)
+    private final Paint seqPaint = new Paint(); // no filter at 1:1 (crisp); filter only while gliding
     private final RectF logoBox = new RectF();
     private final RectF box = new RectF();
     private Bitmap chromeS;   // pre-rendered chrome badge at logo size
@@ -238,40 +247,47 @@ final class WelcomeAnim extends FrameLayout {
         final String dir = IntroPack.dirName(style);
         seqHq = IntroPack.ready(getContext(), style);
         if (seqHq) seqFps = IntroPack.HQ_FPS;
-        Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x720/24fps" : "bundled 896x504/15fps"));
+        Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x800/24fps exact" : "bundled 896x504/15fps"));
         final int count = seqCount();
-        new Thread(() -> {
-            int ok = 0;
-            for (int i = 0; i < count && !seqStop; i++) {
-                // Pace: never decode more than a ring ahead of the
-                // frame on screen, so a slot is only reused for a
-                // frame already shown. First frames decode during
-                // the 1.4s S logo, before they are needed.
-                while (!seqStop && i > seqIdxAt(effT) + SEQ_RING - 2) {
-                    try { Thread.sleep(20); } catch (InterruptedException e) { return; }
-                }
-                if (seqStop) return;
-                Bitmap b = null;
-                try {
-                    java.io.File hf = seqHq ? IntroPack.frame(getContext(), style, i) : null;
-                    try (java.io.InputStream in = hf != null
-                            ? new java.io.FileInputStream(hf)
-                            : getContext().getAssets().open(String.format(
-                                    java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
-                        b = BitmapFactory.decodeStream(in);
+        // Two decode threads, even/odd frames: a single thread
+        // decoding 1MP WebP at 24fps on the Topway chip fell
+        // behind when the car brightened (Johal: hanging).
+        // SEQ_RING is even, so each thread exclusively owns its
+        // slots and inBitmap reuse can never race the other.
+        final int[] okCount = {0, 0};
+        for (int parity = 0; parity < 2; parity++) {
+            final int par = parity;
+            new Thread(() -> {
+                for (int i = par; i < count && !seqStop; i += 2) {
+                    // Pace: never decode more than a ring ahead of
+                    // the frame on screen. effT<VIDEO_START (S
+                    // logo) pre-decodes the first ring of frames.
+                    while (!seqStop && i > seqIdxAt(effT) + SEQ_RING - 2) {
+                        try { Thread.sleep(15); } catch (InterruptedException e) { return; }
                     }
-                } catch (Exception e) { Diag.log("WelcomeAnim frame " + i + " failed: " + e); }
-                if (b == null) continue;
-                ok++;
-                int slot = i % SEQ_RING;
-                Bitmap old = seqRing[slot];
-                seqRing[slot] = b; seqTag[slot] = i;
-                // Recycle only frames safely behind the one drawn.
-                if (old != null && i - SEQ_RING < seqLastIdx - 1) old.recycle();
-            }
-            if (ok == 0 && !seqStop) { seqFailed = true; Diag.log("WelcomeAnim frames ALL failed, plate fallback"); }
-            else Diag.log("WelcomeAnim frames decoded " + ok + "/" + count);
-        }, "intro-frames").start();
+                    if (seqStop) return;
+                    int slot = i % SEQ_RING;
+                    Bitmap reuse = seqRing[slot];
+                    // Reuse only a frame safely behind the one on
+                    // screen (shown and superseded): overwriting
+                    // the held seqLast would tear/hang the picture.
+                    if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
+                        reuse = null;
+                    Bitmap b = decodeFrame(dir, i, reuse);
+                    if (b == null) continue;
+                    synchronized (okCount) { okCount[0]++; }
+                    seqRing[slot] = b; seqTag[slot] = i;
+                }
+                // Last thread out reports; seqFailed only if
+                // nothing at all decoded (plate fallback then).
+                synchronized (okCount) {
+                    if (++okCount[1] == 2 && !seqStop) {
+                        if (okCount[0] == 0) { seqFailed = true; Diag.log("WelcomeAnim frames ALL failed, plate fallback"); }
+                        else Diag.log("WelcomeAnim frames decoded " + okCount[0] + "/" + count);
+                    }
+                }
+            }, "intro-frames-" + par).start();
+        }
         // Video audio (Johal's chimes/dings), prepared off-main
         // during the logo, started by the draw timeline at
         // VIDEO_START. Raw names kept from the MP4 era for
@@ -290,6 +306,29 @@ final class WelcomeAnim extends FrameLayout {
                 Diag.log("WelcomeAnim video audio ready");
             } catch (Exception e) { Diag.log("WelcomeAnim video audio failed: " + e); }
         }, "intro-audio").start();
+    }
+    /** Decode one frame, reusing the slot bitmap when safe.
+        inBitmap failure (size/config mismatch) retries fresh. */
+    private Bitmap decodeFrame(String dir, int i, Bitmap reuse) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                java.io.File hf = seqHq ? IntroPack.frame(getContext(), style, i) : null;
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inMutable = true;
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                if (attempt == 0 && reuse != null) o.inBitmap = reuse;
+                try (java.io.InputStream in = hf != null
+                        ? new java.io.FileInputStream(hf)
+                        : getContext().getAssets().open(String.format(
+                                java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
+                    Bitmap b = BitmapFactory.decodeStream(in, null, o);
+                    if (b != null) return b;
+                }
+            } catch (Exception e) {
+                if (attempt == 1) Diag.log("WelcomeAnim frame " + i + " failed: " + e);
+            }
+        }
+        return null;
     }
     /** Start video audio exactly when the picture timeline
         reaches VIDEO_START; seek-align if prepare was late.
@@ -533,9 +572,25 @@ final class WelcomeAnim extends FrameLayout {
         float ps = Math.max(W / 1280f, H / 720f);
         plateDst.set((W - 1280f * ps) / 2f, (H - 720f * ps) / 2f,
                 (W + 1280f * ps) / 2f, (H + 720f * ps) / 2f);
-        if (bundled && plateBmp != null && style == Logic.INTRO_CURRENT)
-            centreBox.set(plateDst.left + 307f * ps, plateDst.top + 153f * ps,
-                    plateDst.left + 987f * ps, plateDst.top + 553f * ps);
+        if (seqHq && !seqFailed) {
+            // Exact-native HQ frames (1280x800 design, centre
+            // crop from 1080p): uniform scale only, centred —
+            // on Johal's 1280x800 panel this is 1:1, no scaling,
+            // no stretch, car proportions preserved. Car box in
+            // cropped coords: x270-1026, y170-614 (measured from
+            // the 1280x720 box through the centre crop).
+            float hs = Math.max(W / 1280f, H / 800f);
+            frameDst.set((W - 1280f * hs) / 2f, (H - 800f * hs) / 2f,
+                    (W + 1280f * hs) / 2f, (H + 800f * hs) / 2f);
+            if (style == Logic.INTRO_CURRENT)
+                centreBox.set(frameDst.left + 270f * hs, frameDst.top + 170f * hs,
+                        frameDst.left + 1026f * hs, frameDst.top + 614f * hs);
+        } else {
+            frameDst.set(plateDst);
+            if (bundled && plateBmp != null && style == Logic.INTRO_CURRENT)
+                centreBox.set(plateDst.left + 307f * ps, plateDst.top + 153f * ps,
+                        plateDst.left + 987f * ps, plateDst.top + 553f * ps);
+        }
         if (style == Logic.INTRO_ORIGINAL) return false;
         maybeStartSeqAudio(t);
         long outStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
@@ -584,10 +639,11 @@ final class WelcomeAnim extends FrameLayout {
             c.scale(sc, sc);
             c.translate(-centreBox.centerX(), -centreBox.centerY());
         }
-        bmpPaint.setAlpha(Math.round(255 * va));
-        c.drawBitmap(frame, null, plateDst, bmpPaint); // one sharp frame, no blend (v1.6.29)
+        seqPaint.setAlpha(Math.round(255 * va));
+        seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
+        c.drawBitmap(frame, null, frameDst, seqPaint); // one sharp frame, no blend
         if (glide) c.restore();
-        bmpPaint.setAlpha(255);
+        seqPaint.setAlpha(255);
         return true;
     }
 

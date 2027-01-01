@@ -9,14 +9,12 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
-import java.io.File;
 
 /** An optional greeting. Johal's spec: it plays EVERY time the screen turns on
     (wake from off), however short the stop, and on a genuine cold boot. It must
@@ -37,7 +35,7 @@ import java.io.File;
     covers a full reboot. Every arm/greeting/suppression/front-bring is
     logged to diagnostics; no pop-ups. */
 final class Welcome {
-    static final int OFF = 0, SPOKEN = 1, OWN = 2;
+    static final int OFF = 0, SPOKEN = 1; // own recording removed v1.6.30 (Johal)
     /** Exact words of the bundled system voice (res/raw/welcome_voice.mp3,
         transcribed v1.3.4 after Johal spotted the settings subtitle quoting
         a different line). Settings subtitle and the TTS fallback both use
@@ -117,6 +115,11 @@ final class Welcome {
         become the Welcome sound toggle; animation always on. */
     static void migrate(Context c) {
         Context app = c.getApplicationContext();
+        if (Store.prefs(app).getInt("voice", SPOKEN) == 2) {
+            Store.prefs(app).edit().putInt("voice", SPOKEN).commit();
+            Diag.init(app);
+            Diag.log("Luna Drive v1.6.30: own recording removed, voice=System");
+        }
         if (Store.prefs(app).getBoolean("v130", false)) return;
         boolean chime = pref(app, "welcome chime"), music = pref(app, "welcome music");
         int sound = Logic.migratedWelcomeSound(chime, music);
@@ -160,9 +163,10 @@ final class Welcome {
     static boolean armed(Context c) { return Store.prefs(c).getLong(ARMED, 0) != 0; }
     private Welcome() {}
 
-    static File file(Context c) { return new File(c.getFilesDir(), "welcome"); }
-
-    static int choice(Context c) { return Math.max(OFF, Math.min(OWN, Store.prefs(c).getInt("voice", OWN))); }
+    static int choice(Context c) {
+        // Saved 2 = own recording (removed v1.6.30) -> System.
+        return Logic.voiceChoice(Store.prefs(c).getInt("voice", SPOKEN));
+    }
 
     /** Johal's welcome interval: minimum minutes the screen must have been
         off before the greeting plays. 0 = None (every wake, his old spec). */
@@ -497,7 +501,9 @@ final class Welcome {
     static synchronized void preview(Context c) {
         Diag.init(c);
         migrate(c);
-        IntroPack.ensureAsync(c); // fetch HQ pack once; this preview may still be bundled
+        // v1.6.30: never download the HQ pack during a playing
+        // intro (decode+network together hung frames). Download
+        // is the explicit Settings HQ row / Update tap instead.
         Diag.log("Welcome preview from Settings (guard/interval untouched)");
         trace("preview");
         beginIntro(c);
@@ -532,9 +538,7 @@ final class Welcome {
         after the voice, then cosine-fades 8.8-11.0s and stops
         (approved v1.3.3 timeline; never loops). Modes: Off =
         music only, System = Chime + Music / Music only toggle,
-        Own recording = recording alone. The voice
-        is the bundled recording unless Johal picked his own file /
-        TTS / off. MediaPlayer.create() prepares synchronously and
+        The voice is the bundled recording (TTS fallback only). MediaPlayer.create() prepares synchronously and
         can block on the Topway unit, so prepare/play is off-main
         (on-main stalls froze the glide, v1.2.1). */
     private static Audio audio;
@@ -574,14 +578,12 @@ final class Welcome {
         Audio(Context c, Runnable failed, int gen) {
             this.c = c; this.failed = failed; this.gen = gen;
             voiceChoice = choice(c);
-            // Own recording has the chime baked in: never add ours.
             sound = Logic.effectiveWelcomeSound(soundChoice(c), voiceChoice);
             level = musicLevel(c);
             style = Logic.introStyle(Store.prefs(c).getInt("intro style", Logic.INTRO_CURRENT));
             // Focus/attrs eagerly, on the arming thread: v1.3.0
             // read am/attrs in carShown() while the logo threads
-            // were still creating them — own recording then died
-            // on a null AudioManager and the welcome was silent.
+            // were still creating them and the welcome was silent.
             focus();
             // Pre-prepare bed+chime NOW, before the animation's
             // first frame: MediaPlayer.create on the cold unit
@@ -641,8 +643,7 @@ final class Welcome {
             new Thread(() -> { focus(); startBed(ep); }, "welcome-music-early").start();
         }
         /** Logo on screen: chime now, and only now (never with
-            Johal's own recording — its chime is baked in); the
-            music intro fades in under it from the same moment. */
+            the music intro fades in under it from the same moment. */
         void logoShown() {
             final int ep;
             synchronized (this) {
@@ -655,12 +656,10 @@ final class Welcome {
                 logoAt = SystemClock.elapsedRealtime();
                 ep = epoch;
             }
-            trace(voiceChoice == OWN ? "own-recording-only"
-                    : sound == Logic.SOUND_CHIME_MUSIC ? "chime+music" : "music-only");
+            trace(sound == Logic.SOUND_CHIME_MUSIC ? "chime+music" : "music-only");
             Diag.log("Welcome audio gen=" + gen + " epoch=" + ep + ": logo, voice=" + voiceChoice
                     + " sound=" + Logic.WELCOME_SOUNDS[sound]
                     + " music=" + Logic.welcomeMusicPlays(voiceChoice));
-            if (!Logic.welcomeMusicPlays(voiceChoice)) return; // own recording alone
             // Approved 9s timeline, anchored at the logo (v1.3.3):
             // fade starts at 6.8s and the bed stops/releases at
             // 9.0s, whatever the 5.2s animation or voice completion
@@ -812,9 +811,7 @@ final class Welcome {
                 synchronized (this) { if (!current(ep)) return; }
                 if (!tapFaded) fadeBed(level, Logic.MUSIC_RISE_MS);
                 // Music modes end on the logo timeline (fade
-                // 8.8-11.0s); own recording alone ends after itself.
-                if (!Logic.welcomeMusicPlays(voiceChoice))
-                    main.postDelayed(() -> { if (current(ep)) finish(); }, 700);
+                // 8.8-11.0s).
             });
         }
         /** Fade the bed to a level; a newer fade supersedes any
@@ -963,37 +960,11 @@ final class Welcome {
                 new Thread(() -> playBundled(ep, done, true), "welcome-voice").start();
                 return;
             }
-            new Thread(() -> {
-                try {
-                    if (voiceChoice == OWN) {
-                        File own = file(c);
-                        if (own.exists() && own.length() > 0) {
-                            MediaPlayer p = MediaPlayer.create(c, Uri.fromFile(own));
-                            if (p != null) {
-                                if (startVoice(ep, p, done, true)) {
-                                    Diag.log("Welcome gen=" + gen + ": own recording playing, "
-                                            + own.length() + " bytes, " + p.getDuration() + "ms");
-                                    return;
-                                }
-                                return; // superseded: released in startVoice
-                            }
-                            Diag.log("Welcome: own recording would not decode, bundled voice instead");
-                        } else {
-                            Diag.log("Welcome: own recording missing/empty, bundled voice instead");
-                        }
-                    }
-                } catch (RuntimeException e) {
-                    Diag.log("Welcome: voice start failed " + e + ", bundled voice instead");
-                }
-                playBundled(ep, done);
-            }, "welcome-voice").start();
+            new Thread(() -> playBundled(ep, done), "welcome-voice").start();
         }
         /** Start a voice player only if this greeting/epoch is
             still live and no voice is already playing. */
-        boolean startVoice(int ep, MediaPlayer p, Runnable done, boolean own) {
-            return startVoice(ep, p, done, own, false);
-        }
-        boolean startVoice(int ep, MediaPlayer p, Runnable done, boolean own, boolean ttsFallback) {
+        boolean startVoice(int ep, MediaPlayer p, Runnable done, boolean ttsFallback) {
             p.setVolume(1f, 1f);
             boolean[] fell = {false};
             p.setOnCompletionListener(x -> {
@@ -1005,8 +976,7 @@ final class Welcome {
                 Diag.log("Welcome gen=" + gen + ": voice error what=" + what + " extra=" + extra);
                 x.release();
                 synchronized (this) { if (voice == x) voice = null; }
-                if (own && !fell[0] && current(ep)) { fell[0] = true; playBundled(ep, done); }
-                else if (ttsFallback && !fell[0] && current(ep)) { fell[0] = true; speak(ep, done); }
+                if (ttsFallback && !fell[0] && current(ep)) { fell[0] = true; speak(ep, done); }
                 else if (current(ep)) done.run();
                 return true;
             });
@@ -1026,7 +996,7 @@ final class Welcome {
                 else { if (failed != null) failed.run(); done.run(); }
                 return;
             }
-            startVoice(ep, p, done, false, ttsFallback);
+            startVoice(ep, p, done, ttsFallback);
         }
         void speak(int ep, Runnable done) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -1096,12 +1066,12 @@ final class Welcome {
                     Diag.log("Welcome gen=" + a.gen + ": logo callback missed, music/voice only (no late chime)");
                     a.suppressChime = true; // chime only while S logo is there
                     a.logoShown();
-                    main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.INTRO_VOICE_AT_MS);
+                    main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.introVoiceAtMs(a.style));
                 }
             }, 4000);
         } else {
             a.logoShown();
-            main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.INTRO_VOICE_AT_MS);
+            main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.introVoiceAtMs(a.style));
         }
     }
 

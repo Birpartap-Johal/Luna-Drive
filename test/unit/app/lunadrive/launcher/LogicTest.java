@@ -428,15 +428,22 @@ public class LogicTest {
         assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.migratedWelcomeSound(true, false));
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, true));
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.migratedWelcomeSound(false, false));
-        // Amended voice modes: Off=music only, System=toggle
-        // applies, Own=recording alone (no chime, no music).
+        // Voice modes v1.6.30: Off=music only, System=toggle
+        // applies; own recording removed, saved 2 -> System.
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(0, Logic.VOICE_OFF));
         assertEquals(Logic.SOUND_CHIME_MUSIC, Logic.effectiveWelcomeSound(0, Logic.VOICE_SYSTEM));
         assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(1, Logic.VOICE_SYSTEM));
-        assertEquals(Logic.SOUND_MUSIC_ONLY, Logic.effectiveWelcomeSound(0, Logic.VOICE_OWN));
+        assertEquals(Logic.VOICE_OFF, Logic.voiceChoice(0));
+        assertEquals(Logic.VOICE_SYSTEM, Logic.voiceChoice(1));
+        assertEquals(Logic.VOICE_SYSTEM, Logic.voiceChoice(2));
+        assertEquals(Logic.VOICE_SYSTEM, Logic.voiceChoice(99));
         assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_OFF));
         assertTrue(Logic.welcomeMusicPlays(Logic.VOICE_SYSTEM));
-        assertFalse(Logic.welcomeMusicPlays(Logic.VOICE_OWN));
+        // Voice starts when the Swift appears (v1.6.30): Original
+        // car fade-in 1.4s; Current/Vanish 1.4 logo + 2.8 video.
+        assertEquals(1400, Logic.introVoiceAtMs(Logic.INTRO_ORIGINAL));
+        assertEquals(4200, Logic.introVoiceAtMs(Logic.INTRO_CURRENT));
+        assertEquals(4200, Logic.introVoiceAtMs(Logic.INTRO_VANISH));
         // Single-instance generation/epoch guard + hard ceiling.
         assertTrue(Logic.audioCurrent(3, 3, 1, 1, false));
         assertFalse(Logic.audioCurrent(2, 3, 1, 1, false));

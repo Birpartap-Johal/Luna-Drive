@@ -549,7 +549,16 @@ final class Logic {
         car comes in. The welcome voice starts as the car fades in,
         over the chime's tail (chime ducked), not after it ends. */
     static final long INTRO_CHIME_AT_MS = 0;    // logo first frame
-    static final long INTRO_VOICE_AT_MS = 1400; // car fade-in start
+    static final long INTRO_VOICE_AT_MS = 1400; // Original: car fade-in start
+    /** v1.6.30 (Johal video): System voice starts when the Swift
+        first clearly appears. Original car fades in at 1.4s.
+        Current/Vanish: S logo 1.4s, then his video — silhouette
+        ~2.5s in, car clearly there ~2.8s in, so voice at
+        1.4+2.8=4.2s. Background music still starts at the S logo
+        in every style; only the voice moves. */
+    static long introVoiceAtMs(int style) {
+        return introStyle(style) == INTRO_ORIGINAL ? INTRO_VOICE_AT_MS : 4200;
+    }
     /** Background intro music (v1.2.7, Johal: "we only need the
         intro part of the song under the welcome audio"): an
         instrumental intro of Johal's song (Erika Lundmoen,
@@ -573,18 +582,22 @@ final class Logic {
     static final String[] WELCOME_SOUNDS = {"Chime + Music", "Music only"};
     static int welcomeSound(int saved) { return saved == SOUND_MUSIC_ONLY ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
     static int nextWelcomeSound(int cur) { return welcomeSound(cur) == SOUND_CHIME_MUSIC ? SOUND_MUSIC_ONLY : SOUND_CHIME_MUSIC; }
-    /** Welcome voice modes (Johal, v1.3.2 amended spec):
+    /** Welcome voice modes (v1.6.30, Johal: remove own recording;
+        a different voice will be made by Tsukiyomi and pushed in
+        an update instead):
         0 Off — background music only, no chime, no voice.
         1 System — system voice + music; the Chime+Music /
           Music only toggle applies only here.
-        2 Own recording — ONLY his recording: no chime (it is
-          baked in; he heard it twice), no background music. */
-    static final int VOICE_OFF = 0, VOICE_SYSTEM = 1, VOICE_OWN = 2;
+        Saved 2 (own recording, pre-v1.6.30) migrates to System. */
+    static final int VOICE_OFF = 0, VOICE_SYSTEM = 1;
+    static int voiceChoice(int saved) {
+        return saved == VOICE_OFF ? VOICE_OFF : VOICE_SYSTEM;
+    }
     static int effectiveWelcomeSound(int saved, int voiceChoice) {
-        return voiceChoice == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
+        return voiceChoice(voiceChoice) == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
     }
     static boolean welcomeMusicPlays(int voiceChoice) {
-        return voiceChoice != VOICE_OWN;
+        return true; // Off and System both keep the background music
     }
     /** Hard ceiling for one greeting's audio, from arming: the
         music must end just after the welcome, never loop on
@@ -671,7 +684,7 @@ final class Logic {
         "perfect"): music starts with the logo at t=0, voice
         1.4-6.08s, music rises after the voice, cosine fade
         8.8-11.0s, then stop/release — never loop. Applies to
-        Off and both System modes; own recording plays alone. */
+        Off and both System modes. */
     static final long INTRO_MUSIC_FADE_AT_MS = 8800;
     static final long MUSIC_FADE_OUT_COS_MS = 2200;
     static final long INTRO_AUDIO_TOTAL_MS =
