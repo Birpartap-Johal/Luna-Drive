@@ -497,6 +497,29 @@ public class LogicTest {
         assertTrue(Logic.greetSuppressed(L + 24000, L, false, 4000));
         assertFalse(Logic.greetSuppressed(L + 660000, L, false, 60000));
         assertFalse(Logic.greetSuppressed(L + 3600000, L, false, -1));
+        // v1.6.31 guard settings: interval 1/2/3 (default 3),
+        // toggle off. Short cycle off 80s away 4s back 84s:
+        // guard 3 suppresses, guard 1 also (since 24s <1min),
+        // back at 154s (since 94s): guard 1 greets, 2/3 suppress.
+        assertEquals(3, Logic.guardMinutes(0));
+        assertEquals(1, Logic.guardMinutes(1));
+        assertEquals(2, Logic.guardMinutes(2));
+        assertEquals(3, Logic.guardMinutes(9));
+        assertTrue(Logic.greetSuppressed(84000, 60000, false, 4000, true, 1));
+        assertFalse(Logic.greetSuppressed(154000, 60000, false, 4000, true, 1));
+        assertTrue(Logic.greetSuppressed(154000, 60000, false, 4000, true, 2));
+        assertFalse(Logic.greetSuppressed(214000, 60000, false, 4000, true, 2));
+        assertTrue(Logic.greetSuppressed(214000, 60000, false, 4000, true, 3));
+        // Guard off: genuine short off/on after intro greets at
+        // once; flicker during intro, duplicate with no recorded
+        // off, and same-start duplicate still suppressed.
+        assertFalse(Logic.greetSuppressed(84000, 60000, false, 4000, false, 3));
+        assertFalse(Logic.greetSuppressed(77000, 60000, false, 1000, false, 3));
+        assertTrue(Logic.greetSuppressed(67000, 60000, false, 5000, false, 3));
+        assertTrue(Logic.greetSuppressed(90000, 60000, false, -1, false, 3));
+        assertTrue(Logic.greetSuppressed(L + 120000, L, false, -1, false, 3));
+        assertTrue(Logic.greetSuppressed(61000, 60000, false, 400000, false, 3));
+        assertFalse(Logic.greetSuppressed(662000, 60000, false, 600000, false, 3));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
         // fade 8.8-11.0s, total 9s, never loop.
         assertEquals(0.4f, Logic.CHIME_LEVEL, 0.001f);

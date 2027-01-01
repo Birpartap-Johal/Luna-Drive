@@ -180,6 +180,14 @@ final class Welcome {
         int m = intervalMinutes(c);
         return m == 0 ? "None" : m + " min";
     }
+    /** Double-intro guard (v1.6.31, Johal): on/off + 1/2/3 min
+        window, default on/3 (previous hard-coded behaviour). */
+    static boolean guardOn(Context c) {
+        return Store.prefs(c).getBoolean("double intro guard", true);
+    }
+    static int guardMinutes(Context c) {
+        return Logic.guardMinutes(Store.prefs(c).getInt("guard interval", 3));
+    }
     /** True if this wake may greet under the interval. awayMs < 0 means the
         off duration is unknown (screen-off missed while process was dead):
         greet only when interval is None, otherwise stay silent rather than
@@ -438,9 +446,10 @@ final class Welcome {
         (off after the intro finished, away >=3s). The old
         resetClaimIfAway cleared the claim for ANY >3s flicker —
         exactly the long-idle double intro. */
-    private static synchronized boolean claimGreet(long now, long awayMs) {
+    private static synchronized boolean claimGreet(Context c, long now, long awayMs) {
         if (lastGreetClaimAt >= 0
-                && Logic.greetSuppressed(now, lastGreetClaimAt, false, awayMs)) return false;
+                && Logic.greetSuppressed(now, lastGreetClaimAt, false, awayMs,
+                        guardOn(c), guardMinutes(c))) return false;
         lastGreetClaimAt = now; return true;
     }
     private static synchronized void greet(final Context c, String why, boolean bootTrigger, long awayMs) {
@@ -451,7 +460,7 @@ final class Welcome {
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
-        if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
+        if (Logic.greetSuppressed(now, last, bootTrigger, awayMs, guardOn(c), guardMinutes(c))) {
             markDecided();
             Diag.log("Welcome suppressed (anti-double guard, greeted " + ((now - last) / 1000)
                     + "s ago, away=" + (awayMs < 0 ? "none" : (awayMs / 1000) + "s")
@@ -468,7 +477,7 @@ final class Welcome {
             Diag.log("Welcome suppressed (audio already live gen=" + live.gen + "): " + why);
             return;
         }
-        if (!claimGreet(now, awayMs)) {
+        if (!claimGreet(c, now, awayMs)) {
             // Claim held: ALWAYS suppress (v1.6.7). The old boot
             // exception fell through and greeted a second time
             // when BOOT_COUNT changed between triggers — Johal's

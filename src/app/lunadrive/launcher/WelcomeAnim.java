@@ -129,6 +129,9 @@ final class WelcomeAnim extends FrameLayout {
     private final Bitmap[] seqRing = new Bitmap[SEQ_RING];
     private final int[] seqTag = new int[SEQ_RING];
     private volatile boolean seqStop, seqFailed;
+    private volatile int seqGen; // bumped on fallback/stop: old decode threads exit
+    private boolean seqFallbackTried;
+    private volatile long seqDeadlineBase = VIDEO_START; // per decode attempt
     private volatile int seqLastIdx = -1;
     private Bitmap seqLast;
     private MediaPlayer seqAudio;
@@ -224,7 +227,7 @@ final class WelcomeAnim extends FrameLayout {
                         frames[i] = BitmapFactory.decodeStream(in, null, o);
                         in.close();
                     }
-                } catch (Exception e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
+                } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
                 int ok = 0; for (Bitmap f : frames) if (f != null) ok++;
                 if (ok == APPEAR_FRAMES) appearFrames = frames;
                 else Diag.log("WelcomeAnim appear frames incomplete " + ok + "/" + APPEAR_FRAMES + " (cutout fallback)");
@@ -243,51 +246,10 @@ final class WelcomeAnim extends FrameLayout {
         return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
     private void setupFrames() {
-        java.util.Arrays.fill(seqTag, -1);
-        final String dir = IntroPack.dirName(style);
         seqHq = IntroPack.ready(getContext(), style);
         if (seqHq) seqFps = IntroPack.HQ_FPS;
         Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x800/24fps exact" : "bundled 896x504/15fps"));
-        final int count = seqCount();
-        // Two decode threads, even/odd frames: a single thread
-        // decoding 1MP WebP at 24fps on the Topway chip fell
-        // behind when the car brightened (Johal: hanging).
-        // SEQ_RING is even, so each thread exclusively owns its
-        // slots and inBitmap reuse can never race the other.
-        final int[] okCount = {0, 0};
-        for (int parity = 0; parity < 2; parity++) {
-            final int par = parity;
-            new Thread(() -> {
-                for (int i = par; i < count && !seqStop; i += 2) {
-                    // Pace: never decode more than a ring ahead of
-                    // the frame on screen. effT<VIDEO_START (S
-                    // logo) pre-decodes the first ring of frames.
-                    while (!seqStop && i > seqIdxAt(effT) + SEQ_RING - 2) {
-                        try { Thread.sleep(15); } catch (InterruptedException e) { return; }
-                    }
-                    if (seqStop) return;
-                    int slot = i % SEQ_RING;
-                    Bitmap reuse = seqRing[slot];
-                    // Reuse only a frame safely behind the one on
-                    // screen (shown and superseded): overwriting
-                    // the held seqLast would tear/hang the picture.
-                    if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
-                        reuse = null;
-                    Bitmap b = decodeFrame(dir, i, reuse);
-                    if (b == null) continue;
-                    synchronized (okCount) { okCount[0]++; }
-                    seqRing[slot] = b; seqTag[slot] = i;
-                }
-                // Last thread out reports; seqFailed only if
-                // nothing at all decoded (plate fallback then).
-                synchronized (okCount) {
-                    if (++okCount[1] == 2 && !seqStop) {
-                        if (okCount[0] == 0) { seqFailed = true; Diag.log("WelcomeAnim frames ALL failed, plate fallback"); }
-                        else Diag.log("WelcomeAnim frames decoded " + okCount[0] + "/" + count);
-                    }
-                }
-            }, "intro-frames-" + par).start();
-        }
+        startDecodeThreads();
         // Video audio (Johal's chimes/dings), prepared off-main
         // during the logo, started by the draw timeline at
         // VIDEO_START. Raw names kept from the MP4 era for
@@ -304,15 +266,82 @@ final class WelcomeAnim extends FrameLayout {
                     seqAudio = mp; seqAudioReady = true;
                 }
                 Diag.log("WelcomeAnim video audio ready");
-            } catch (Exception e) { Diag.log("WelcomeAnim video audio failed: " + e); }
+            } catch (Throwable e) { Diag.log("WelcomeAnim video audio failed: " + e); }
         }, "intro-audio").start();
+    }
+    /** HQ decode died/late on wake (v1.6.31, Johal Vanish pitch
+        black, audio fine): fall back to the bundled frames so
+        the disappearance still plays; plate only if bundled
+        also fails. Crisp HQ path itself is untouched. */
+    private void seqFallback(String why) {
+        if (seqFailed) return;
+        if (seqHq && !seqFallbackTried) {
+            seqFallbackTried = true;
+            seqDeadlineBase = Math.max(effT, VIDEO_START); // bundled gets its own 600ms
+            Diag.log("WelcomeAnim HQ frames " + why + ", bundled fallback");
+            seqHq = false; seqFps = SEQ_FPS;
+            seqLast = null; seqLastIdx = -1;
+            java.util.Arrays.fill(seqTag, -1);
+            startDecodeThreads();
+        } else {
+            seqFailed = true;
+            Diag.log("WelcomeAnim frames " + why + ", plate fallback");
+        }
+    }
+    private void startDecodeThreads() {
+        final int gen = ++seqGen;
+        java.util.Arrays.fill(seqTag, -1);
+        final String dir = IntroPack.dirName(style);
+        final boolean hq = seqHq;
+        final int count = seqCount();
+        // Two decode threads, even/odd frames: a single thread
+        // decoding 1MP WebP at 24fps on the Topway chip fell
+        // behind when the car brightened (Johal: hanging).
+        // SEQ_RING is even, so each thread exclusively owns its
+        // slots and inBitmap reuse can never race the other.
+        final int[] okCount = {0, 0};
+        for (int parity = 0; parity < 2; parity++) {
+            final int par = parity;
+            new Thread(() -> {
+                try {
+                    for (int i = par; i < count && !seqStop && gen == seqGen; i += 2) {
+                        while (!seqStop && gen == seqGen && i > seqIdxAt(effT) + SEQ_RING - 2) {
+                            try { Thread.sleep(15); } catch (InterruptedException e) { return; }
+                        }
+                        if (seqStop || gen != seqGen) return;
+                        int slot = i % SEQ_RING;
+                        Bitmap reuse = seqRing[slot];
+                        if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
+                            reuse = null;
+                        Bitmap b = decodeFrame(dir, i, reuse, hq);
+                        if (b == null) continue;
+                        if (seqStop || gen != seqGen) { b.recycle(); return; }
+                        synchronized (okCount) { okCount[0]++; }
+                        seqRing[slot] = b; seqTag[slot] = i;
+                    }
+                } catch (Throwable e) {
+                    // OutOfMemoryError here used to kill the thread
+                    // silently: completion never reached 2,
+                    // seqFailed never latched, black owned the
+                    // screen for the whole video (Johal v1.6.30).
+                    Diag.log("WelcomeAnim decode thread died: " + e);
+                } finally {
+                    synchronized (okCount) {
+                        if (++okCount[1] == 2 && !seqStop && gen == seqGen) {
+                            if (okCount[0] == 0) seqFallback("ALL failed");
+                            else Diag.log("WelcomeAnim frames decoded " + okCount[0] + "/" + count);
+                        }
+                    }
+                }
+            }, "intro-frames-" + par).start();
+        }
     }
     /** Decode one frame, reusing the slot bitmap when safe.
         inBitmap failure (size/config mismatch) retries fresh. */
-    private Bitmap decodeFrame(String dir, int i, Bitmap reuse) {
+    private Bitmap decodeFrame(String dir, int i, Bitmap reuse, boolean hq) {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                java.io.File hf = seqHq ? IntroPack.frame(getContext(), style, i) : null;
+                java.io.File hf = hq ? IntroPack.frame(getContext(), style, i) : null;
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inMutable = true;
                 o.inPreferredConfig = Bitmap.Config.ARGB_8888;
@@ -324,7 +353,7 @@ final class WelcomeAnim extends FrameLayout {
                     Bitmap b = BitmapFactory.decodeStream(in, null, o);
                     if (b != null) return b;
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) { // incl. OutOfMemoryError on wake
                 if (attempt == 1) Diag.log("WelcomeAnim frame " + i + " failed: " + e);
             }
         }
@@ -363,7 +392,7 @@ final class WelcomeAnim extends FrameLayout {
         }
     }
     private void releaseVideo() {
-        seqStop = true;
+        seqStop = true; seqGen++;
         MediaPlayer mp; synchronized (this) { mp = seqAudio; seqAudio = null; seqAudioReady = false; }
         if (mp != null) { try { mp.release(); } catch (RuntimeException ignored) {} }
     }
@@ -381,7 +410,25 @@ final class WelcomeAnim extends FrameLayout {
     @Override protected void onDetachedFromWindow() {
         driving = false;
         releaseVideo();
-        if (appearFrames != null) { for (Bitmap f : appearFrames) if (f != null) f.recycle(); appearFrames = null; }
+        // Recycle everything this animation owns (v1.6.31):
+        // retained 1280x800 ring/ground/plate bitmaps starved
+        // the NEXT wake's HQ decode into OOM. Car is shared
+        // with the dashboard: never recycled here.
+        for (int i = 0; i < seqRing.length; i++) {
+            if (seqRing[i] != null && !seqRing[i].isRecycled()) seqRing[i].recycle();
+            seqRing[i] = null; seqTag[i] = -1;
+        }
+        seqLast = null; seqLastIdx = -1;
+        if (groundBmp != null) { groundBmp.recycle(); groundBmp = null; }
+        if (plateBmp != null) { plateBmp.recycle(); plateBmp = null; }
+        if (chromeS != null) { chromeS.recycle(); chromeS = null; }
+        if (glowBmp != null) { glowBmp.recycle(); glowBmp = null; }
+        if (wipeBmp != null) { wipeBmp.recycle(); wipeBmp = null; }
+        if (shineFrames != null) {
+            for (Bitmap f : shineFrames) if (f != null) f.recycle();
+            shineFrames = null;
+        }
+        if (appearFrames != null) { for (Bitmap f : appearFrames) if (f != null && !f.isRecycled()) f.recycle(); appearFrames = null; }
         Choreographer.getInstance().removeFrameCallback(frameCb);
         super.onDetachedFromWindow();
     }
@@ -596,6 +643,12 @@ final class WelcomeAnim extends FrameLayout {
         long outStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
         long outEnd = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_END) : glideStartT() + 900;
         if (t < VIDEO_START || t >= outEnd) return false;
+        // Deadline latch (v1.6.31): no first frame 600ms into
+        // the video segment = decode is dead/late on this wake;
+        // fall back (bundled frames, then plate) instead of
+        // pitch black for the whole segment.
+        if (!seqFailed && seqLast == null && t >= seqDeadlineBase + 600)
+            seqFallback("no first frame by deadline");
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
@@ -624,7 +677,18 @@ final class WelcomeAnim extends FrameLayout {
             if (frame != null && !frame.isRecycled()) { seqLast = frame; seqLastIdx = idx; }
             else frame = seqLast; // decode lag: hold last frame, never black
         }
-        if (frame == null || frame.isRecycled()) return true; // first frames still decoding: black, brief
+        if (frame == null || frame.isRecycled()) {
+            // First frames still decoding: mist/end plate, never
+            // pitch black (Johal v1.6.30 Vanish wake).
+            if (plateBmp != null) {
+                float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
+                        * (1 - ease(seg(t, outStart, outEnd)));
+                bmpPaint.setAlpha(Math.round(255 * pa));
+                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                bmpPaint.setAlpha(255);
+            }
+            return true;
+        }
         float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                 * (1 - ease(seg(t, outStart, outEnd)));
         if (va <= 0.01f) return true;

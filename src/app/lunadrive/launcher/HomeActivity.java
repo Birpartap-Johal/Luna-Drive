@@ -1650,6 +1650,20 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).apply();
             openSettings();
         });
+        boolean guard = Welcome.guardOn(this);
+        setting(list, "Double-intro guard",
+                guard ? "Short off/on inside the guard interval does not replay the intro"
+                        : "Off: genuine off/on replays; flicker during intro still blocked",
+                guard ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("double intro guard", !guard).apply();
+            openSettings();
+        });
+        int guardMin = Welcome.guardMinutes(this);
+        setting(list, "Guard interval", "Guard window after the intro starts",
+                guardMin + " min", () -> {
+            Store.prefs(this).edit().putInt("guard interval", guardMin % 3 + 1).apply();
+            openSettings();
+        });
 
         // ---- Appearance: theme and the car picture ----
         section(list, Logic.SETTINGS_SECTIONS[1]);

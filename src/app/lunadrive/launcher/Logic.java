@@ -637,9 +637,33 @@ final class Logic {
         BOOT_COMPLETED then SCREEN_ON minutes later), is the same
         start and is suppressed. awayMs < 0 = off duration
         unknown / no screen-off recorded. */
+    /** Guard settings (v1.6.31, Johal): toggle + 1/2/3 min
+        window (default on, 3 = pre-v1.6.31 behaviour). */
+    static int guardMinutes(int saved) {
+        return saved == 1 || saved == 2 ? saved : 3;
+    }
     static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs) {
+        return greetSuppressed(now, last, bootTrigger, awayMs, true, 3);
+    }
+    static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs,
+                                   boolean guardOn, int guardMinutes) {
         if (last < 0 || now < last) return false;
         long since = now - last;
+        if (!guardOn) {
+            // Guard off (Johal): a genuine recorded off/on after
+            // the intro finished greets again, however short.
+            // Still never double-greet: duplicate trigger with no
+            // recorded screen-off, an off that predates the last
+            // greet (same start), or a flicker off DURING the
+            // intro that returns quickly.
+            if (awayMs < 0) return since < 900000
+                    || (bootTrigger && last <= 300000 && since < 900000);
+            long offAt = now - awayMs;
+            if (offAt <= last) return since < 900000;
+            if (offAt < last + INTRO_DONE_MS && awayMs < 30000) return true;
+            return false;
+        }
+        long guardMs = guardMinutes(guardMinutes) * 60000L;
         // v1.6.19 deep audit (simulated every trigger): three
         // holes remained. (1) A duplicate wake trigger with NO
         // recorded screen-off >90s after a long-idle wake greet
@@ -657,7 +681,7 @@ final class Logic {
         // still greets, as does any wake after a long stop.
         boolean genuineRearm = awayMs >= 3000
                 && now - awayMs >= last + INTRO_DONE_MS
-                && (awayMs >= 30000 || since >= 180000);
+                && (awayMs >= 30000 || since >= guardMs);
         if (genuineRearm) return false;
         if (since < 300000) return true;
         if (awayMs < 0 && since < 900000) return true;
