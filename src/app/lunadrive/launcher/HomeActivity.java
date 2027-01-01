@@ -1606,6 +1606,25 @@ public class HomeActivity extends Activity {
         scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    /** Intro diagnostic (v1.6.41, replaces Last wake at Johal's
+        request): one screenshot-able screen with the last intro's
+        decode/draw counters. */
+    private void openIntroDiag() {
+        FrameLayout s = openSheet("Intro diagnostic");
+        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
+        ScrollView scroll = new ScrollView(this);
+        TextView t = new TextView(this);
+        t.setText("Version " + Install.version(this)
+                + "\n" + Store.prefs(this).getString("intro diag", "No intro finished yet on this version.")
+                + "\n\n" + Diag.text());
+        t.setTextSize(19);
+        t.setTypeface(android.graphics.Typeface.MONOSPACE);
+        t.setTextColor(p.ink);
+        t.setPadding(px(32), px(16), px(32), px(32));
+        scroll.addView(t);
+        put(s, scroll, 0, 98, w, h - 98);
+    }
+
     // ---- Settings, which is also the first thing a new user sees ----
     private int settingY;
 
@@ -1681,7 +1700,7 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).commit();
             openSettings();
         });
-        setting(list, "Last wake", Welcome.lastDecision(this), "", this::openSettings);
+        setting(list, "Intro diagnostic", "Last intro counters — screenshot this if black/purple", "Open", this::openIntroDiag);
         // ---- Appearance: theme and the car picture ----
         section(list, Logic.SETTINGS_SECTIONS[1]);
         int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));

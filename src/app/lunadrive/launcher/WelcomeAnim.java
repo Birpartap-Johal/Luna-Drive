@@ -136,6 +136,13 @@ final class WelcomeAnim extends FrameLayout {
     private volatile Bitmap seqLast;
     private volatile int seqDrawnIdx = -1; // frame actually drawn (deadline key, v1.6.34)
     private int seqDrawnCount; // video frames actually painted (finish log, v1.6.39)
+    // v1.6.41 intro diagnostic (Johal: picture-readable): counters
+    // persisted at finish + a small strip during the video segment.
+    private volatile int diagDecodeOk, diagDecodeFail, diagDrawCalls, diagPlateDrawn;
+    private volatile boolean diagCanvasHw;
+    private volatile String diagFrameInfo = "none";
+    private final Paint diagPaint = new Paint();
+    private final Paint basePaint = new Paint();
     private MediaPlayer seqAudio;
     private volatile boolean seqAudioReady;
     private boolean seqAudioStarted, seqAudioPaused;
@@ -350,8 +357,9 @@ final class WelcomeAnim extends FrameLayout {
                             if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
                                 reuse = null;
                         }
-                        Bitmap b = decodeFrame(dir, i, reuse, hq);
-                        if (b == null) continue;
+                        Bitmap b = decodeFrame(dir, i, null, hq); // v1.6.41: NO inBitmap reuse — mutable shared frame bitmaps are the prime suspect for purple/transparent wake compositing
+                        if (b == null) { diagDecodeFail++; continue; }
+                        diagDecodeOk++;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
                         synchronized (okCount) { okCount[0]++; }
                         // Publish under lock (v1.6.34): unsynchronized
@@ -536,6 +544,8 @@ final class WelcomeAnim extends FrameLayout {
         Choreographer.getInstance().removeFrameCallback(frameCb);
         // One summary line only: Diag.log commits prefs synchronously,
         // so logging per phase would itself stall the animation.
+        try { Store.prefs(getContext()).edit()
+                .putString("intro diag", diagSummary(reason)).commit(); } catch (Throwable ignored) {}
         Diag.log("WelcomeAnim done reason=" + reason + " t=" + clock.time()
                 + " frames=" + clock.frames + " glideFrames=" + glideFrames
                 + " maxGlideStep=" + maxGlideStep
@@ -672,6 +682,7 @@ final class WelcomeAnim extends FrameLayout {
         try {
             int W = getWidth(), H = getHeight();
             if (W <= 0 || H <= 0) return;
+            diagDrawCalls++; diagCanvasHw = c.isHardwareAccelerated();
             long wall = SystemClock.elapsedRealtime();
             if (firstFrameWall < 0) firstFrameWall = wall;
             long t = clock.frame(wall);
@@ -688,11 +699,13 @@ final class WelcomeAnim extends FrameLayout {
             long baseOut = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
             int baseAlpha = Math.round(255 * (1 - ease(seg(t, baseOut, baseOut + 350))));
             if (baseAlpha > 0) {
-                bmpPaint.setColor(0xFF000000); bmpPaint.setAlpha(baseAlpha);
-                c.drawRect(0, 0, W, H, bmpPaint); bmpPaint.setAlpha(255);
+                basePaint.setColor(0xFF000000); basePaint.setAlpha(baseAlpha);
+                c.drawRect(0, 0, W, H, basePaint);
             }
             boolean videoUnder = drawFrames(c, t, W, H);
             if (!finished) drawOverlay(c, t, videoUnder, wall);
+            if (!finished && style != Logic.INTRO_ORIGINAL && t >= VIDEO_START && t < glideStartT() + 900)
+                drawDiagStrip(c, t, W, H);
             if (!finished && !firstFired) {
                 firstFired = true;
                 if (firstFrame != null) firstFrame.run();
@@ -702,6 +715,38 @@ final class WelcomeAnim extends FrameLayout {
             Diag.log("WelcomeAnim draw failed: " + e);
             finish("draw-failed");
         }
+    }
+    /** Small picture-readable diagnostic strip (v1.6.41, Johal):
+        if the video segment is purple/black again, one photo of
+        this strip + the Settings > Intro diagnostic screen says
+        whether frames decoded, were drawn, and what they held. */
+    private void drawDiagStrip(Canvas c, long t, int W, int H) {
+        String line = "DIAG t=" + t + " style=" + style + " hq=" + seqHq
+                + " dec=" + diagDecodeOk + "/" + diagDecodeFail
+                + " drawn=" + seqDrawnCount + " plate=" + diagPlateDrawn
+                + " failed=" + seqFailed + " fb=" + seqFallbackTried
+                + " idx=" + seqLastIdx + "/" + seqDrawnIdx
+                + " hw=" + diagCanvasHw + " " + W + "x" + H + " " + diagFrameInfo;
+        diagPaint.setColor(0xCC000000);
+        c.drawRect(0, H - 44, W, H, diagPaint);
+        diagPaint.setColor(0xFFFFFFFF); diagPaint.setTextSize(26f);
+        c.drawText(line, 16, H - 14, diagPaint);
+    }
+    String diagSummary(String reason) {
+        StringBuilder tags = new StringBuilder();
+        synchronized (seqRing) { for (int tg : seqTag) tags.append(tg).append(','); }
+        return "style=" + Logic.INTRO_STYLES[style] + " reason=" + reason
+                + "\nview=" + getWidth() + "x" + getHeight() + " canvasHw=" + diagCanvasHw
+                + " layer=" + getLayerType() + " drawCalls=" + diagDrawCalls
+                + "\nhq=" + seqHq + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
+                + " decodeFail=" + diagDecodeFail + " seqFailed=" + seqFailed
+                + " fallbackTried=" + seqFallbackTried
+                + "\nvideoDrawn=" + seqDrawnCount + " plateDrawn=" + diagPlateDrawn
+                + " lastIdx=" + seqLastIdx + " drawnIdx=" + seqDrawnIdx
+                + "\nframe=" + diagFrameInfo + " ringTags=" + tags
+                + "\nplate=" + (plateBmp == null ? "null" : plateBmp.getWidth() + "x" + plateBmp.getHeight())
+                + " ground=" + (groundBmp == null ? "null" : groundBmp.getWidth() + "x" + groundBmp.getHeight())
+                + " chrome=" + (chromeS == null ? "null" : "ok");
     }
     /** Frame-sequence under-layer (Current/Vanish): black base,
         then the current decoded frame fullscreen cover-fit with
@@ -754,7 +799,7 @@ final class WelcomeAnim extends FrameLayout {
                 float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                         * (1 - ease(seg(t, outStart, outEnd)));
                 bmpPaint.setAlpha(Math.round(255 * pa));
-                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                c.drawBitmap(plateBmp, null, plateDst, bmpPaint); diagPlateDrawn++;
                 bmpPaint.setAlpha(255);
                 return true;
             }
@@ -778,7 +823,7 @@ final class WelcomeAnim extends FrameLayout {
                 float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                         * (1 - ease(seg(t, outStart, outEnd)));
                 bmpPaint.setAlpha(Math.round(255 * pa));
-                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                c.drawBitmap(plateBmp, null, plateDst, bmpPaint); diagPlateDrawn++;
                 bmpPaint.setAlpha(255);
             }
             return true;
@@ -799,6 +844,16 @@ final class WelcomeAnim extends FrameLayout {
         }
         seqPaint.setAlpha(Math.round(255 * va));
         seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
+        if (seqDrawnCount % 24 == 0) {
+            int cx = frame.getWidth() / 2, cy = frame.getHeight() / 2;
+            diagFrameInfo = frame.getWidth() + "x" + frame.getHeight()
+                    + " cfg=" + frame.getConfig() + " mut=" + frame.isMutable()
+                    + " centre=#" + Integer.toHexString(frame.getPixel(cx, cy))
+                    + " corner=#" + Integer.toHexString(frame.getPixel(4, 4))
+                    + " dst=" + (int) frameDst.left + "," + (int) frameDst.top
+                    + "-" + (int) frameDst.right + "," + (int) frameDst.bottom
+                    + " va=" + Math.round(va * 100);
+        }
         c.drawBitmap(frame, null, frameDst, seqPaint); // one sharp frame, no blend
         seqDrawnCount++;
         seqDrawnIdx = Math.max(seqDrawnIdx, seqLastIdx);
