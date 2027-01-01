@@ -87,6 +87,7 @@ final class Install {
                         if (!askAgain(c, pkg, true)) fetch(c, pkg, Auto.FILE, Auto.SIZE, Auto.SHA256);
                         asked = true;
                     } else {
+                        IntroPack.ensureAsync(c); // HQ intro pack, same explicit tap (v1.6.29)
                         String there = fetchVersion();
                         same = !Logic.newer(there, version(c));
                         Diag.init(c);

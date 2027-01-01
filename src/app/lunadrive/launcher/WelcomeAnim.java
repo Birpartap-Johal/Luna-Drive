@@ -111,12 +111,14 @@ final class WelcomeAnim extends FrameLayout {
     // chimes/dings) started on the same timeline frame the
     // first picture frame shows: sync by timeline, and audio
     // can never be killed by a picture failure.
-    // v1.6.28 quality/smoothness: 896x504 at 15fps (was
-    // 832x468 at 12fps; measured PSNR vs source higher),
-    // plus a crossfade blend toward the next frame on every
-    // display frame so motion reads smooth at 60Hz instead
-    // of stepping at the sequence rate.
-    private static final int SEQ_FPS = 15, SEQ_RING = 12;
+    // v1.6.29 crystal clear (Johal: low-bitrate dots): the
+    // v1.6.28 crossfade blend is REMOVED — blending two frames
+    // ghosted checker dots across the car. One sharp frame
+    // only. Bundled fallback 896x504/15fps; HQ pack (fetched
+    // once on an Update/Preview tap, cached) 1280x720/24fps.
+    private static final int SEQ_FPS = 15, SEQ_RING = 16;
+    private int seqFps = SEQ_FPS;
+    private boolean seqHq;
     private final Bitmap[] seqRing = new Bitmap[SEQ_RING];
     private final int[] seqTag = new int[SEQ_RING];
     private volatile boolean seqStop, seqFailed;
@@ -225,15 +227,18 @@ final class WelcomeAnim extends FrameLayout {
         // the window's own hardware canvas is the cheap path.
     }
 
-    private int seqCount() { return (int) (videoDur() * SEQ_FPS / 1000); }
+    private int seqCount() { return (int) (videoDur() * seqFps / 1000); }
     private int seqIdxAt(long t) {
         long into = t - VIDEO_START;
         if (into < 0) return -1;
-        return (int) Math.min(seqCount() - 1, into * SEQ_FPS / 1000);
+        return (int) Math.min(seqCount() - 1, into * seqFps / 1000);
     }
     private void setupFrames() {
         java.util.Arrays.fill(seqTag, -1);
-        final String dir = style == Logic.INTRO_VANISH ? "intro_vanish" : "intro_current";
+        final String dir = IntroPack.dirName(style);
+        seqHq = IntroPack.ready(getContext(), style);
+        if (seqHq) seqFps = IntroPack.HQ_FPS;
+        Diag.log("WelcomeAnim frames " + (seqHq ? "HQ pack 1280x720/24fps" : "bundled 896x504/15fps"));
         final int count = seqCount();
         new Thread(() -> {
             int ok = 0;
@@ -247,9 +252,14 @@ final class WelcomeAnim extends FrameLayout {
                 }
                 if (seqStop) return;
                 Bitmap b = null;
-                try (java.io.InputStream in = getContext().getAssets().open(
-                        String.format(java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
-                    b = BitmapFactory.decodeStream(in);
+                try {
+                    java.io.File hf = seqHq ? IntroPack.frame(getContext(), style, i) : null;
+                    try (java.io.InputStream in = hf != null
+                            ? new java.io.FileInputStream(hf)
+                            : getContext().getAssets().open(String.format(
+                                    java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
+                        b = BitmapFactory.decodeStream(in);
+                    }
                 } catch (Exception e) { Diag.log("WelcomeAnim frame " + i + " failed: " + e); }
                 if (b == null) continue;
                 ok++;
@@ -563,23 +573,6 @@ final class WelcomeAnim extends FrameLayout {
         float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                 * (1 - ease(seg(t, outStart, outEnd)));
         if (va <= 0.01f) return true;
-        // Crossfade toward the next sequence frame by the
-        // fractional position between frames (v1.6.28): the
-        // 16fps sequence then moves on every 60Hz display
-        // frame instead of stepping. Only when the next frame
-        // is already decoded and the base is the true idx
-        // frame (never blend from a held lag frame).
-        Bitmap next = null; float blend = 0f;
-        if (idx >= 0 && seqLastIdx == idx && idx + 1 < seqCount()) {
-            float frac = (t - VIDEO_START) * SEQ_FPS / 1000f - idx;
-            if (frac > 0.04f && frac < 0.98f) {
-                int nslot = (idx + 1) % SEQ_RING;
-                if (seqTag[nslot] == idx + 1) {
-                    Bitmap nb = seqRing[nslot];
-                    if (nb != null && !nb.isRecycled()) { next = nb; blend = frac * frac * (3 - 2 * frac); }
-                }
-            }
-        }
         boolean glide = style == Logic.INTRO_CURRENT && t >= glideStartT()
                 && homeBox != null && centreBox.width() > 0;
         if (glide) {
@@ -592,11 +585,7 @@ final class WelcomeAnim extends FrameLayout {
             c.translate(-centreBox.centerX(), -centreBox.centerY());
         }
         bmpPaint.setAlpha(Math.round(255 * va));
-        c.drawBitmap(frame, null, plateDst, bmpPaint);
-        if (next != null && blend > 0.01f) {
-            bmpPaint.setAlpha(Math.round(255 * va * blend));
-            c.drawBitmap(next, null, plateDst, bmpPaint);
-        }
+        c.drawBitmap(frame, null, plateDst, bmpPaint); // one sharp frame, no blend (v1.6.29)
         if (glide) c.restore();
         bmpPaint.setAlpha(255);
         return true;

@@ -497,6 +497,7 @@ final class Welcome {
     static synchronized void preview(Context c) {
         Diag.init(c);
         migrate(c);
+        IntroPack.ensureAsync(c); // fetch HQ pack once; this preview may still be bundled
         Diag.log("Welcome preview from Settings (guard/interval untouched)");
         trace("preview");
         beginIntro(c);
