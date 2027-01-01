@@ -13,13 +13,14 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.content.res.AssetFileDescriptor;
-import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.view.Choreographer;
 import android.view.MotionEvent;
-import android.view.Surface;
-import android.view.TextureView;
 import android.view.View;
+import android.graphics.ImageDecoder;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.widget.FrameLayout;
 
 /** Startup animation (Johal's revised spec, 30 Dec 2026, after v1.2.0
@@ -101,11 +102,18 @@ final class WelcomeAnim extends FrameLayout {
     private long durT() { return style == Logic.INTRO_VANISH ? vt(VANISH_DUR) : glideEndT() + (DUR - GLIDE_END); }
     private long videoDur() { return style == Logic.INTRO_VANISH ? VANISH_VIDEO_DUR : VIDEO_DUR; }
     private long carInT() { return style == Logic.INTRO_VANISH ? 3900 : CAR_IN_START; }
-    private TextureView videoView;
-    private MediaPlayer videoPlayer;
+    // v1.6.25: intro videos play as 24fps animated WebP drawn on
+    // the normal canvas. The TextureView video surface never
+    // composited on Johal's Topway unit (static plate shown, video
+    // sound coupled to the dead surface path). The videos' audio
+    // tracks (chimes/dings) are separate raw files, started in
+    // sync at VIDEO_START. Plate fallback if decode fails.
+    private MediaPlayer videoPlayer; // audio only now
     private boolean videoReady, videoStarted, videoDone, videoFailed, videoPaused;
     private long videoStartT = -1;
-
+    private volatile AnimatedImageDrawable seqDrawable;
+    private volatile boolean seqFailed, seqStarted;
+    private String seqAsset() { return style == Logic.INTRO_VANISH ? "intro_vanish.webp" : "intro_current.webp"; }
     private final Bitmap car;
     private final int style; // Logic.INTRO_*
     private final boolean bundled;
@@ -176,17 +184,8 @@ final class WelcomeAnim extends FrameLayout {
         setWillNotDraw(false); // FrameLayout defaults willNotDraw; logo/overlay must draw
         setElevation(24f);
         if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
-            videoView = new TextureView(c);
-            videoView.setOpaque(false); // opaque TextureView composites black over S logo on vendor GPU
-            videoView.setAlpha(0f);
-            // stays VISIBLE (alpha 0) so its surface exists to prepare during S logo
-            addView(videoView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-            videoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) { prepareVideo(st); }
-                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {}
-                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { releaseVideo(); return true; }
-                @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
-            });
+            loadSeqDrawable(); // decode during the S logo
+            prepareAudio();
         }
         if (style == Logic.INTRO_VANISH) {
             // Pre-decode appearance frames during the 9s
@@ -215,71 +214,81 @@ final class WelcomeAnim extends FrameLayout {
         // the window's own hardware canvas is the cheap path.
     }
 
-    private void prepareVideo(SurfaceTexture st) {
+    private void loadSeqDrawable() {
+        if (Build.VERSION.SDK_INT < 28) { seqFailed = true; return; }
+        new Thread(() -> {
+            try {
+                Drawable d = ImageDecoder.decodeDrawable(
+                        ImageDecoder.createSource(getContext().getAssets(), seqAsset()));
+                if (d instanceof AnimatedImageDrawable) {
+                    AnimatedImageDrawable a = (AnimatedImageDrawable) d;
+                    a.setRepeatCount(0); // play once
+                    seqDrawable = a;
+                } else seqFailed = true;
+            } catch (Exception e) {
+                seqFailed = true;
+                Diag.log("WelcomeAnim intro webp decode failed: " + e);
+            }
+        }, "intro-webp-decode").start();
+    }
+    private void prepareAudio() {
         if (videoPlayer != null || finished) return;
         try {
             MediaPlayer mp = new MediaPlayer();
             AssetFileDescriptor afd = getResources().openRawResourceFd(style == Logic.INTRO_VANISH ? R.raw.vanish_disappear : R.raw.welcome_video);
             mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
             afd.close();
-            mp.setSurface(new Surface(st));
             mp.setVolume(0.8f, 0.8f); // video chimes/dings stay (Johal)
             mp.setOnPreparedListener(x -> { videoReady = true; maybeStartVideo(); });
-            mp.setOnCompletionListener(x -> {
-                videoDone = true;
-                // Glide from the actual end frame: shift the rest
-                // of the timeline if the video ran late.
-                long t = clock.time();
-                long want = VIDEO_START + videoDur();
-                if (t > want) shift = Math.min(3000, t - want); // cap: stalled video cannot push intro/music unbounded
-                Diag.log("WelcomeAnim video complete t=" + t + " shift=" + shift);
-            });
+            mp.setOnCompletionListener(x -> { videoDone = true; });
             mp.setOnErrorListener((x, w, e) -> {
                 videoFailed = true; videoDone = true;
-                Diag.log("WelcomeAnim video error what=" + w + " extra=" + e + " (end-frame plate fallback)");
+                Diag.log("WelcomeAnim video audio error what=" + w + " extra=" + e);
                 return true;
             });
             videoPlayer = mp;
             mp.prepareAsync();
         } catch (Exception e) {
             videoFailed = true; videoDone = true;
-            Diag.log("WelcomeAnim video prepare failed: " + e);
+            Diag.log("WelcomeAnim video audio prepare failed: " + e);
         }
     }
     private void maybeStartVideo() {
         if (videoStarted || finished) return;
         if (clock.time() > VIDEO_START + 1000) {
-            // Late-video watchdog: never start seconds late over the
-            // glide/home (dings over dashboard); plate fallback owns it.
-            if (!videoFailed) Diag.log("WelcomeAnim video too late t=" + clock.time() + " (plate fallback)");
-            videoFailed = true; videoDone = true; releaseVideo(); return;
+            // Late watchdog: never start dings seconds late over the
+            // glide/home. Frames are timeline-driven, unaffected.
+            if (!videoFailed) Diag.log("WelcomeAnim video audio too late t=" + clock.time());
+            videoFailed = true; videoDone = true; releaseAudio(); return; // frames keep playing
         }
         if (!videoReady || videoPlayer == null) return;
         if (clock.time() < VIDEO_START) return; // onDraw calls again at VIDEO_START
         videoStarted = true;
         videoStartT = clock.time();
-        if (videoStartT > VIDEO_START) shift = videoStartT - VIDEO_START;
         try { videoPlayer.start(); } catch (RuntimeException e) { videoFailed = true; videoDone = true; }
-        Diag.log("WelcomeAnim video start t=" + videoStartT + " shift=" + shift);
+        Diag.log("WelcomeAnim video audio start t=" + videoStartT);
     }
     /** Reverse camera / pause wins: video (and its dings) pause
         with the animation, resume where they left off. */
     void pauseVideo() {
+        if (seqDrawable != null && seqStarted) seqDrawable.stop();
         if (videoPlayer != null && videoStarted && !videoDone && !videoPaused) {
             try { videoPlayer.pause(); videoPaused = true; } catch (RuntimeException ignored) {}
         }
     }
     void resumeVideo() {
+        if (seqDrawable != null && seqStarted && !finished) seqDrawable.start();
         if (videoPlayer != null && videoPaused && !finished) {
             try { videoPlayer.start(); videoPaused = false; } catch (RuntimeException ignored) {}
         }
     }
-    private void releaseVideo() {
+    private void releaseAudio() {
         if (videoPlayer != null) {
             try { videoPlayer.release(); } catch (RuntimeException ignored) {}
             videoPlayer = null;
         }
     }
+    private void releaseVideo() { if (seqDrawable != null) seqDrawable.stop(); releaseAudio(); }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -385,15 +394,6 @@ final class WelcomeAnim extends FrameLayout {
             // Empty-mist end frame: fallback if video fails.
             plateBmp = BitmapFactory.decodeResource(getResources(), R.drawable.vanish_end);
         }
-        if (videoView != null) {
-            // Cover-fit 16:9 video on the 16:10 unit: uniform
-            // scale, centred crop, never stretched.
-            float vs = Math.max(W / 1280f, H / 720f);
-            int vw = Math.round(1280 * vs), vh = Math.round(720 * vs);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(vw, vh);
-            lp.leftMargin = (W - vw) / 2; lp.topMargin = (H - vh) / 2;
-            videoView.setLayoutParams(lp);
-        }
         if (style == Logic.INTRO_VANISH) { float ps = Math.max(W / 1280f, H / 720f); plateDst.set((W - 1280f * ps) / 2f, (H - 720f * ps) / 2f, (W + 1280f * ps) / 2f, (H + 720f * ps) / 2f); }
         if (car != null) {
             if (bundled && plateBmp != null) {
@@ -436,7 +436,7 @@ final class WelcomeAnim extends FrameLayout {
             Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             int gc = glowColour & 0x00FFFFFF;
             glowPaint.setShader(new RadialGradient(gw / 2f, gh / 2f, gw / 2f,
-                    new int[] {0x59000000 | gc, 0x26000000 | gc, 0x00000000 | gc},
+                    new int[] {0xB3000000 | gc, 0x66000000 | gc, 0x00000000 | gc}, // v1.6.25: clearly visible backlit glow (was ~46/255 effective, looked gone)
                     new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
             new Canvas(glowBmp).drawRect(0, 0, gw, gh, glowPaint);
             }
@@ -479,22 +479,16 @@ final class WelcomeAnim extends FrameLayout {
         if (firstFrameWall < 0) firstFrameWall = wall;
         long t = clock.frame(wall);
         if (style != Logic.INTRO_ORIGINAL && t >= VIDEO_START) maybeStartVideo();
-        if (videoStarted && !videoDone && !videoPaused
-                && t > VIDEO_START + videoDur() + 3000) {
-            // Video stalled mid-play: cut to plate fallback at the
-            // capped shift instead of holding the intro hostage.
-            Diag.log("WelcomeAnim video stall watchdog t=" + t + " (plate fallback)");
-            videoFailed = true; videoDone = true; shift = Math.max(shift, 3000);
-            releaseVideo();
-        }
         long videoOutStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
         long videoOutEnd = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_END) : glideStartT() + 900;
-        boolean videoUnder = style != Logic.INTRO_ORIGINAL && videoStarted && !videoFailed
+        boolean seqWindow = style != Logic.INTRO_ORIGINAL && !seqFailed
                 && t >= VIDEO_START && t < videoOutEnd;
+        AnimatedImageDrawable seqBmp = seqWindow ? seqDrawable : null;
+        if (seqBmp != null && !seqStarted) { seqStarted = true; seqBmp.start(); }
         if (style == Logic.INTRO_VANISH && plateBmp != null && t >= VIDEO_START && t < videoOutEnd) {
-            // Empty-mist plate UNDER the disappearance video: its
-            // fade-in/out (and a black completion surface) can never
-            // open a pitch-black gap after the S logo (dummy run).
+            // Empty-mist plate UNDER the disappearance frames: fade
+            // in/out can never open a pitch-black gap after the S
+            // logo, and it is the fallback if frames fail.
             float pa = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                     * (1 - ease(seg(t, videoOutStart, videoOutEnd)));
             if (t < videoOutStart) { // black under mist emergence, never dashboard
@@ -506,39 +500,44 @@ final class WelcomeAnim extends FrameLayout {
             c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
             bmpPaint.setAlpha(255);
         }
-        if (videoUnder && videoView != null) {
+        if (seqWindow) {
             float va = ease(seg(t, VIDEO_START, VIDEO_START + 250))
                     * (1 - ease(seg(t, videoOutStart, videoOutEnd)));
-            // Black under the video fade-in: dashboard must never
-            // show through before the video is opaque.
-            if (style != Logic.INTRO_VANISH && t < videoOutStart && va < 1f) { // Vanish: mist plate is under-layer
+            // Black under the frame fade-in (Current): dashboard
+            // must never show through before frames are opaque.
+            // Vanish has the mist plate as under-layer.
+            if (style != Logic.INTRO_VANISH && t < videoOutStart && va < 1f) {
                 bmpPaint.setAlpha(Math.round(255 * (1 - va)));
                 bmpPaint.setColor(0xFF000000);
                 c.drawRect(0, 0, W, H, bmpPaint);
                 bmpPaint.setAlpha(255);
             }
-            // Video follows the glide box exactly (scale about the
-            // car centre + translate), so its car and the cutout
-            // car coincide through the crossfade — a static video
-            // left a ghost double car 49px apart at glide+550ms
-            // (frame simulation, 1 Jan 2027).
-            if (style == Logic.INTRO_CURRENT && t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
-                float g = ease(seg(t, glideStartT(), glideEndT()));
-                float bw = lerp(centreBox.width(), homeBox.width(), g);
-                float bcx = lerp(centreBox.centerX(), homeBox.centerX(), g);
-                float bcy = lerp(centreBox.centerY(), homeBox.centerY(), g);
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoView.getLayoutParams();
-                videoView.setPivotX(centreBox.centerX() - lp.leftMargin);
-                videoView.setPivotY(centreBox.centerY() - lp.topMargin);
-                float sc = bw / centreBox.width();
-                videoView.setScaleX(sc); videoView.setScaleY(sc);
-                videoView.setTranslationX(bcx - centreBox.centerX());
-                videoView.setTranslationY(bcy - centreBox.centerY());
+            if (seqBmp != null && va > 0.01f) {
+                RectF dst = plateDst;
+                if (style == Logic.INTRO_CURRENT && t >= glideStartT() && homeBox != null && centreBox.width() > 0) {
+                    // Frames follow the glide box exactly (scale
+                    // about the car centre + translate), so the
+                    // frame car and cutout car coincide through
+                    // the crossfade — no ghost double car.
+                    float g = ease(seg(t, glideStartT(), glideEndT()));
+                    float sc = lerp(centreBox.width(), homeBox.width(), g) / centreBox.width();
+                    float bcx = lerp(centreBox.centerX(), homeBox.centerX(), g);
+                    float bcy = lerp(centreBox.centerY(), homeBox.centerY(), g);
+                    dst = new RectF(bcx + (plateDst.left - centreBox.centerX()) * sc,
+                            bcy + (plateDst.top - centreBox.centerY()) * sc,
+                            bcx + (plateDst.right - centreBox.centerX()) * sc,
+                            bcy + (plateDst.bottom - centreBox.centerY()) * sc);
+                }
+                seqBmp.setAlpha(Math.round(255 * va));
+                seqBmp.setBounds(Math.round(dst.left), Math.round(dst.top),
+                        Math.round(dst.right), Math.round(dst.bottom));
+                seqBmp.draw(c);
             }
-            videoView.setAlpha(Math.max(0f, Math.min(1f, va)));
-            videoView.draw(c); // record video layer first, overlay over it
         }
-        if (!videoUnder && videoView != null) videoView.setAlpha(0f);
+        // Overlay treats the sequence window as "video under" so
+        // ground/end-plate never draw over the frames; if frames
+        // failed, plate fallback in the overlay owns the centre.
+        boolean videoUnder = seqWindow;
         drawOverlay(c, t, videoUnder, wall);
     }
 
@@ -613,7 +612,7 @@ final class WelcomeAnim extends FrameLayout {
                 float gw = logoBox.width() * 2.3f * bloom, gh = logoBox.height() * 2.3f * bloom;
                 float cx = logoBox.centerX(), cy = logoBox.centerY();
                 glowBox.set(cx - gw / 2, cy - gh / 2, cx + gw / 2, cy + gh / 2);
-                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.6f));
+                bmpPaint.setAlpha(Math.round(255 * logoAlpha * Logic.glowPulse(t) * 0.95f));
                 c.drawBitmap(glowBmp, null, glowBox, bmpPaint);
             }
             bmpPaint.setAlpha(Math.round(255 * logoAlpha));

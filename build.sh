@@ -29,6 +29,14 @@ rm -rf assets/vanish_appear; mkdir -p assets/vanish_appear
 base64 -d assets-b64/vanish_appear.zip.b64 > build-appear.zip
 python3 -m zipfile -e build-appear.zip assets/vanish_appear
 rm -f build-appear.zip
+# Intro videos as 24fps animated WebP (v1.6.25): the TextureView
+# video surface did not composite on the Topway unit (static
+# plate, no video sound). Animated WebP draws on the normal
+# canvas; res/raw/*.mp4 now carry only the videos' audio tracks
+# (chimes/dings), played in sync.
+rm -rf assets/intro_current assets/intro_vanish
+base64 -d assets-b64/intro_current.webp.b64 > assets/intro_current.webp
+base64 -d assets-b64/intro_vanish.webp.b64 > assets/intro_vanish.webp
 base64 -d docs/home-mockup.jpg.b64         > docs/home-mockup.jpg
 rm -rf build; mkdir -p build/classes build/gen
 sed 's/<manifest /<manifest package="app.lunadrive.launcher" /' AndroidManifest.xml > build/AndroidManifest.xml
