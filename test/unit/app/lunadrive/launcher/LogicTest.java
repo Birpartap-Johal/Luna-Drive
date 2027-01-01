@@ -446,6 +446,21 @@ public class LogicTest {
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_SYSTEM)); // Music only: video audio still plays
         assertTrue(Logic.videoAudioPlays(0, Logic.VOICE_OFF));
         assertTrue(Logic.videoAudioPlays(1, Logic.VOICE_OFF));
+        // v1.6.43 frame lag: HQ stuck >~0.45s behind falls back.
+        assertFalse(Logic.frameLagFallback(true, 17, 7, 24));
+        assertTrue(Logic.frameLagFallback(true, 18, 7, 24));
+        assertFalse(Logic.frameLagFallback(false, 99, 7, 15));
+        assertFalse(Logic.frameLagFallback(true, 99, -1, 24));
+        // Decode skip: parity-aligned jump to timeline, never stale.
+        assertEquals(0, Logic.decodeSkipTo(0, -1, 0));
+        assertEquals(1, Logic.decodeSkipTo(1, -1, 1));
+        assertEquals(40, Logic.decodeSkipTo(8, 41, 0));
+        assertEquals(41, Logic.decodeSkipTo(9, 41, 1));
+        assertEquals(50, Logic.decodeSkipTo(50, 41, 0));
+        // Headlight-music drift re-sync threshold.
+        assertFalse(Logic.videoAudioDrift(1300, 1000));
+        assertTrue(Logic.videoAudioDrift(1301, 1000));
+        assertTrue(Logic.videoAudioDrift(699, 1000));
         // Voice starts when the Swift appears (v1.6.30): Original
         // car fade-in 1.4s; Current/Vanish 1.4 logo + 2.8 video.
         assertEquals(1400, Logic.introVoiceAtMs(Logic.INTRO_ORIGINAL));

@@ -608,6 +608,31 @@ final class Logic {
     static boolean welcomeMusicPlays(int voiceChoice) {
         return true; // Off and System both keep the background music
     }
+    /** v1.6.43 frame-lag (Johal diag: drawn frame stuck at
+        idx 7 while timeline moved on; preview lagging, headlight
+        music misaligned): HQ decode that falls more than ~0.45s
+        behind the timeline must fall back to bundled frames
+        instead of holding a stale mist frame for the segment.
+        First-frame deadline alone never latched once any frame
+        had drawn. */
+    static boolean frameLagFallback(boolean hq, int timelineIdx, int drawnIdx, int fps) {
+        return hq && drawnIdx >= 0 && timelineIdx - drawnIdx > Math.max(6, fps * 45 / 100);
+    }
+    /** Decode threads skip stale frames (v1.6.43): jump to the
+        parity-aligned frame at/after the timeline's current
+        frame (minus one, so the held frame can refresh), never
+        decode in order from 0 after a fallback/lag. */
+    static int decodeSkipTo(int i, int timelineIdx, int parity) {
+        int target = Math.max(i, timelineIdx - 1);
+        if ((target & 1) != parity) target++;
+        return target;
+    }
+    /** Headlight-music drift (v1.6.43): re-seek video audio to
+        the picture timeline when it drifts beyond this. */
+    static final long VIDEO_AUDIO_DRIFT_MS = 300;
+    static boolean videoAudioDrift(long audioPosMs, long pictureIntoMs) {
+        return Math.abs(audioPosMs - pictureIntoMs) > VIDEO_AUDIO_DRIFT_MS;
+    }
     /** Hard ceiling for one greeting's audio, from arming: the
         music must end just after the welcome, never loop on
         (Johal v1.3.1). 14s covers the 4s missed-logo fallback

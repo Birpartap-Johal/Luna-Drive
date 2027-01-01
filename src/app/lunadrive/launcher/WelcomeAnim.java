@@ -136,16 +136,17 @@ final class WelcomeAnim extends FrameLayout {
     private volatile Bitmap seqLast;
     private volatile int seqDrawnIdx = -1; // frame actually drawn (deadline key, v1.6.34)
     private int seqDrawnCount; // video frames actually painted (finish log, v1.6.39)
-    // v1.6.41 intro diagnostic (Johal: picture-readable): counters
-    // persisted at finish + a small strip during the video segment.
+    // v1.6.41 intro diagnostic counters, persisted at finish for
+    // Settings > Intro diagnostic. On-screen DIAG strip removed
+    // v1.6.43 at Johal's request after it identified frame lag.
     private volatile int diagDecodeOk, diagDecodeFail, diagDrawCalls, diagPlateDrawn;
     private volatile boolean diagCanvasHw;
     private volatile String diagFrameInfo = "none";
-    private final Paint diagPaint = new Paint();
     private final Paint basePaint = new Paint();
     private MediaPlayer seqAudio;
     private volatile boolean seqAudioReady;
     private boolean seqAudioStarted, seqAudioPaused;
+    private long seqAudioSyncT; // last drift check (anim ms)
     private volatile long effT; // decode threads pace on this: plain long went stale on wake (v1.6.34)
     private final Bitmap car;
     private final int style; // Logic.INTRO_*
@@ -342,7 +343,15 @@ final class WelcomeAnim extends FrameLayout {
             final int par = parity;
             new Thread(() -> {
                 try {
-                    for (int i = par; i < count && !seqStop && gen == seqGen; i += 2) {
+                    // v1.6.43: start at the timeline, not frame 0 —
+                    // a mid-segment fallback used to waste the wake
+                    // CPU budget decoding stale frames in order.
+                    int startAt = Logic.decodeSkipTo(par, seqIdxAt(effT), par);
+                    for (int i = startAt; i < count && !seqStop && gen == seqGen; i += 2) {
+                        // Fell behind while decoding: skip stale
+                        // frames instead of grinding through them.
+                        int skip = Logic.decodeSkipTo(i, seqIdxAt(effT), par);
+                        if (skip > i) { i = skip; if (i >= count) break; }
                         while (!seqStop && gen == seqGen && i > seqIdxAt(effT) + SEQ_RING - 2) {
                             try { Thread.sleep(15); } catch (InterruptedException e) { return; }
                         }
@@ -409,24 +418,37 @@ final class WelcomeAnim extends FrameLayout {
         }
         return null;
     }
-    /** Start video audio exactly when the picture timeline
-        reaches VIDEO_START; seek-align if prepare was late.
-        Called every frame until started. */
+    /** Start video audio when the picture timeline reaches
+        VIDEO_START *and a frame/plate is actually on screen*
+        (v1.6.43: starting on timeline alone left headlight
+        music ahead of a lagging/held frame in preview), seek-
+        aligned to the picture; then drift-check once a second
+        and re-seek if audio runs ahead of the capped frame
+        clock. Called from drawFrames after painting. */
     private void maybeStartSeqAudio(long t) {
-        if (seqAudioStarted || t < VIDEO_START || t > VIDEO_START + videoDur()) return;
+        if (t < VIDEO_START || t > VIDEO_START + videoDur()) return;
         if (Store.prefs(getContext()).getBoolean("muted", false)) {
             seqAudioStarted = true; return;
         }
         MediaPlayer mp;
         synchronized (this) { mp = seqAudioReady ? seqAudio : null; }
         if (mp == null) return; // retry next frame; picture never waits
-        seqAudioStarted = true;
+        long into = t - VIDEO_START;
         try {
-            long into = t - VIDEO_START;
-            if (into > 300) mp.seekTo((int) into);
-            mp.start();
-            Diag.log("WelcomeAnim video audio start into=" + into + "ms");
-        } catch (RuntimeException e) { Diag.log("WelcomeAnim video audio start failed: " + e); }
+            if (!seqAudioStarted) {
+                seqAudioStarted = true;
+                seqAudioSyncT = t;
+                if (into > 120) mp.seekTo((int) into);
+                mp.start();
+                Diag.log("WelcomeAnim video audio start into=" + into + "ms");
+            } else if (!seqAudioPaused && t - seqAudioSyncT >= 1000) {
+                seqAudioSyncT = t;
+                if (mp.isPlaying() && Logic.videoAudioDrift(mp.getCurrentPosition(), into)) {
+                    mp.seekTo((int) into);
+                    Diag.log("WelcomeAnim video audio re-sync into=" + into + "ms");
+                }
+            }
+        } catch (RuntimeException e) { Diag.log("WelcomeAnim video audio sync failed: " + e); }
     }
     /** Reverse camera / pause wins: video audio pauses with
         the animation (frame clock caps the gap), resumes after. */
@@ -700,8 +722,6 @@ final class WelcomeAnim extends FrameLayout {
             }
             boolean videoUnder = drawFrames(c, t, W, H);
             if (!finished) drawOverlay(c, t, videoUnder, wall);
-            if (!finished && style != Logic.INTRO_ORIGINAL && t >= VIDEO_START && t < glideStartT() + 900)
-                drawDiagStrip(c, t, W, H);
             if (!finished && !firstFired) {
                 firstFired = true;
                 if (firstFrame != null) firstFrame.run();
@@ -711,22 +731,6 @@ final class WelcomeAnim extends FrameLayout {
             Diag.log("WelcomeAnim draw failed: " + e);
             finish("draw-failed");
         }
-    }
-    /** Small picture-readable diagnostic strip (v1.6.41, Johal):
-        if the video segment is purple/black again, one photo of
-        this strip + the Settings > Intro diagnostic screen says
-        whether frames decoded, were drawn, and what they held. */
-    private void drawDiagStrip(Canvas c, long t, int W, int H) {
-        String line = "DIAG t=" + t + " style=" + style + " hq=" + seqHq
-                + " dec=" + diagDecodeOk + "/" + diagDecodeFail
-                + " drawn=" + seqDrawnCount + " plate=" + diagPlateDrawn
-                + " failed=" + seqFailed + " fb=" + seqFallbackTried
-                + " idx=" + seqLastIdx + "/" + seqDrawnIdx
-                + " hw=" + diagCanvasHw + " " + W + "x" + H + " " + diagFrameInfo;
-        diagPaint.setColor(0xCC000000);
-        c.drawRect(0, H - 44, W, H, diagPaint);
-        diagPaint.setColor(0xFFFFFFFF); diagPaint.setTextSize(26f);
-        c.drawText(line, 16, H - 14, diagPaint);
     }
     String diagSummary(String reason) {
         StringBuilder tags = new StringBuilder();
@@ -778,7 +782,6 @@ final class WelcomeAnim extends FrameLayout {
                         plateDst.left + 987f * ps, plateDst.top + 553f * ps);
         }
         if (style == Logic.INTRO_ORIGINAL) return false;
-        maybeStartSeqAudio(t);
         long outStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
         long outEnd = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_END) : glideStartT() + 900;
         if (t < VIDEO_START || t >= outEnd) return false;
@@ -788,6 +791,12 @@ final class WelcomeAnim extends FrameLayout {
         // pitch black for the whole segment.
         if (!seqFailed && seqDrawnIdx < 0 && t >= seqDeadlineBase + 600)
             seqFallback("no drawn frame by deadline");
+        // Adaptive lag fallback (v1.6.43): HQ drawn frame stuck
+        // >~0.45s behind timeline = decode cannot keep up on
+        // this wake/preview; bundled frames play the segment
+        // instead of a held stale mist frame (purple screen).
+        if (!seqFailed && Logic.frameLagFallback(seqHq, seqIdxAt(t), seqDrawnIdx, seqFps))
+            seqFallback("frame lag idx=" + seqIdxAt(t) + " drawn=" + seqDrawnIdx);
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
@@ -797,8 +806,10 @@ final class WelcomeAnim extends FrameLayout {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint); diagPlateDrawn++;
                 bmpPaint.setAlpha(255);
+                maybeStartSeqAudio(t);
                 return true;
             }
+            maybeStartSeqAudio(t);
             return false;
         }
         // Black under the frames is draw()'s opaque base (plus the
@@ -821,6 +832,7 @@ final class WelcomeAnim extends FrameLayout {
                 bmpPaint.setAlpha(Math.round(255 * pa));
                 c.drawBitmap(plateBmp, null, plateDst, bmpPaint); diagPlateDrawn++;
                 bmpPaint.setAlpha(255);
+                maybeStartSeqAudio(t);
             }
             return true;
         }
@@ -855,6 +867,7 @@ final class WelcomeAnim extends FrameLayout {
         seqDrawnIdx = Math.max(seqDrawnIdx, seqLastIdx);
         if (glide) c.restore();
         seqPaint.setAlpha(255);
+        maybeStartSeqAudio(t); // audio follows painted picture (v1.6.43)
         return true;
     }
 
