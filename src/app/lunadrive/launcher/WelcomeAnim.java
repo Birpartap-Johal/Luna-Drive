@@ -133,11 +133,12 @@ final class WelcomeAnim extends FrameLayout {
     private boolean seqFallbackTried;
     private volatile long seqDeadlineBase = VIDEO_START; // per decode attempt
     private volatile int seqLastIdx = -1;
-    private Bitmap seqLast;
+    private volatile Bitmap seqLast;
+    private volatile int seqDrawnIdx = -1; // frame actually drawn (deadline key, v1.6.34)
     private MediaPlayer seqAudio;
     private volatile boolean seqAudioReady;
     private boolean seqAudioStarted, seqAudioPaused;
-    private long effT;
+    private volatile long effT; // decode threads pace on this: plain long went stale on wake (v1.6.34)
     private final Bitmap car;
     private final int style; // Logic.INTRO_*
     private final boolean bundled;
@@ -288,8 +289,8 @@ final class WelcomeAnim extends FrameLayout {
             seqDeadlineBase = Math.max(effT, VIDEO_START); // bundled gets its own 600ms
             Diag.log("WelcomeAnim HQ frames " + why + ", bundled fallback");
             seqHq = false; seqFps = SEQ_FPS;
-            seqLast = null; seqLastIdx = -1;
-            java.util.Arrays.fill(seqTag, -1);
+            seqLast = null; seqLastIdx = -1; seqDrawnIdx = -1;
+            synchronized (seqRing) { java.util.Arrays.fill(seqTag, -1); }
             startDecodeThreads();
         } else {
             seqFailed = true;
@@ -300,7 +301,7 @@ final class WelcomeAnim extends FrameLayout {
         if (finished) return;
         seqStop = false; // a transient detach must never kill decode for good (v1.6.33)
         final int gen = ++seqGen;
-        java.util.Arrays.fill(seqTag, -1);
+        synchronized (seqRing) { java.util.Arrays.fill(seqTag, -1); }
         final String dir = IntroPack.dirName(style);
         final boolean hq = seqHq;
         final int count = seqCount();
@@ -320,14 +321,21 @@ final class WelcomeAnim extends FrameLayout {
                         }
                         if (seqStop || gen != seqGen) return;
                         int slot = i % SEQ_RING;
-                        Bitmap reuse = seqRing[slot];
-                        if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
-                            reuse = null;
+                        Bitmap reuse;
+                        synchronized (seqRing) {
+                            reuse = seqRing[slot];
+                            if (reuse != null && (reuse.isRecycled() || seqTag[slot] >= seqLastIdx - 1))
+                                reuse = null;
+                        }
                         Bitmap b = decodeFrame(dir, i, reuse, hq);
                         if (b == null) continue;
                         if (seqStop || gen != seqGen) { b.recycle(); return; }
                         synchronized (okCount) { okCount[0]++; }
-                        seqRing[slot] = b; seqTag[slot] = i;
+                        // Publish under lock (v1.6.34): unsynchronized
+                        // ring/tag writes were invisible to the draw
+                        // thread on wake — purple blank whole segment
+                        // while decode had actually finished.
+                        synchronized (seqRing) { seqRing[slot] = b; seqTag[slot] = i; }
                     }
                 } catch (Throwable e) {
                     // OutOfMemoryError here used to kill the thread
@@ -361,7 +369,11 @@ final class WelcomeAnim extends FrameLayout {
                         : getContext().getAssets().open(String.format(
                                 java.util.Locale.ROOT, "%s/f%03d.webp", dir, i + 1))) {
                     Bitmap b = BitmapFactory.decodeStream(in, null, o);
-                    if (b != null) return b;
+                    if (b != null && !b.isRecycled() && b.getWidth() > 0 && b.getHeight() > 0
+                            && (b.getPixel(b.getWidth() / 2, b.getHeight() / 2) >>> 24) > 0)
+                        return b;
+                    if (b != null) Diag.log("WelcomeAnim frame " + i + " transparent/bad "
+                            + b.getWidth() + "x" + b.getHeight());
                 }
             } catch (Throwable e) { // incl. OutOfMemoryError on wake
                 if (attempt == 1) Diag.log("WelcomeAnim frame " + i + " failed: " + e);
@@ -530,7 +542,8 @@ final class WelcomeAnim extends FrameLayout {
     }
     private void sizeChanged(int W, int H, int oldW, int oldH) {
         if (W <= 0 || H <= 0) return;
-        if (W == oldW && H == oldH && groundBmp != null) return; // no re-render storm
+        if (W == oldW && H == oldH && groundBmp != null && !groundBmp.isRecycled()
+                && chromeS != null && !chromeS.isRecycled()) return; // no re-render storm
         groundPaint.setShader(new LinearGradient(0, 0, W, H,
                 new int[] {0xFF000000, 0xFF000000}, null, Shader.TileMode.CLAMP));
         groundBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
@@ -634,9 +647,20 @@ final class WelcomeAnim extends FrameLayout {
             if (firstFrameWall < 0) firstFrameWall = wall;
             long t = clock.frame(wall);
             effT = t;
-            if (groundBmp == null || chromeS == null) {
+            if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
+                    || chromeS.isRecycled()
+                    || (style != Logic.INTRO_ORIGINAL && (plateBmp == null || plateBmp.isRecycled()))) {
                 try { sizeChanged(W, H, 0, 0); }
                 catch (Throwable e) { Diag.log("WelcomeAnim draw revive failed: " + e); }
+            }
+            // Opaque base UNDER everything until glide/bg-out
+            // (v1.6.34): if frames/plate/ground all miss on a
+            // wake, purple dashboard root never shows through.
+            long baseOut = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
+            int baseAlpha = Math.round(255 * (1 - ease(seg(t, baseOut, baseOut + 350))));
+            if (baseAlpha > 0) {
+                bmpPaint.setColor(0xFF000000); bmpPaint.setAlpha(baseAlpha);
+                c.drawRect(0, 0, W, H, bmpPaint); bmpPaint.setAlpha(255);
             }
             boolean videoUnder = drawFrames(c, t, W, H);
             if (!finished) drawOverlay(c, t, videoUnder, wall);
@@ -692,8 +716,8 @@ final class WelcomeAnim extends FrameLayout {
         // the video segment = decode is dead/late on this wake;
         // fall back (bundled frames, then plate) instead of
         // pitch black for the whole segment.
-        if (!seqFailed && seqLast == null && t >= seqDeadlineBase + 600)
-            seqFallback("no first frame by deadline");
+        if (!seqFailed && seqDrawnIdx < 0 && t >= seqDeadlineBase + 600)
+            seqFallback("no drawn frame by deadline");
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
@@ -718,7 +742,7 @@ final class WelcomeAnim extends FrameLayout {
         Bitmap frame = null;
         if (idx >= 0) {
             int slot = idx % SEQ_RING;
-            if (seqTag[slot] == idx) frame = seqRing[slot];
+            synchronized (seqRing) { if (seqTag[slot] == idx) frame = seqRing[slot]; }
             if (frame != null && !frame.isRecycled()) { seqLast = frame; seqLastIdx = idx; }
             else frame = seqLast; // decode lag: hold last frame, never black
         }
@@ -751,6 +775,7 @@ final class WelcomeAnim extends FrameLayout {
         seqPaint.setAlpha(Math.round(255 * va));
         seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
         c.drawBitmap(frame, null, frameDst, seqPaint); // one sharp frame, no blend
+        seqDrawnIdx = Math.max(seqDrawnIdx, seqLastIdx);
         if (glide) c.restore();
         seqPaint.setAlpha(255);
         return true;
