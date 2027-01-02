@@ -24,6 +24,7 @@ base64 -d assets-b64/music_bed.mp3.b64     > res/raw/music_bed.mp3
 base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
 base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4
+base64 -d assets-b64/vanish_test.mp4.b64 > res/raw/vanish_test.mp4 # v1.6.57 SurfaceView test video (1280x800)
 base64 -d assets-b64/vanish_end.jpg.b64 > res/drawable-nodpi/vanish_end.jpg
 for a in vanish_appear intro_current intro_vanish; do
   rm -rf "assets/$a"; mkdir -p "assets/$a"
