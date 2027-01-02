@@ -85,6 +85,7 @@ public class MusicActivity extends Activity {
     // recorded; explain that plainly before asking (Johal rule).
     private boolean permissionDialogShown;
     private void maybeVisualizer() {
+        if (Media.voiceActive(this)) return;
         boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
         boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         Diag.log("Music waves stage 1 permission check: dancing=" + dancing + " recordAudio=" + granted
@@ -130,7 +131,7 @@ public class MusicActivity extends Activity {
     }
 
     private void startVisualizer() {
-        if (visualizer != null) return;
+        if (visualizer != null || Media.voiceActive(this)) return;
         try {
             Visualizer v = new Visualizer(0); // whole music output mix
             int[] range = Visualizer.getCaptureSizeRange();
@@ -160,9 +161,17 @@ public class MusicActivity extends Activity {
     // Mic ambient fallback: ONLY if Johal turned Mic waves on
     // (default off). Hears speakers when Bluetooth bypasses mix.
     private volatile boolean micRunning;
+    private boolean micSuppressedLogged;
     private Thread micThread;
     void startMicIfChosen() {
         if (micRunning) return;
+        // Topway firmware may route its shared BT microphone/audio path when
+        // AudioRecord starts. Prefer the output FFT or gentle visual fallback.
+        if(TwBt.used()) {
+            if(!micSuppressedLogged){micSuppressedLogged=true;Diag.log("Music waves: mic capture bypassed on Topway to protect Bluetooth audio");}
+            return;
+        }
+        if(micThread!=null && micThread.isAlive())return;
         if (!Store.prefs(this).getBoolean("mic waves", true)) { Diag.log("Music waves stage 3 skipped: mic off in Settings"); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Diag.log("Music waves stage 3 skipped: no microphone permission"); return; }
@@ -225,11 +234,11 @@ public class MusicActivity extends Activity {
         // Snapshot (refreshed 4Hz / on media change, never per frame)
         volatile boolean snapshotDirty = true;
         private long snapAt; private MediaController snapMc;
-        private String snapTitle = "Nothing playing", snapArtist = "Play music in any app";
-        private String snapTitleShort, snapArtistShort, snapWaveTitle;
+        private String snapTitle = "Nothing playing";
+        private String snapTitleShort, snapWaveTitle;
         private Bitmap snapArt; private int snapStyle;
         private Bitmap fallbackArt; private int fallbackStyle = -1;
-        private String snapSource = "", snapArtistOnly = "";
+        private String snapSource = "";
         private boolean snapGold, snapPlaying, snapDancing; private long snapDur=-1, snapPos=-1;
         private Bitmap staticBmp, artBmp; private int staticKey, artKey;
         private double wavePhase, wavePhase2;
@@ -390,20 +399,13 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             snapMc = media.allowed ? media.current() : null;
             Media.Meta meta = Media.meta(MusicActivity.this, snapMc); // one session, one read
             String t = meta.title;
-            snapTitle = t != null ? t : snapMc == null ? "Nothing playing" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Music" : Apps.name(MusicActivity.this,snapMc.getPackageName());
+            snapTitle = t != null ? t : meta.awaitingTitle ? "Tap to refresh song title" : snapMc == null ? "Nothing playing" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Tap to refresh song title" : Apps.name(MusicActivity.this,snapMc.getPackageName());
             snapSource = snapMc == null ? "Music" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Audio" : Apps.name(MusicActivity.this, snapMc.getPackageName());
-            snapArtistOnly = meta.awaitingTitle ? "Updating song info…" : meta.artist == null ? (snapMc == null ? "Play music in any app" : "Artist unavailable") : meta.artist;
-            if (snapMc == null) snapArtist = "Play music in any app";
-            else {
-                String a = meta.artist;
-                String app = Apps.name(MusicActivity.this, snapMc.getPackageName());
-                snapArtist = meta.awaitingTitle ? "Updating song info…" : a == null ? app : a + "  \u2022  " + app;
-            }
             snapArt = meta.art;
             snapPlaying = Media.playingNow(MusicActivity.this, snapMc);
             snapDur = meta.duration;
             snapPos = meta.position;
-            snapTitleShort = null; snapArtistShort = null; snapWaveTitle = null; // re-ellipsize once
+            snapTitleShort = null; snapWaveTitle = null; // re-ellipsize once
         }
         private boolean playOverride; private long playOverrideUntil;
         private boolean playingNow() {
@@ -449,7 +451,6 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         }
 
         private String title() { return snapTitle; }
-        private String artistLine() { return snapArtist; }
 
         private void text(Canvas c, String s, float cx, float y, float size, int colour,
                           boolean bold, float alpha, float spacing) {
@@ -476,7 +477,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             int k = getWidth() * 31 + getHeight();
             k = k * 31 + snapStyle; k = k * 31 + (snapGold ? 1 : 0);
             k = k * 31 + System.identityHashCode(snapArt);
-            k = k * 31 + snapTitle.hashCode(); k = k * 31 + snapArtist.hashCode(); k = k * 31 + snapSource.hashCode();
+            k = k * 31 + snapTitle.hashCode(); k = k * 31 + snapSource.hashCode();
             return k;
         }
         private void ensureStatic() {
@@ -574,12 +575,10 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             if (snapTitleShort == null) {
                 paint.setTypeface(tfBold); paint.setTextSize(sy(46));
                 snapTitleShort = ellipsize(snapTitle, sx(980));
-                paint.setTypeface(tfNormal); paint.setTextSize(sy(26));
-                snapArtistShort = ellipsize(snapArtist, sx(980));
+
             }
             text(c, snapTitleShort, cx, nameY, 46, 0xFFFFFFFF, true, 1f, 0f);
-            text(c, snapArtistShort, cx, nameY + 42, 26,
-                    snapGold ? 0xFFCBC0BC : 0xFF9FB4C2, false, 1f, 0f);
+
             if (controls > 0.02f) {
                 drawTimeline(c, sx(290), sx(990), sy(628), accent, controls);
                 drawControls(c, cx, sy(716), accent, true);
@@ -646,7 +645,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             float x=665, width=1240-x;
             leftText(c,snapSource,x,170,24,gold?0xFFC5AB89:0xFFB7CBDC,tfNormal,width);
             leftText(c,snapTitle,x,268,60,0xFFF7F8FA,tfBold,width);
-            leftText(c,snapArtistOnly,x,322,34,gold?0xFFB9A58D:0xFFA8B6C8,tfNormal,width);
+
             drawIcon(c,icChevron,sx(58),sy(55),sx(39),gold?accent():Color.WHITE,1);
             leftText(c,"Music",98,66,34,Color.WHITE,tfNormal,200);
             resetPaint();
@@ -691,7 +690,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         private void drawTimeline(Canvas c, float x0, float x1, float y, int accent, float alpha) {
             long dur = snapDur;
             long pos = snapMc == null ? -1 : positionNow(SystemClock.uptimeMillis());
-            float frac = dur > 0 && pos>=0 ? Math.min(1f, pos / (float) dur) : 0f;
+            // No placeholders, fabricated clock or fully filled line when timing is unknown.
+            if (dur<=0 || pos<0 || pos>dur) return;
+            float frac = Math.min(1f, pos / (float) dur);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(sy(6));
             paint.setColor(Color.argb((int) (160 * alpha), 255, 255, 255));
@@ -770,6 +771,16 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                         snapStyle=Logic.nextPlayerStyle(snapStyle); pressed=0;
                         showControls(); controls=1; invalidate();
                         android.widget.Toast.makeText(MusicActivity.this,Logic.PLAYER_STYLES[snapStyle],android.widget.Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                    boolean titleTap=style()==Logic.PLAYER_GLASS
+                            ? x>=sx(135) && x<=sx(1145) && y>=sy(445) && y<=sy(590)
+                            : x>=sx(650) && x<=sx(1240) && y>=sy(205) && y<=sy(335);
+                    if(titleTap) {
+                        showControls();
+                        boolean ok=media.refreshSong();
+                        snapshotDirty=true; invalidate();
+                        android.widget.Toast.makeText(MusicActivity.this,ok?"Checked latest song info":"Song info refresh unavailable",android.widget.Toast.LENGTH_SHORT).show();
                         return true;
                     }
                     // The progress/timing strip is display-only. Do not wake controls or dispatch anything on touch.

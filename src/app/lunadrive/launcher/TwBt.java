@@ -32,7 +32,7 @@ import java.util.List;
 final class TwBt {
     private static final String CLS = "android.tw.john.TWUtil";
     private static final short[] IDS = {262, 267, 274, 513, 515, 769, 1296, (short) 40456, (short) 40477};
-    private static final int GET_PAIR_INFO = 3, GET_HFP_INFO = 8, GET_AV_INFO = 16,
+    private static final int GET_PAIR_INFO = 3, GET_HFP_INFO = 8,
             REQUEST_AV_PLAY = 20, REQUEST_NAME = 30, MSG_ACTIVITY = 40465;
     private static final int PROFILE_A2DP_SINK = 11;
     private static final long GAP_MS = 60;
@@ -61,18 +61,12 @@ final class TwBt {
         Clock(long p,long d,long t) {pos=p;dur=d;at=t;}
     }
     private volatile Clock clock;
-    private long lastInfoRequest;
     static Clock recentClock() {
         TwBt t=instance; Clock x=t==null?null:t.clock;
         return x!=null && android.os.SystemClock.elapsedRealtime()-x.at<=12000?x:null;
     }
-    // Known read-only firmware request; does not select source or change playback.
-    synchronized void refreshMusicInfo() {
-        long now=android.os.SystemClock.elapsedRealtime();
-        if (Welcome.introBusy() || !used() || now-lastInfoRequest<3000) return;
-        lastInfoRequest=now;
-        send(GET_AV_INFO,-1,0,1);
-    }
+    // v1.6.68: passive playback-clock listener. No repeated GET_AV_INFO
+    // requests; these may compete with the factory Bluetooth application.
     private Object tw;
     /** Last known channel state, updated by the worker; press() reports this. */
     private volatile boolean openState;
@@ -80,13 +74,15 @@ final class TwBt {
     private long lastOpenTry, nextAt;
     private volatile Object a2dpSink;
 
+    private final Context app;
     private TwBt(Context c) {
+        app = c.getApplicationContext();
         Diag.init(c);
         HandlerThread t = new HandlerThread("tw-bt");
         t.start();
         worker = new Handler(t.getLooper());
         // Open eagerly, like the reference project, so the channel and its
-        // opening queries are done long before the first button tap.
+        // passive listener is ready long before the first button tap.
         worker.post(() -> {
             Diag.log("TW module used()=" + used() + " persist.tw.bt.module=" + moduleProp());
             open();
@@ -152,11 +148,7 @@ final class TwBt {
             write3 = k.getMethod("write", int.class, int.class, int.class);
             tw = o;
             openState = true;
-            // Opening queries, as the reference project sends: phone, call link, music, name.
-            send(GET_HFP_INFO, -1, 0, 1);
-            send(GET_PAIR_INFO, 2, 0, 2);
-            send(GET_AV_INFO, -1, 0, 1);
-            send(REQUEST_NAME, -1, 0, 1);
+            // Passive listener only: never query HFP, pairing or media status.
             return true;
         } catch (Throwable t) {
             Throwable c = t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null
@@ -175,6 +167,7 @@ final class TwBt {
         long now = android.os.SystemClock.uptimeMillis();
         nextAt = Math.max(now, nextAt + GAP_MS);
         worker.postAtTime(() -> {
+            if (Media.voiceActive(app)) { Diag.log("TW command suppressed during voice/call mode"); return; }
             Object o;
             Method m1, m2, m3;
             synchronized (TwBt.this) {
@@ -200,6 +193,8 @@ final class TwBt {
 
     /** Sends the Topway module command. Returns false if TWUtil is not on this unit. */
     boolean press(int key) {
+        if (Media.voiceActive(app)) return false;
+        if (key != KeyEvent.KEYCODE_MEDIA_NEXT && key != KeyEvent.KEYCODE_MEDIA_PREVIOUS) return false;
         if (!used()) {
             Diag.log("TW press skipped: module not used on this unit");
             return false;
@@ -226,10 +221,9 @@ final class TwBt {
         until this is sent (Johal v1.3.0). No play/pause command,
         so playback itself is never toggled. */
     void selectSource() {
-        if (!used() || !openState) return;
+        if (!used() || !openState || Media.voiceActive(app)) return;
         Diag.log("TW select Bluetooth audio source");
         send(MSG_ACTIVITY, 192, 8, 3);
-        send(GET_AV_INFO, -1, 0, 1);
     }
 
     /** A2DP-sink key down/up separately, for FF/REW seek holds. */

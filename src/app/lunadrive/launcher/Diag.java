@@ -21,6 +21,7 @@ final class Diag {
     private static boolean scheduled,migrate;
     private static long lastTwReply;
     private static int twSuppressed;
+    private static String lastTimingKey; private static long lastTimingLine;
     private static final SimpleDateFormat FORMAT=new SimpleDateFormat("MM-dd HH:mm:ss",Locale.ROOT);
 
     static synchronized void init(Context c) {
@@ -57,6 +58,13 @@ final class Diag {
             if(lastTwReply!=0 && now-lastTwReply<5000){twSuppressed++;return;}
             if(twSuppressed>0){s+=" (+"+twSuppressed+" more TW replies suppressed)";twSuppressed=0;}
             lastTwReply=now;
+        }
+        if(s.startsWith("Timing ")) {
+            String key=s.replaceAll(" age=[0-9]+$","");
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(key.equals(lastTimingKey) && now-lastTimingLine<6000)return;
+            if(now-lastTimingLine<1000)return; // collapse same-tick bursts from multiple controllers
+            lastTimingKey=key;lastTimingLine=now;
         }
         int section=Logic.diagnosticSection(s);
         append(section,FORMAT.format(new Date(Store.now()))+" "+s);

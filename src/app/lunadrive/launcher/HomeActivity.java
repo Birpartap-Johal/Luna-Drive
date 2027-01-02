@@ -150,7 +150,7 @@ public class HomeActivity extends Activity {
                 }
                 return;
             }
-            if (coverHeld && resumeAt > 0 && now - resumeAt > 9000) {
+            if (coverHeld && coverBaseAt > 0 && now - coverBaseAt > 9000) {
                 Diag.log("Black watchdog: dropping held cover, pending="
                         + Welcome.hasPendingAnim() + " root=" + (root != null));
                 Welcome.consumePendingAnim();
@@ -171,7 +171,11 @@ public class HomeActivity extends Activity {
     private boolean visible, fetching, reading, muted, showHidden;
     private static HomeActivity resumedHome;
     private boolean wakeRefreshPending;
-    private boolean twWarmed;
+    private boolean twWarmed, recoverBtAfterIntro;
+    static void prepareDarkWake() {
+        HomeActivity h = resumedHome;
+        if (h != null && !h.animRunning()) { h.coverBaseAt=0; h.holdCover(); }
+    }
     // Main-thread only: a redundant startActivity during SCREEN_ON can
     // pause/resume an already visible intro on Topway firmware.
     static boolean welcomeAlreadyForeground() {
@@ -216,9 +220,10 @@ public class HomeActivity extends Activity {
         // Retain the Bluetooth source recovery, but do it after the
         // welcome has finished instead of fighting its audio focus.
         MediaController cur = media != null && media.allowed ? media.current() : null;
-        if (cur != null && Media.playing(cur)
+        if (recoverBtAfterIntro && !Media.voiceActive(this) && cur != null && Media.playing(cur)
                 && "com.tw.bt".equals(cur.getPackageName()) && TwBt.used())
             TwBt.get(this).selectSource();
+        recoverBtAfterIntro = false;
         boolean had = fuelLog;
         fuelLog = Fuel.installed(this);
         boolean other = had != fuelLog || autoText != null && !autoName.equals(Auto.name(this));
@@ -344,6 +349,10 @@ public class HomeActivity extends Activity {
         once. While the animation runs the cover stays UNDER it
         until its first frame is drawn. */
     private void decideCover(String where) {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        if (power != null && !power.isInteractive() && !animRunning()) {
+            holdCover(); coverBaseAt=0; main.removeCallbacks(uncoverCheck); return;
+        }
         if (animRunning()) {
             // Cover UNDER the animation until its first frame is
             // drawn (v1.6.26): removing it at attach let a
@@ -354,7 +363,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (Welcome.hasPendingAnim()) { holdCover(); return; }
-        boolean decided = Welcome.greetDecidedSince(pausedAt);
+        boolean decided = Welcome.greetDecidedSince(pausedAt) && !Welcome.darkAfterDecision();
         boolean wake = !decided && (Welcome.armed(this) || pausedScreenDark
                 || Welcome.screenOffSince(pausedAt));
         long grace = Logic.coverGraceMs(true, false,
@@ -366,7 +375,7 @@ public class HomeActivity extends Activity {
         // short grace on a fresh create with no decision yet;
         // a decided greeting uncovers at once via the listener.
         if (grace == 0 && !decided && pausedAt == 0) grace = 4500; // v1.6.46: 1500 expired before wake poll attached anim — purple root before S (Johal video 96b7)
-        if (coverBaseAt == 0) coverBaseAt = resumeAt > 0 ? resumeAt : SystemClock.elapsedRealtime();
+        if (coverBaseAt == 0) coverBaseAt = SystemClock.elapsedRealtime();
         long base = coverBaseAt;
         long left = base + grace - SystemClock.elapsedRealtime();
         if (grace > 0 && left > 0) {
@@ -387,6 +396,8 @@ public class HomeActivity extends Activity {
     private void holdCover() {
         if (frame == null || cover == null) return;
         if (animRunning()) { removeCover(); return; }
+        if (root != null) root.setVisibility(View.INVISIBLE);
+        frame.setBackgroundColor(Color.BLACK);
         if (coverHeld && cover.getParent() == frame) return;
         if (!coverHeld) Welcome.trace("cover-held");
         coverHeld = true;
@@ -399,6 +410,7 @@ public class HomeActivity extends Activity {
     private void removeCover() {
         if (coverHeld) Welcome.trace("cover-removed");
         coverHeld = false;
+        if (!animRunning()) { if (root != null) root.setVisibility(View.VISIBLE); if (frame != null) frame.setBackgroundColor(0xFF0A0D16); }
         if (cover != null && cover.getParent() != null)
             ((ViewGroup) cover.getParent()).removeView(cover);
     }
@@ -426,6 +438,7 @@ public class HomeActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            Welcome.pollScreenState(this, "window focus");
             hideStatusBar();
             main.post(this::maybeShowPendingAnim);
         }
@@ -527,6 +540,7 @@ public class HomeActivity extends Activity {
         }
         main.removeCallbacks(retryIntro);
         Welcome.consumePendingAnim();
+        recoverBtAfterIntro = true;
         Welcome.trace("intro-window-ready focus=" + frame.hasWindowFocus());
         if (welcomeAnim != null) welcomeAnim.finish("replaced");
         hideWelcomeAnim();
@@ -854,6 +868,7 @@ public class HomeActivity extends Activity {
                                        // ground stall the glide on the vendor
                                        // GPU; updates resume when it lands.
             showCar();
+            showMedia(); // passive session snapshots keep titles following natural track changes
             if (Install.percent >= 0 || Auto.NAME.equals(sheetName) || "Settings".equals(sheetName)) showAuto();
             long t = SystemClock.elapsedRealtime();
             if (t > nextWeather && !fetching) fetchWeather();
@@ -1128,6 +1143,8 @@ public class HomeActivity extends Activity {
         if (oldRoot != null && oldRoot.getParent() == frame) frame.removeView(oldRoot);
         frame.addView(root, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (coverHeld && cover != null && welcomeAnim == null) {
+            root.setVisibility(View.INVISIBLE);
+            frame.setBackgroundColor(Color.BLACK);
             if (cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
             frame.addView(cover, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1389,10 +1406,8 @@ public class HomeActivity extends Activity {
         } else {
             Media.Meta meta = Media.meta(this, m, false); // one session, one read, no field mixing
             String title = meta.title, app = Apps.name(this, m.getPackageName());
-            String artist = meta.artist;
-            set(song, title == null ? app : title);
-            set(songState, (artist != null ? artist + " \u2022 " : "")
-                    + (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
+            set(song, title == null ? (meta.awaitingTitle ? "Song info updating" : app) : title);
+            set(songState, (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
         }
         play.setImageResource(on && !muted ? R.drawable.ic_pause : R.drawable.ic_play);
         // v2: prev/next stay bright whenever a session exists; media-key fallbacks can
@@ -1808,16 +1823,18 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         setting(list, "Welcome voice", "Off: music only · System: voice + music", new String[] {"Off", "System"}[Welcome.choice(this)], this::openVoice);
-        int musicVol = Logic.musicVolume(Store.prefs(this).getInt("music volume", Logic.MUSIC_MEDIUM));
-        setting(list, "Music volume", "How loud the background intro sits", Logic.MUSIC_VOLUMES[musicVol], () -> {
-            Store.prefs(this).edit().putInt("music volume", Logic.nextMusicVolume(musicVol)).apply();
-            openSettings();
-        });
         setting(list, "Welcome interval", "Screen must be off at least this long", Welcome.intervalLabel(this), () -> {
-            int cur = Welcome.intervalMinutes(this), i = 0;
-            while (i < Welcome.INTERVALS.length - 1 && Welcome.INTERVALS[i] != cur) i++;
-            Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).commit();
-            openSettings();
+            String[] labels=new String[Welcome.INTERVALS.length]; int selected=0;
+            for (int i=0;i<labels.length;i++) {
+                int min=Welcome.INTERVALS[i];
+                labels[i]=min==0?"None":min==60?"1 hour":min+" min";
+                if(min==Welcome.intervalMinutes(this))selected=i;
+            }
+            new android.app.AlertDialog.Builder(this).setTitle("Welcome interval")
+                    .setSingleChoiceItems(labels,selected,(dialog,which)->{
+                        Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[which]).commit();
+                        dialog.dismiss(); openSettings();
+                    }).setNegativeButton("Cancel",null).show();
         });
         setting(list, "Intro diagnostic", "Separate logs for intro, music, wake, GPS and system", "Open", this::openIntroDiag);
 
@@ -1830,7 +1847,7 @@ public class HomeActivity extends Activity {
             if (!dancing) askDancingPermission(); else openSettings();
         });
         boolean micWaves = Store.prefs(this).getBoolean("mic waves", true);
-        setting(list, "Mic waves", "Only if visualizer is silent: mic hears speakers, nothing recorded", micWaves ? "On" : "Off", () -> {
+        setting(list, "Mic waves", "Mic fallback where supported; bypassed on Topway Bluetooth", micWaves ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("mic waves", !micWaves).apply();
             openSettings();
         });

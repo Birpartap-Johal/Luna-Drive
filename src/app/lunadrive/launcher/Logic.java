@@ -577,19 +577,12 @@ final class Logic {
     static long introVoiceAtMs(int style) {
         return introStyle(style) == INTRO_ORIGINAL ? INTRO_VOICE_AT_MS : 4200;
     }
-    /** Background intro music (v1.2.7, Johal: "we only need the
-        intro part of the song under the welcome audio"): an
-        instrumental intro of Johal's song (Erika Lundmoen,
-        seamless instrumental loop, vocal from ~15 s excluded,
-        fade tail baked in). v1.2.9 (Johal: music arrived too
-        late and too quiet): it now fades in from the logo/chime
-        moment, slightly ducked under the chime, then up to full
-        level under the voice, out after landing. Levels are
-        player volume on a track normalised to -9 dBFS peak
-        / -24 dB mean, against a voice at -22 dB mean:
-        Low ~10 dB under the voice, Medium ~6 dB, High ~3 dB. */
-    static final String[] MUSIC_VOLUMES = {"Low", "Medium", "High"};
-    static final float[] MUSIC_LEVELS = {0.36f, 0.57f, 0.90f};
+    /** Fixed intro gain: keep Original at its previous default and
+        use the mastered Vanish bed at unity. System volume and the
+        separate voice/chime ducking and fades still apply. */
+    static float introMusicLevel(int style) {
+        return introStyle(style) == INTRO_ORIGINAL ? 0.57f : 1f;
+    }
     /** Under the chime (logo phase) the bed sits at this
         fraction of its voice level, so the chime stays clear. */
     static final float MUSIC_CHIME_DUCK = 0.6f;
@@ -730,6 +723,39 @@ final class Logic {
         AUDIO_MAX_MS (watchdog) so the longer music cannot
         suppress a genuine short stop. */
     static final long INTRO_DONE_MS = 14000;
+    static final int[] WELCOME_INTERVALS = {0, 5, 10, 15, 20, 25, 30, 40, 60};
+    static int welcomeInterval(int saved) {
+        for (int v : WELCOME_INTERVALS) if (v == saved) return v;
+        return 0;
+    }
+    static boolean welcomeIntervalAllows(int saved, long awayMs) {
+        int m = welcomeInterval(saved);
+        return m == 0 || awayMs >= m * 60000L;
+    }
+    /** Same boot: monotonic clock includes deep sleep. Across reboots the
+        recorded wall timestamp is the only available evidence; unknown,
+        backward or implausibly large clock jumps do not establish an interval. */
+    static long screenOffDuration(long offElapsed, long offWall, int offBoot,
+                                  long nowElapsed, long nowWall, int nowBoot) {
+        if (offElapsed <= 0) return -1;
+        if (offBoot == nowBoot && offElapsed <= nowElapsed) return nowElapsed - offElapsed;
+        if (offBoot >= 0 && nowBoot > offBoot && offWall > 0 && nowWall >= offWall
+                && nowWall - offWall <= 365L * 86400000L) return nowWall - offWall;
+        return -1;
+    }
+    static boolean usableTimeline(long pos, long dur, long age, boolean awaitingTitle) {
+        return !awaitingTitle && pos >= 0 && dur > 0 && pos <= dur && age >= 0 && age <= 5000;
+    }
+    /** Don't accidentally use the artist as the title when the firmware swaps metadata. */
+    static String checkedTitle(String raw, boolean topway, String... nonTitles) {
+        String t = topway ? topwaySongText(raw) : cleanSongText(raw);
+        if (t == null) return null;
+        for (String v : nonTitles) {
+            String a = cleanSongText(v);
+            if (a != null && t.equalsIgnoreCase(a)) return null;
+        }
+        return t;
+    }
     /** Wake identity survives process recreation via the persisted claim.
         A late vendor SCREEN_ON is not proof of an intervening sleep.
         Allow an unobserved cycle only after startup has fully settled;
@@ -818,13 +844,6 @@ final class Logic {
     static float fadeLevel(float from, float to, float k) {
         return from + (to - from) * fadeCos(k);
     }
-    static final int MUSIC_MEDIUM = 1;
-    static int musicVolume(int saved) {
-        return saved >= 0 && saved < MUSIC_VOLUMES.length ? saved : MUSIC_MEDIUM;
-    }
-    static int nextMusicVolume(int cur) {
-        return (musicVolume(cur) + 1) % MUSIC_VOLUMES.length;
-    }
     /** Now Playing text (v1.3.1, Johal: name not showing properly):
         vendor Bluetooth sessions often report a generic title
         ("Bluetooth", app name, "Unknown") with the real song in
@@ -854,6 +873,16 @@ final class Logic {
                 || low.equals("bluetooth") || low.equals("com.tw.bt")
                 || low.equals("no title") || low.equals("null")) return null;
         if (isJunkIdTitle(t) || t.matches("[0-9a-fA-F]{16,}") || t.matches("[A-Za-z0-9_-]{20,}") && t.matches(".*[A-Z].*") && t.matches(".*[a-z].*") && t.matches(".*[0-9].*")) return null;
+        return t;
+    }
+    /** A device-specific corrupt fragment Johal actually observed, not a
+        general spelling or case filter. Real short, uppercase and multilingual songs remain valid. */
+    static String topwaySongText(String raw) {
+        String t=cleanSongText(raw);
+        if(t==null)return null;
+        String compact=t.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+        if(compact.matches("[0-9]*l?elowet(hermane)?[0-9]*") ||
+                compact.contains("elowet") && compact.contains("hermane")) return null;
         return t;
     }
     /** Vendor ID leaked into the title field (Johal v1.5.6:

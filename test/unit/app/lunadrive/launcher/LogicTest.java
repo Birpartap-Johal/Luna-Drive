@@ -358,22 +358,9 @@ public class LogicTest {
     }
 
     @Test public void backgroundMusicLevels() {
-        // v1.2.7: Low/Medium/High, Medium default, corrupt -> Medium,
-        // every level ducked under a full-scale voice.
-        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(Logic.MUSIC_MEDIUM));
-        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(99));
-        assertEquals(Logic.MUSIC_MEDIUM, Logic.musicVolume(-1));
-        assertEquals(1, Logic.nextMusicVolume(0));
-        assertEquals(2, Logic.nextMusicVolume(1));
-        assertEquals(0, Logic.nextMusicVolume(2));
-        for (float level : Logic.MUSIC_LEVELS) {
-            assertTrue(level > 0f && level < 1f);
-        }
-        assertTrue(Logic.MUSIC_LEVELS[0] < Logic.MUSIC_LEVELS[1]);
-        assertTrue(Logic.MUSIC_LEVELS[1] < Logic.MUSIC_LEVELS[2]);
-        // v1.2.9: louder (Medium ~6 dB under voice) and early —
-        // quick fade-in at the logo, ducked under the chime.
-        assertTrue(Logic.MUSIC_LEVELS[1] > 0.5f);
+        assertEquals(0.57f, Logic.introMusicLevel(Logic.INTRO_ORIGINAL), 0.0001f);
+        assertEquals(1f, Logic.introMusicLevel(Logic.INTRO_VANISH), 0.0001f);
+        assertEquals(1f, Logic.introMusicLevel(99), 0.0001f);
         assertEquals(400, Logic.MUSIC_FADE_IN_MS);
         assertTrue(Logic.MUSIC_CHIME_DUCK > 0f && Logic.MUSIC_CHIME_DUCK < 1f);
         assertTrue(Logic.MUSIC_TAP_FADE_MS < Logic.MUSIC_FADE_OUT_MS);
@@ -622,6 +609,14 @@ public class LogicTest {
         assertEquals(Logic.DIAG_BT,Logic.diagnosticSection("TW reply what=71"));
         assertEquals(Logic.DIAG_GPS,Logic.diagnosticSection("GPS watchdog"));
     }
+    @Test public void topwayRejectsReportedCorruptFragmentNotRealSongs() {
+        assertNull(Logic.topwaySongText("E L O W E T ! H E R M A N E"));
+        assertNull(Logic.topwaySongText("LELOWET!HERMANE"));
+        assertNull(Logic.topwaySongText("ELOWET"));
+        assertEquals("Stacy",Logic.topwaySongText("Stacy"));
+        assertEquals("DREAM FUNK - Slowed",Logic.topwaySongText("DREAM FUNK - Slowed"));
+        assertEquals("ਪੰਜਾਬੀ ਗਾਣਾ",Logic.topwaySongText("ਪੰਜਾਬੀ ਗਾਣਾ"));
+    }
     @Test public void reportedTimingRejectsImpossiblePosition() {
         assertEquals(184000,Logic.sessionDuration(184));
         assertEquals(14000,Logic.sessionReportedPosition(14,184));
@@ -752,5 +747,34 @@ public class LogicTest {
         assertFalse(Logic.mayPlayWelcomeChime(Logic.SOUND_MUSIC_ONLY, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_SYSTEM));
         assertFalse(Logic.mayPlayWelcomeChime(Logic.SOUND_CHIME_MUSIC, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_OFF));
         assertTrue(Logic.mayPlayWelcomeChime(Logic.SOUND_CHIME_MUSIC, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_SYSTEM));
+    }
+
+    @Test public void welcomeIntervalsRespectActualDarkDuration() {
+        assertArrayEquals(new int[]{0,5,10,15,20,25,30,40,60},Logic.WELCOME_INTERVALS);
+        for (int m:Logic.WELCOME_INTERVALS) {
+            assertEquals(m,Logic.welcomeInterval(m));
+            if (m==0) { assertTrue(Logic.welcomeIntervalAllows(m,-1)); continue; }
+            assertFalse(Logic.welcomeIntervalAllows(m,-1));
+            assertFalse(Logic.welcomeIntervalAllows(m,m*60000L-1));
+            assertTrue(Logic.welcomeIntervalAllows(m,m*60000L));
+        }
+        assertEquals(0,Logic.welcomeInterval(99));
+    }
+    @Test public void screenOffClockHandlesDeepSleepAndReboot() {
+        assertEquals(1800000L,Logic.screenOffDuration(1000,10000000,7,1801000,10000001,7));
+        assertEquals(3600000L,Logic.screenOffDuration(1000,10000000,7,20,13600000,8));
+        assertEquals(-1,Logic.screenOffDuration(1000,0,7,20,13600000,8));
+        assertEquals(-1,Logic.screenOffDuration(1000,10000000,7,20,9999999,8));
+        assertEquals(-1,Logic.screenOffDuration(0,0,7,50000,13600000,7));
+    }
+    @Test public void invalidTitleAndTimelineNeverBecomePresentation() {
+        assertNull(Logic.checkedTitle("EloweT!hermane, MC Caja, another",true));
+        assertNull(Logic.checkedTitle("An Artist",true,"An Artist"));
+        assertEquals("Stacy",Logic.checkedTitle("Stacy",true,"An Artist"));
+        assertTrue(Logic.usableTimeline(26000,230000,200,false));
+        assertFalse(Logic.usableTimeline(26000,230000,5001,false));
+        assertFalse(Logic.usableTimeline(26000,230000,200,true));
+        assertFalse(Logic.usableTimeline(-1,230000,200,false));
+        assertFalse(Logic.usableTimeline(231000,230000,200,false));
     }
 }

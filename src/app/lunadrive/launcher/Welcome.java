@@ -71,6 +71,8 @@ final class Welcome {
         next screen-on. A new key name, so a stale flag left by v5's power-event
         triggers cannot cause one last spurious greeting after updating. */
     private static final String ARMED = "screen off armed";
+    private static final String ARMED_WALL = "screen off wall";
+    private static final String ARMED_BOOT = "screen off boot";
     /** Anti-double-play guard, persisted so it survives process death.
         v9 fix: after sitting overnight the unit cold-boots, so SCREEN_ON,
         BOOT_COMPLETED and activity-start can each greet, seconds apart and
@@ -116,6 +118,7 @@ final class Welcome {
         (interval/muted) instead of waiting out the grace. */
     private static long greetDecidedAt = -1;
     static boolean greetDecidedSince(long t) { return greetDecidedAt > t; }
+    static boolean darkAfterDecision() { return lastScreenOff > greetDecidedAt; }
     /** HomeActivity re-decides the dark cover the moment a greeting
         is decided/suppressed; without this a suppressed wake sat
         black for the whole 8s cover grace (Johal, v1.6.7). */
@@ -155,10 +158,6 @@ final class Welcome {
         installs are switched on once by migrateV127. */
     static boolean pref(Context c, String k) {
         return Store.prefs(c).getBoolean(k, true);
-    }
-    static float musicLevel(Context c) {
-        return Logic.MUSIC_LEVELS[Logic.musicVolume(
-                Store.prefs(c).getInt("music volume", Logic.MUSIC_MEDIUM))];
     }
     static int soundChoice(Context c) {
         return Logic.welcomeSound(Store.prefs(c).getInt("welcome sound", Logic.SOUND_CHIME_MUSIC));
@@ -237,28 +236,40 @@ final class Welcome {
 
     /** Johal's welcome interval: minimum minutes the screen must have been
         off before the greeting plays. 0 = None (every wake, his old spec). */
-    static final int[] INTERVALS = {0, 5, 10, 15, 20};
+    static final int[] INTERVALS = Logic.WELCOME_INTERVALS;
     static int intervalMinutes(Context c) {
         int m = Store.prefs(c).getInt("welcome interval", 0);
-        for (int v : INTERVALS) if (v == m) return m;
-        return 0; // Corrupted pref: fall back to None rather than never greeting.
+        return Logic.welcomeInterval(m);
     }
     static String intervalLabel(Context c) {
         int m = intervalMinutes(c);
-        return m == 0 ? "None" : m + " min";
+        return m == 0 ? "None" : m == 60 ? "1 hour" : m + " min";
     }
     /** True if this wake may greet under the interval. awayMs < 0 means the
         off duration is unknown (screen-off missed while process was dead):
         greet only when interval is None, otherwise stay silent rather than
-        greeting on every short stop. Cold boot bypasses this in greetBoot. */
+        greeting on every short stop. Cold boot also requires recorded off time. */
     private static boolean intervalAllows(Context c, long awayMs, String why) {
         int m = intervalMinutes(c);
-        if (m == 0) return true;
-        if (awayMs >= m * 60000L) return true;
+        if (Logic.welcomeIntervalAllows(m, awayMs)) return true;
         decision(c, "Suppressed by Welcome interval " + m + " min (off "
                 + (awayMs < 0 ? "unknown" : (awayMs / 1000) + "s") + ") — " + why);
         markDecided();
         return false;
+    }
+
+    private static int bootCount(Context c) {
+        return Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+    }
+    private static long recordedOffDuration(Context c) {
+        android.content.SharedPreferences p = Store.prefs(c);
+        int boot = bootCount(c);
+        int offBoot = p.getInt(ARMED_BOOT, p.getInt("boot", -1));
+        return Logic.screenOffDuration(p.getLong(ARMED, 0), p.getLong(ARMED_WALL, 0), offBoot,
+                SystemClock.elapsedRealtime(), System.currentTimeMillis(), boot);
+    }
+    private static void clearArm(Context c) {
+        Store.prefs(c).edit().remove(ARMED).remove(ARMED_WALL).remove(ARMED_BOOT).commit();
     }
 
     /** Activity created. Greets only for a genuine cold boot (new boot count,
@@ -277,9 +288,9 @@ final class Welcome {
                 .remove("paused plugged").remove("welcome at").apply();
         int boot = Settings.Global.getInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         boolean newBoot = Store.prefs(app).getInt("boot", -1) != boot;
+        if (newBoot && !Store.prefs(app).contains(ARMED_BOOT)) clearArm(app); // old elapsed-only record cannot survive reboot
         Store.prefs(app).edit().putInt("boot", boot).apply();
         if (newBoot) {
-            Store.prefs(app).edit().remove(ARMED).apply(); // From before the reboot.
             if (SystemClock.elapsedRealtime() <= 180000) { greet(app, "cold boot", true); return; }
         }
         if (!consumeArm(app, "start after screen off")) pollScreenState(app, "activity start");
@@ -351,17 +362,10 @@ final class Welcome {
         }
         lastScreenOn = nowOn;
         trace("screen-on");
-        long off = Store.prefs(app).getLong(ARMED, 0);
-        Store.prefs(app).edit().remove(ARMED).commit();
-        String why = "screen on";
-        if (off != 0) {
-            long away = SystemClock.elapsedRealtime() - off;
-            why += away >= 0 ? ", off " + (away / 1000) + "s" : ", stale arm ignored";
-        } else {
-            why += ", no screen-off recorded (missed while process dead?)";
-        }
-        long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
-        if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
+        long awayMs = recordedOffDuration(app);
+        clearArm(app);
+        String why = awayMs >= 0 ? "screen on, off " + (awayMs / 1000) + "s"
+                : "screen on, no reliable screen-off recorded";
         // A second SCREEN_ON alone is not proof of a new sleep.
         // Keep unknown duration unknown, even when notifications arrive late.
         armStopToken++; // wake: cancel arm()'s delayed intro stop
@@ -549,6 +553,7 @@ final class Welcome {
             return;
         }
         lastInteractive = Boolean.FALSE;
+        HomeActivity.prepareDarkWake();
         Diag.init(app);
         // v1.6.13: arm() must NEVER clear the anti-double guard.
         // Clearing it on any screen-off was the double intro after
@@ -563,13 +568,16 @@ final class Welcome {
         // consumed) must not keep its old timestamp — it made the
         // next genuine cycle look like a same-start duplicate and
         // suppressed it for 15 min. Refresh it to this dark start.
-        if (armedAt == 0 || armedAt <= lastGreet) {
+        if (armedAt == 0 || Store.prefs(app).getInt(ARMED_BOOT, bootCount(app)) != bootCount(app)
+                || (Store.prefs(app).getInt(LAST_GREET_BOOT, -1) == bootCount(app) && armedAt <= lastGreet)) {
             // Only record the beginning, not repeated polls of the same dark screen.
             lastScreenOff = SystemClock.elapsedRealtime();
             trace("screen-off");
             // commit, not apply: power may be cut right after this.
             Store.prefs(app).edit()
                     .putLong(ARMED, lastScreenOff)
+                    .putLong(ARMED_WALL, System.currentTimeMillis())
+                    .putInt(ARMED_BOOT, bootCount(app))
                     .commit();
             Diag.log("Welcome: " + why + ", next screen-on will greet");
         }
@@ -598,12 +606,8 @@ final class Welcome {
         if (off == 0) return false;
         PowerManager pm = app.getSystemService(PowerManager.class);
         if (pm != null && !pm.isInteractive()) return false; // Still off; keep waiting.
-        Store.prefs(app).edit().remove(ARMED).commit();
-        long away = SystemClock.elapsedRealtime() - off;
-        if (away < 0) { // Clock reset: the arm predates a reboot.
-            decision(app, "Stale screen-off from before a reboot ignored — " + why);
-            return true;
-        }
+        long away = recordedOffDuration(app);
+        clearArm(app);
         if (wakeAlreadyHandled(SystemClock.elapsedRealtime())) return true;
         wakeHandledAt = SystemClock.elapsedRealtime();
         lastInteractive = Boolean.TRUE;
@@ -659,6 +663,16 @@ final class Welcome {
         int boot = Settings.Global.getInt(c.getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         long last = Store.prefs(c).getLong(LAST_GREET, -1);
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
+        if (lastBoot != boot) last = -1;
+        if (bootTrigger) {
+            PowerManager pm = c.getSystemService(PowerManager.class);
+            if (pm != null && !pm.isInteractive()) { markDecided(); return; }
+            if (last >= 0 && Logic.greetSuppressed(now,last,true,-1)) { markDecided(); return; }
+            if (wakeAlreadyHandled(now)) { markDecided(); return; }
+            awayMs = recordedOffDuration(c);
+            clearArm(c);
+            if (!intervalAllows(c, awayMs, why)) { wakeHandledAt=now; return; }
+        }
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
             decision(c.getApplicationContext(), "Suppressed: same wake / startup settling - " + why);
@@ -796,8 +810,8 @@ final class Welcome {
             this.c = c; this.failed = failed; this.gen = gen;
             voiceChoice = choice(c);
             sound = Logic.effectiveWelcomeSound(soundChoice(c), voiceChoice);
-            level = musicLevel(c);
             style = Logic.introStyle(Store.prefs(c).getInt("intro style", Logic.INTRO_CURRENT));
+            level = Logic.introMusicLevel(style);
             // Focus/attrs eagerly, on the arming thread: v1.3.0
             // read am/attrs in carShown() while the logo threads
             // were still creating them and the welcome was silent.
