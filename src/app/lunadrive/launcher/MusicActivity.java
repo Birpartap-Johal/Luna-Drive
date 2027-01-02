@@ -399,7 +399,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             snapMc = media.allowed ? media.current() : null;
             Media.Meta meta = Media.meta(MusicActivity.this, snapMc); // one session, one read
             String t = meta.title;
-            snapTitle = t != null ? t : meta.awaitingTitle ? "Tap to refresh song title" : snapMc == null ? "Nothing playing" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Tap to refresh song title" : Apps.name(MusicActivity.this,snapMc.getPackageName());
+            snapTitle = t != null ? t : snapMc == null ? "Nothing playing" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Music" : Apps.name(MusicActivity.this,snapMc.getPackageName());
             snapSource = snapMc == null ? "Music" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Audio" : Apps.name(MusicActivity.this, snapMc.getPackageName());
             snapArt = meta.art;
             snapPlaying = Media.playingNow(MusicActivity.this, snapMc);
@@ -690,13 +690,16 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         private void drawTimeline(Canvas c, float x0, float x1, float y, int accent, float alpha) {
             long dur = snapDur;
             long pos = snapMc == null ? -1 : positionNow(SystemClock.uptimeMillis());
-            // No placeholders, fabricated clock or fully filled line when timing is unknown.
-            if (dur<=0 || pos<0 || pos>dur) return;
-            float frac = Math.min(1f, pos / (float) dur);
+            // Keep the actual read-only track visible even while the vendor
+            // sends no valid clock. Only the colored progress and timestamps
+            // disappear; an empty neutral line cannot imply a false position.
+            boolean valid=dur>0 && pos>=0 && pos<=dur;
+            float frac = valid?Math.min(1f,pos/(float)dur):0f;
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(sy(6));
-            paint.setColor(Color.argb((int) (160 * alpha), 255, 255, 255));
+            paint.setColor(Color.argb((int) (90 * alpha), 210, 222, 235));
             c.drawLine(x0, y, x1, y, paint);
+            if(!valid) { paint.setAlpha(255); return; }
             if (accent == 0) paint.setShader(new LinearGradient(x0, 0, x1, 0,
                     0xFF2DD4BF, 0xFF3B82F6, Shader.TileMode.CLAMP));
             else paint.setColor(accent);
@@ -778,9 +781,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                             : x>=sx(650) && x<=sx(1240) && y>=sy(205) && y<=sy(335);
                     if(titleTap) {
                         showControls();
-                        boolean ok=media.refreshSong();
+                        media.refreshSong();
                         snapshotDirty=true; invalidate();
-                        android.widget.Toast.makeText(MusicActivity.this,ok?"Checked latest song info":"Song info refresh unavailable",android.widget.Toast.LENGTH_SHORT).show();
                         return true;
                     }
                     // The progress/timing strip is display-only. Do not wake controls or dispatch anything on touch.

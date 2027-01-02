@@ -1406,7 +1406,7 @@ public class HomeActivity extends Activity {
         } else {
             Media.Meta meta = Media.meta(this, m, false); // one session, one read, no field mixing
             String title = meta.title, app = Apps.name(this, m.getPackageName());
-            set(song, title == null ? (meta.awaitingTitle ? "Song info updating" : app) : title);
+            set(song, title == null ? app : title);
             set(songState, (muted ? "Muted in " : on ? "Playing in " : "Paused in ") + app);
         }
         play.setImageResource(on && !muted ? R.drawable.ic_pause : R.drawable.ic_play);

@@ -43,7 +43,15 @@ final class TwBt {
         @Override public void handleMessage(Message m) {
             if (m.what == 71) {
                 long p=Logic.twPosition(m.arg1,m.arg2);
-                if (p>=0) clock=new Clock(p,m.arg2,android.os.SystemClock.elapsedRealtime());
+                if (p>=0) {
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    Clock old=clock;
+                    boolean advancing=old!=null && Logic.coherentClockPair(old.pos,old.dur,old.at,p,m.arg2,now);
+                    // A pause can retain the previous confirmed reading, but
+                    // repeating zero/frozen values cannot confirm a new track.
+                    boolean pausedMatch=old!=null && old.confirmed && p==old.pos && Math.abs(m.arg2-old.dur)<=1000 && now-old.at<=12000;
+                    clock=new Clock(p,m.arg2,now,advancing || pausedMatch,advancing);
+                } else clock=null;
             }
             String extra = "";
             try {
@@ -58,7 +66,10 @@ final class TwBt {
     };
     static final class Clock {
         final long pos,dur,at;
-        Clock(long p,long d,long t) {pos=p;dur=d;at=t;}
+        final boolean confirmed,advancing;
+        Clock(long p,long d,long t,boolean verified,boolean moving) {
+            pos=p;dur=d;at=t;confirmed=verified;advancing=moving;
+        }
     }
     private volatile Clock clock;
     static Clock recentClock() {

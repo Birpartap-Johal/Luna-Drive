@@ -777,4 +777,15 @@ public class LogicTest {
         assertFalse(Logic.usableTimeline(-1,230000,200,false));
         assertFalse(Logic.usableTimeline(231000,230000,200,false));
     }
+
+    @Test public void independentVendorTimingSamplesConfirmProgress() {
+        assertTrue(Logic.coherentClockPair(26478,230000,1000,28478,230000,3000));
+        assertTrue(Logic.coherentClockPair(11736,184000,1000,18981,184000,8245));
+        assertFalse(Logic.coherentClockPair(10000,230000,1000,10000,230000,3000));
+        assertFalse(Logic.coherentClockPair(100000,230000,1000,2000,230000,3000));
+        assertFalse(Logic.coherentClockPair(10000,230000,1000,20000,184000,3000));
+        assertFalse(Logic.coherentClockPair(10000,230000,1000,100000,230000,3000));
+        assertTrue(Logic.matchingClock(26000,230000,27000,230000));
+        assertFalse(Logic.matchingClock(26000,230000,0,230000));
+    }
 }

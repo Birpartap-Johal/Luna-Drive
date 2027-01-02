@@ -103,7 +103,7 @@ final class Media {
         String titleField,displayField,choice,artist,callbackBaseFp,lastNotificationTitle,lastFingerprint;
         String timeSource="none";
         long pos=-1,dur=-1,callbackAt,notificationAt,lastTimingLogAt,metadataAt,waitingSince,titleAt,timingAt=-1;
-        boolean initialized,awaitingTitle,titleAwaitConfirmed;
+        boolean initialized,awaitingTitle,titleAwaitConfirmed,timingVerified;
         MediaMetadata callbackData;
     }
     private static final java.util.LinkedHashMap<MediaSession.Token,Track> tracks=new java.util.LinkedHashMap<>(48,0.75f,true);
@@ -149,26 +149,28 @@ final class Media {
         long oldPos=t.pos,oldDur=t.dur;
         String previousSource=t.timeSource;
         if(titleChanged) {
-            t.metadataAt=now;t.pos=-1;t.dur=-1;t.timeSource="none";
+            t.metadataAt=now;t.pos=-1;t.dur=-1;t.timeSource="none";t.timingVerified=false;
         }
-        // New title may arrive before the old firmware progress packet is replaced.
-        boolean coherentTw=tw!=null && (sessionDur<=0 || Math.abs(tw.dur-sessionDur)<=2500) && (t.metadataAt==0 || tw.at>=t.metadataAt-1200 ||
-                (tw.pos<8000 && (sessionDur<0 || Math.abs(tw.dur-sessionDur)<2500)));
+        long sessionAge=ps==null?-1:now-ps.getLastPositionUpdateTime();
+        boolean sessionFresh=sessionPos>=0 && sessionDur>0 && sessionAge>=0 && sessionAge<=5000;
+        // Prefer the actual stock Bluetooth clock. It can be confirmed either
+        // by two advancing TW71 packets or a fresh, independently matching
+        // Android session. Do not require a title or artist to show valid time.
+        boolean coherentTw=tw!=null && (tw.confirmed || (sessionFresh && Logic.matchingClock(tw.pos,tw.dur,sessionPos,sessionDur)))
+                && (t.metadataAt==0 || tw.at>=t.metadataAt || (tw.pos<8000 && tw.at>=t.metadataAt-1200));
         if(coherentTw) {
-            t.pos=tw.pos;t.dur=tw.dur;t.timeSource="TW71";t.timingAt=tw.at;
-        } else if(!titleChanged && "TW71".equals(previousSource)) {
-            // A temporary missing firmware packet must not switch units or jump to an unrelated clock.
-            t.timeSource="TW71"; // keep last verified reading until a new sample
-        } else if(sessionPos>=0 && sessionDur>0 && (!titleChanged || sessionPos<8000)) {
-            // Standard Android apps report position AND update timestamp; Topway can freeze its
-            // session at an old value, so never extrapolate on that firmware.
-            long age=ps==null?-1:now-ps.getLastPositionUpdateTime();
-            t.pos=topway(m)?sessionPos:Logic.verifiedSessionPosition(sessionPos,sessionDur,age,
+            t.pos=tw.pos;t.dur=tw.dur;t.timeSource="TW71";t.timingAt=tw.at;t.timingVerified=true;
+        } else if(sessionFresh && (!topway(m) || (rawDuration>=30000 && sessionPos>0))
+                && (!titleChanged || sessionPos<8000)) {
+            t.pos=topway(m)?sessionPos:Logic.verifiedSessionPosition(sessionPos,sessionDur,sessionAge,
                     ps==null?0:ps.getPlaybackSpeed(),ps!=null&&ps.getState()==PlaybackState.STATE_PLAYING);
-            t.dur=sessionDur;t.timeSource="session";
-            t.timingAt=ps==null?-1:ps.getLastPositionUpdateTime();
-        } else if(titleChanged) {
-            t.dur=sessionDur>0?sessionDur:-1;
+            t.dur=sessionDur;t.timeSource="session";t.timingAt=ps.getLastPositionUpdateTime();t.timingVerified=true;
+        } else if(!titleChanged && "TW71".equals(previousSource) && t.timingVerified
+                && now-t.timingAt<=12000 && tw==null) {
+            // Keep the last verified observation for the brief packet gap;
+            // never fabricate a clock or silently switch to stale session data.
+        } else {
+            t.pos=-1;t.dur=-1;t.timingAt=-1;t.timeSource="none";t.timingVerified=false;
         }
         if(!titleChanged && topway(m) && "TW71".equals(t.timeSource) && "TW71".equals(previousSource)
                 && oldPos>=0 && t.pos>=0 && Logic.positionReset(oldPos,t.pos)
@@ -422,9 +424,9 @@ final class Media {
         MediaMetadata d=metadata(m);
         out.title=t.awaitingTitle ? null : title(m);out.artist=t.artist;out.awaitingTitle=t.awaitingTitle;
         long age=android.os.SystemClock.elapsedRealtime()-t.timingAt;
-        long sessionDur = d==null ? -1 : Logic.sessionDuration(d.getLong(MediaMetadata.METADATA_KEY_DURATION));
-        boolean confirmed = !topway(m) || ("TW71".equals(t.timeSource) && sessionDur>0 && Math.abs(sessionDur-t.dur)<=2500);
-        if (confirmed && Logic.usableTimeline(t.pos,t.dur,age,t.awaitingTitle) && out.title!=null && !voiceActive(ctx!=null ? ctx : appCtx)) {
+        boolean fresh=t.timingVerified && t.pos>=0 && t.dur>0 && t.pos<=t.dur
+                && age>=0 && age<=("TW71".equals(t.timeSource)?12000:5000);
+        if (fresh && !voiceActive(ctx!=null ? ctx : appCtx)) {
             out.duration=t.dur;out.position=t.pos;
         }
         if(wantArt && d!=null && out.title!=null &&

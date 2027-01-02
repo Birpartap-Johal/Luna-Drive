@@ -743,6 +743,18 @@ final class Logic {
                 && nowWall - offWall <= 365L * 86400000L) return nowWall - offWall;
         return -1;
     }
+    /** A vendor clock is corroborated by consecutive, plausibly progressing
+        samples, independently of the frequently missing Android media duration.
+        Unchanged positions alone are not proof that a clock is running. */
+    static boolean coherentClockPair(long oldPos,long oldDur,long oldAt,long pos,long dur,long at) {
+        long dt=at-oldAt, delta=pos-oldPos;
+        return oldPos>=0 && pos>=0 && pos<=dur && oldDur>0 && dur>0
+                && Math.abs(dur-oldDur)<=1000 && dt>=100 && dt<=15000
+                && delta>0 && delta<=dt*2+2000;
+    }
+    static boolean matchingClock(long p,long d,long q,long e) {
+        return p>=0 && q>=0 && d>0 && e>0 && Math.abs(d-e)<=2500 && Math.abs(p-q)<=3000;
+    }
     static boolean usableTimeline(long pos, long dur, long age, boolean awaitingTitle) {
         return !awaitingTitle && pos >= 0 && dur > 0 && pos <= dur && age >= 0 && age <= 5000;
     }
