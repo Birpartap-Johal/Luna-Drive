@@ -904,6 +904,23 @@ final class Logic {
     /** Position in ms, converting the seconds-reporting vendor
         stack above (position and duration arrive in the same
         unit). Milliseconds pass through unchanged. */
+    // Observed Topway reply 71: duration is ms; position can carry a high-bit flag.
+    // Only plausible, bounded pairs are used; never decode a random negative sentinel.
+    static long twPosition(int raw, int duration) {
+        if (duration < 30000 || duration > 12*60*60*1000 || raw == -1 || raw == Integer.MIN_VALUE) return -1;
+        long p = raw & 0x7fffffffL;
+        return p <= (long)duration + 1500 ? Math.min(p, duration) : -1;
+    }
+
+    static String freshTitle(String oldTitle, String oldDisplay, String priorChoice, String rawTitle, String rawDisplay) {
+        String t=cleanSongText(rawTitle), d=cleanSongText(rawDisplay);
+        boolean tc=!java.util.Objects.equals(oldTitle,rawTitle), dc=!java.util.Objects.equals(oldDisplay,rawDisplay);
+        if (tc && !dc && t!=null) return t;
+        if (dc && !tc && d!=null) return d;
+        if (!tc && !dc && priorChoice!=null && (priorChoice.equals(t) || priorChoice.equals(d))) return priorChoice;
+        return songTitle(rawDisplay,rawTitle,null,null);
+    }
+
     static long normalizePosition(long rawPos, long rawDur) {
         if (rawPos < 0) return 0;
         if (rawDur >= 30 && rawDur <= 7200 && rawPos <= rawDur + 10)
@@ -1035,8 +1052,8 @@ final class Logic {
     static int nextIntroStyle(int cur) { return introStyle(cur) == INTRO_ORIGINAL ? INTRO_VANISH : INTRO_ORIGINAL; }
 
     // ---- Music player styles (Johal, 31 Dec 2026) ----
-    static final int PLAYER_GLASS = 0, PLAYER_MIDNIGHT = 1, PLAYER_OBSIDIAN = 2, PLAYER_AURORA = 3;
-    static final String[] PLAYER_STYLES = {"Minimal Glass", "Midnight Glass", "Obsidian", "Aurora"};
+    static final int PLAYER_GLASS = 0, PLAYER_MIDNIGHT = 1, PLAYER_OBSIDIAN = 2;
+    static final String[] PLAYER_STYLES = {"Minimal Glass", "Midnight Glass", "Obsidian"};
     static int playerStyle(int saved) { return saved >= 0 && saved < PLAYER_STYLES.length ? saved : PLAYER_GLASS; }
     static int nextPlayerStyle(int cur) {
         return (playerStyle(cur) + 1) % PLAYER_STYLES.length;

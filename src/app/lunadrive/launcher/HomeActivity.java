@@ -1879,7 +1879,7 @@ public class HomeActivity extends Activity {
             asked = SystemClock.elapsedRealtime();
             if (!preciseLocated()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
         });
-        setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
+        setting(list, "Song names", "Reads matching media notification song info only", media.allowed ? "On" : "Allow", this::allowSongs);
         android.content.pm.ResolveInfo home = getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
         boolean isHome = home != null && home.activityInfo.packageName.equals(getPackageName());
         setting(list, "Home screen", "Open Luna Drive when the display starts", isHome ? "On" : "Choose", () -> { if (!go(new Intent(Settings.ACTION_HOME_SETTINGS)) && !go(new Intent(Settings.ACTION_SETTINGS))) say("Press the home button and choose Luna Drive"); });
@@ -1926,7 +1926,7 @@ public class HomeActivity extends Activity {
             "For weather, your position to about 1 km goes to Open-Meteo.com.",
             "Work, Home and nearby places open in your maps app, which then knows where you go.",
             "Only Update and Install contact GitHub, when you tap them.",
-            "Notification access is used only to see which song is playing.",
+            "Notification access reads only media-session song information and matching media notification title/artist. Other notification text is not read or saved.",
             "Weather and air quality data by Open-Meteo.com, licence CC BY 4.0.",
             "Speed comes from GPS. Trust your car's own speedometer.",
             "Open Headunit, by Andr\u00e9 Rinas (AGPL-3.0), shows Android Auto. Google made or approved neither app.",

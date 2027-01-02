@@ -613,14 +613,25 @@ public class LogicTest {
         assertFalse(Logic.positionReset(10000, 2000));
     }
 
+    @Test public void twClockRejectsInvalidAndClearsFlag() {
+        assertEquals(11736,Logic.twPosition(-2147471912,184000));
+        assertEquals(173203,Logic.twPosition(173203,184000));
+        assertEquals(-1,Logic.twPosition(-1,184000));
+        assertEquals(-1,Logic.twPosition(333000,184000));
+    }
+    @Test public void titleTracksFreshFieldRatherThanStaleTitle() {
+        assertEquals("New Song",Logic.freshTitle("Old Song","Old Song","Old Song","Old Song","New Song"));
+        assertEquals("New Song",Logic.freshTitle("Old Song","New Song","New Song","Old Song","New Song"));
+        assertEquals("Next Song",Logic.freshTitle("Old Song","New Song","New Song","Next Song","New Song"));
+    }
     @Test public void playerStyleSetting() {
         assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(99));
         assertEquals(Logic.PLAYER_MIDNIGHT, Logic.openingPlayerStyle(1));
         assertEquals(Logic.PLAYER_OBSIDIAN, Logic.openingPlayerStyle(0));
         assertEquals(Logic.PLAYER_MIDNIGHT, Logic.nextPlayerStyle(Logic.PLAYER_GLASS));
         assertEquals(Logic.PLAYER_OBSIDIAN, Logic.nextPlayerStyle(Logic.PLAYER_MIDNIGHT));
-        assertEquals(Logic.PLAYER_AURORA, Logic.nextPlayerStyle(Logic.PLAYER_OBSIDIAN));
-        assertEquals(Logic.PLAYER_GLASS, Logic.nextPlayerStyle(Logic.PLAYER_AURORA));
+        assertEquals(Logic.PLAYER_GLASS, Logic.nextPlayerStyle(Logic.PLAYER_OBSIDIAN));
+        assertEquals(3, Logic.PLAYER_STYLES.length);
         assertEquals(5000, Logic.PLAYER_HIDE_MS);
         assertEquals("0:00", Logic.fmtTime(0));
         assertEquals("1:24", Logic.fmtTime(84000));

@@ -587,22 +587,20 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     snapGold ? 0xFFCBC0BC : 0xFF9FB4C2, false, 1f, 0f);
             if (controls > 0.02f) {
                 drawTimeline(c, sx(290), sx(990), sy(628), accent, controls);
+                if (media.seekStatus()!=null) text(c,media.seekStatus(),cx,585,20,0xFFB7BFC8,false,controls,0f);
                 drawControls(c, cx, sy(716), accent, true);
             }
         }
 
-        // All three new themes use a cached static layer (art, background, typography).
-        // The only per-frame work is a small set of waveform strokes and controls.
-        private final Typeface serif = Typeface.create("serif", Typeface.NORMAL);
-        private final Path ribbon = new Path();
-        private int accent() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFF1C68A : style() == Logic.PLAYER_AURORA ? 0xFFBFEAFF : 0xFF24DBF1; }
-        private int pale() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFF4E5D1 : 0xFFD6FAFF; }
-        private float controlX() { return sx(style() == Logic.PLAYER_GLASS || style() == Logic.PLAYER_AURORA ? 640 : style() == Logic.PLAYER_OBSIDIAN ? 890 : 947); }
-        private float controlY() { return sy(style() == Logic.PLAYER_GLASS ? 716 : style() == Logic.PLAYER_AURORA ? 690 : 616); }
-        private float controlGap() { return sx(style() == Logic.PLAYER_GLASS ? 130 : style() == Logic.PLAYER_AURORA ? 215 : 178); }
-        private float timelineLeft() { return sx(style() == Logic.PLAYER_GLASS ? 290 : style() == Logic.PLAYER_AURORA ? 164 : style() == Logic.PLAYER_OBSIDIAN ? 566 : 716); }
-        private float timelineRight() { return sx(style() == Logic.PLAYER_GLASS ? 990 : style() == Logic.PLAYER_AURORA ? 1118 : style() == Logic.PLAYER_OBSIDIAN ? 1242 : 1176); }
-        private float timelineY() { return sy(style() == Logic.PLAYER_GLASS ? 628 : style() == Logic.PLAYER_AURORA ? 588 : style() == Logic.PLAYER_OBSIDIAN ? 487 : 498); }
+        // Premium layouts share the same geometry. Obsidian uses a warm black/gold palette.
+        private int accent() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFE7BA78 : 0xFF24DBF1; }
+        private int pale() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFF4DEB9 : 0xFFD6FAFF; }
+        private float controlX() { return sx(style() == Logic.PLAYER_GLASS ? 640 : 947); }
+        private float controlY() { return sy(style() == Logic.PLAYER_GLASS ? 716 : 616); }
+        private float controlGap() { return sx(style() == Logic.PLAYER_GLASS ? 130 : 178); }
+        private float timelineLeft() { return sx(style() == Logic.PLAYER_GLASS ? 290 : 716); }
+        private float timelineRight() { return sx(style() == Logic.PLAYER_GLASS ? 990 : 1158); }
+        private float timelineY() { return sy(style() == Logic.PLAYER_GLASS ? 628 : 498); }
 
         private void resetPaint() {
             paint.setShader(null); paint.setColorFilter(null); paint.setAlpha(255);
@@ -613,8 +611,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             if (snapArt != null && !snapArt.isRecycled()) return snapArt;
             if (fallbackStyle != style() || fallbackArt == null) {
                 fallbackStyle = style();
-                fallbackArt = icon(style() == Logic.PLAYER_OBSIDIAN ? R.drawable.music_obsidian :
-                        style() == Logic.PLAYER_AURORA ? R.drawable.music_aurora : R.drawable.music_midnight);
+                fallbackArt = icon(style() == Logic.PLAYER_OBSIDIAN ? R.drawable.music_obsidian : R.drawable.music_midnight);
             }
             return fallbackArt;
         }
@@ -633,47 +630,36 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         }
         private void drawPremiumStatic(Canvas c, int W, int H) {
             resetPaint();
-            boolean gold = style() == Logic.PLAYER_OBSIDIAN, aurora = style() == Logic.PLAYER_AURORA;
+            boolean gold = style() == Logic.PLAYER_OBSIDIAN;
             Bitmap b = premiumArt();
-            c.drawColor(gold ? 0xFF100F0E : 0xFF040C1A);
-            if (aurora && b != null) {
-                Bitmap small = Bitmap.createScaledBitmap(b, 10, 10, true);
-                paint.setAlpha(235); tmpRect.set(0,0,W,H); c.drawBitmap(small,null,tmpRect,paint); paint.setAlpha(255);
-                if (small != b) small.recycle();
-                c.drawColor(0xA60A1728);
-                tmpRect.set(sx(24),sy(539),sx(1256),sy(775));
-                paint.setColor(0x433A516C); c.drawRoundRect(tmpRect,sx(30),sx(30),paint);
-                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.2f)); paint.setColor(0x776B91AF);
-                c.drawRoundRect(tmpRect,sx(30),sx(30),paint); paint.setStyle(Paint.Style.FILL);
-            } else if (gold) {
-                paint.setShader(new LinearGradient(0,0,W,H, new int[]{0xFF171615,0xFF0D0D0D,0xFF1B1713},null,Shader.TileMode.CLAMP));
+            if (gold) {
+                c.drawColor(0xFF090806);
+                paint.setShader(new LinearGradient(0,0,W,H,new int[]{0xFF0A0908,0xFF100E0B,0xFF20170F},null,Shader.TileMode.CLAMP));
                 c.drawRect(0,0,W,H,paint); paint.setShader(null);
-                paint.setColor(0xFFBC9662); paint.setStrokeWidth(sx(1)); paint.setStyle(Paint.Style.STROKE);
-                ribbon.reset(); ribbon.moveTo(sx(790),sy(121)); ribbon.quadTo(sx(1050),sy(48),sx(1280),sy(14)); c.drawPath(ribbon,paint);
-                ribbon.reset(); ribbon.moveTo(0,sy(695)); ribbon.quadTo(sx(300),sy(778),sx(700),sy(800)); c.drawPath(ribbon,paint);
-                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(new android.graphics.RadialGradient(sx(1130),sy(766),sx(580),
+                        new int[]{0xFF352214,0xB01D140D,0x00090806},null,Shader.TileMode.CLAMP));
+                c.drawRect(0,0,W,H,paint); paint.setShader(null);
             } else {
                 paint.setShader(new LinearGradient(0,0,W,H,new int[]{0xFF040C1A,0xFF061423,0xFF081E35},null,Shader.TileMode.CLAMP));
                 c.drawRect(0,0,W,H,paint); paint.setShader(null);
             }
-            float ax=aurora?84:gold?30:34, ay=aurora?121:gold?143:133, d=aurora?368:gold?485:574, rad=aurora?13:gold?14:32;
+            float ax=34, ay=133, d=574, rad=32;
             resetPaint(); cover(c,b,sx(ax),sy(ay),sx(d),sy(d),sx(rad));
-            if (gold || aurora) {
-                paint.setColor(gold?0xFF655A50:0xFFBBDCF7); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.1f));
+            if (gold) {
+                paint.setColor(0x886C5136); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.3f));
                 tmpRect.set(sx(ax),sy(ay),sx(ax+d),sy(ay+d)); c.drawRoundRect(tmpRect,sx(rad),sx(rad),paint); paint.setStyle(Paint.Style.FILL);
             }
-            float x=aurora?513:gold?565:665, width=1240-x;
-            Typeface titleFace=gold?serif:tfBold;
-            leftText(c,snapSource,x,aurora?165:170,24,gold?0xFFC4AE95:0xFFB7CBDC,gold?serif:tfNormal,width);
-            leftText(c,snapTitle,x,aurora?253:gold?251:268, gold?59:60,0xFFF7F8FA,titleFace,width);
-            leftText(c,snapArtistOnly,x,aurora?309:gold?299:322,34,gold?0xFFC4AE95:0xFFA8B6C8,gold?serif:tfNormal,width);
+            float x=665, width=1240-x;
+            leftText(c,snapSource,x,170,24,gold?0xFFC5AB89:0xFFB7CBDC,tfNormal,width);
+            leftText(c,snapTitle,x,268,60,0xFFF7F8FA,tfBold,width);
+            leftText(c,snapArtistOnly,x,322,34,gold?0xFFB9A58D:0xFFA8B6C8,tfNormal,width);
             drawIcon(c,icChevron,sx(58),sy(55),sx(39),gold?accent():Color.WHITE,1);
-            leftText(c,"Music",98,66,34,Color.WHITE,gold?serif:tfNormal,200);
+            leftText(c,"Music",98,66,34,Color.WHITE,tfNormal,200);
             resetPaint();
         }
         private void drawThemeButton(Canvas c) {
             resetPaint();
-            float x=sx(1220), y=sy(48);
+            float x=sx(1208), y=sy(48);
             paint.setColor(0x402F4155); c.drawCircle(x,y,sx(27),paint);
             int tint=style()==Logic.PLAYER_GLASS?(snapGold?0xFFD6BC80:0xFF4FD8C8):accent();
             icSun.setTint(tint);
@@ -682,41 +668,23 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         }
         private void drawPremium(Canvas c) {
             ensureStatic(); c.drawBitmap(staticBmp,0,0,null); resetPaint();
-            boolean gold=style()==Logic.PLAYER_OBSIDIAN, aurora=style()==Logic.PLAYER_AURORA;
-            float x0=sx(aurora?502:gold?565:655), x1=sx(1240), y=sy(aurora?391:gold?429:419);
-            boolean dancing=snapDancing;
-            if (aurora) {
-                for(int layer=0;layer<3;layer++) {
-                    ribbon.reset();
-                    for(int i=0;i<=72;i++) {
-                        float f=i/72f, env=(float)Math.sin(Math.PI*f), level=levels[Math.min(levels.length-1,(int)(f*(levels.length-1)))];
-                        float a=dancing?0.35f+0.65f*level:0.55f;
-                        float yy=y+sy((float)(Math.sin(f*24-wavePhase+layer*.65)*36*env*a));
-                        float xx=x0+(x1-x0)*f;
-                        if(i==0) ribbon.moveTo(xx,yy); else ribbon.lineTo(xx,yy);
-                    }
-                    paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(layer==2?2.6f:12-layer*4));
-                    paint.setColor(layer==2?0xFFC9F0FF:layer==1?0x443A8BFF:0x203A8BFF); c.drawPath(ribbon,paint);
-                }
-                paint.setStyle(Paint.Style.FILL);
-            } else {
-                int count=gold?36:58; paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(sx(gold?2.5f:2.2f));
-                for(int i=0;i<count;i++) {
-                    float f=i/(float)(count-1), x=x0+(x1-x0)*f;
-                    float env=(float)Math.pow(Math.sin(Math.PI*f),1.1), level=levels[i*levels.length/count];
-                    float h=sy(2+env*(gold?88:56)*(dancing?level:0.20f));
-                    paint.setColor(blend(gold?0xFF795433:0xFF07516B,accent(),0.3f+0.7f*env));
-                    c.drawLine(x,y,x,y-h,paint);
-                }
-                if(gold) { paint.setColor(0xFF926D43); paint.setStrokeWidth(sx(1)); c.drawLine(x0,y,x1,y,paint); }
+            boolean gold=style()==Logic.PLAYER_OBSIDIAN;
+            float x0=sx(655), x1=sx(1240), y=sy(419);
+            int count=58; paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(sx(2.2f));
+            for(int i=0;i<count;i++) {
+                float f=i/(float)(count-1), x=x0+(x1-x0)*f;
+                float env=(float)Math.pow(Math.sin(Math.PI*f),1.1), level=levels[i*levels.length/count];
+                float h=sy(2+env*56*(snapDancing?level:0.20f));
+                paint.setColor(blend(gold?0xFF775031:0xFF07516B,accent(),0.3f+0.7f*env));
+                c.drawLine(x,y,x,y-h,paint);
             }
             drawTimeline(c,timelineLeft(),timelineRight(),timelineY(),accent(),1);
-            float cx=controlX(),cy=controlY(),gap=controlGap(),r=sx(aurora?56:gold?49:52);
+            if (media.seekStatus() != null) text(c,media.seekStatus(),controlX(),548,20,0xFFB7BFC8,false,1f,0f);
+            float cx=controlX(),cy=controlY(),gap=controlGap(),r=sx(52);
             drawIcon(c,icPrev,cx-gap,cy,sx(52)*(pressed==1?.9f:1),Color.WHITE,1);
             drawIcon(c,icNext,cx+gap,cy,sx(52)*(pressed==3?.9f:1),Color.WHITE,1);
-            paint.setColor(aurora?0x405A749C:pale()); c.drawCircle(cx,cy,r,paint);
-            if (gold || aurora) { paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(2)); paint.setColor(accent()); c.drawCircle(cx,cy,r+sx(gold?7:0),paint); paint.setStyle(Paint.Style.FILL); }
-            drawIcon(c,playingNow()?icPause:icPlay,cx,cy,sx(53)*(pressed==2?.9f:1),aurora?Color.WHITE:0xFF111820,1);
+            paint.setColor(pale()); c.drawCircle(cx,cy,r,paint);
+            drawIcon(c,playingNow()?icPause:icPlay,cx,cy,sx(53)*(pressed==2?.9f:1),gold?0xFF24180D:0xFF111820,1);
             resetPaint();
         }
 
@@ -750,7 +718,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             paint.setColor(Color.argb((int) (220 * alpha), 210, 222, 235));
             paint.setTextAlign(Paint.Align.LEFT);
             if (pos / 1000 != fmtPosSec) { fmtPosSec = pos / 1000; fmtPos = Logic.fmtTime(pos); }
-            boolean inline = style()==Logic.PLAYER_MIDNIGHT || style()==Logic.PLAYER_AURORA;
+            boolean inline = style()!=Logic.PLAYER_GLASS;
             if (inline) paint.setTextAlign(Paint.Align.RIGHT);
             c.drawText(fmtPos, inline?x0-sx(20):x0, y + sy(inline?8:38), paint);
             paint.setTextAlign(Paint.Align.RIGHT);
@@ -829,8 +797,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     return true;
                 case MotionEvent.ACTION_UP:
                     pressed=0;
-                    if(seeking && snapMc!=null && seekToken.equals(snapMc.getSessionToken()) && seekTitle.equals(snapTitle) && seekDuration==snapDur) {
-                        media.seekTo(snapMc,(long)(Logic.seekFraction(x,x0,x1)*seekDuration)); snapshotDirty=true;
+                    if(seeking && snapMc!=null && seekToken.equals(snapMc.getSessionToken()) && seekTitle.equals(snapTitle) && snapDur>0) {
+                        media.seekTo(snapMc,(long)(Logic.seekFraction(x,x0,x1)*snapDur),snapDur); snapshotDirty=true;
                     }
                     seeking=false; seekTouchX=-1; showControls(); invalidate(); return true;
                 case MotionEvent.ACTION_CANCEL:

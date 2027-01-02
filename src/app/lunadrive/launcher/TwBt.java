@@ -41,6 +41,10 @@ final class TwBt {
     private final Handler worker;
     private final Handler incoming = new Handler(Looper.getMainLooper()) {
         @Override public void handleMessage(Message m) {
+            if (m.what == 71) {
+                long p=Logic.twPosition(m.arg1,m.arg2);
+                if (p>=0) clock=new Clock(p,m.arg2,android.os.SystemClock.elapsedRealtime());
+            }
             String extra = "";
             try {
                 if (m.obj != null) {
@@ -52,12 +56,29 @@ final class TwBt {
             Diag.log("TW reply what=" + m.what + " arg1=" + m.arg1 + " arg2=" + m.arg2 + extra);
         }
     };
+    static final class Clock {
+        final long pos,dur,at;
+        Clock(long p,long d,long t) {pos=p;dur=d;at=t;}
+    }
+    private volatile Clock clock;
+    private long lastInfoRequest;
+    static Clock recentClock() {
+        TwBt t=instance; Clock x=t==null?null:t.clock;
+        return x!=null && android.os.SystemClock.elapsedRealtime()-x.at<=6500?x:null;
+    }
+    // Known read-only firmware request; does not select source or change playback.
+    synchronized void refreshMusicInfo() {
+        long now=android.os.SystemClock.elapsedRealtime();
+        if (!used() || now-lastInfoRequest<4000) return;
+        lastInfoRequest=now;
+        send(GET_AV_INFO,-1,0,1);
+    }
     private Object tw;
     /** Last known channel state, updated by the worker; press() reports this. */
     private volatile boolean openState;
     private Method write1, write2, write3;
     private long lastOpenTry, nextAt;
-    private Object a2dpSink;
+    private volatile Object a2dpSink;
 
     private TwBt(Context c) {
         Diag.init(c);
@@ -213,18 +234,17 @@ final class TwBt {
 
     /** A2DP-sink key down/up separately, for FF/REW seek holds. */
     boolean a2dpKeyDown(int key, boolean down) {
+        long now=android.os.SystemClock.uptimeMillis();
+        return a2dpEvent(new KeyEvent(now,now,down?KeyEvent.ACTION_DOWN:KeyEvent.ACTION_UP,key,0));
+    }
+    boolean a2dpEvent(KeyEvent event) {
         try {
             if (a2dpSink == null) return false;
             Method connected = a2dpSink.getClass().getMethod("getConnectedDevices");
             List<?> devices = (List<?>) connected.invoke(a2dpSink);
             if (devices == null || devices.isEmpty()) return false;
             Method send = a2dpSink.getClass().getMethod("sendMediaKeyEvent", BluetoothDevice.class, KeyEvent.class);
-            long now = android.os.SystemClock.uptimeMillis();
-            for (Object d : devices)
-                // Real event times: zero-time KeyEvents are ignored
-                // by some AVRCP stacks (seek holds never landed).
-                send.invoke(a2dpSink, d, new KeyEvent(now, now,
-                        down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, key, 0));
+            for (Object d : devices) send.invoke(a2dpSink,d,event);
             return true;
         } catch (Throwable t) { return false; }
     }
