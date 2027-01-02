@@ -102,7 +102,7 @@ final class Welcome {
     /** True if this wake was already handled by another path and
         no dark screen has been recorded since. */
     private static synchronized boolean wakeAlreadyHandled(long now) {
-        return wakeHandledAt > 0 && now - wakeHandledAt < 5000
+        return wakeHandledAt > 0 && now - wakeHandledAt < Logic.DUP_CLAIM_MS
                 && lastScreenOff <= wakeHandledAt
                 && (appCtx == null || Store.prefs(appCtx).getLong(ARMED, 0) == 0);
     }
@@ -337,6 +337,11 @@ final class Welcome {
     private static void onScreenOn(Context app) {
         appCtx = app;
         long nowOn = SystemClock.elapsedRealtime();
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (pm != null && !pm.isInteractive()) {
+            Diag.log("Welcome: ignored SCREEN_ON while still dark — waiting for wake poll");
+            return;
+        }
         lastInteractive = Boolean.TRUE;
         if (wakeAlreadyHandled(nowOn)) {
             decision(app, "SCREEN_ON duplicate of wake already handled "
@@ -344,7 +349,6 @@ final class Welcome {
             bringFront(app, "screen on (duplicate)");
             return;
         }
-        long prevOn = lastScreenOn;
         lastScreenOn = nowOn;
         trace("screen-on");
         long off = Store.prefs(app).getLong(ARMED, 0);
@@ -358,20 +362,8 @@ final class Welcome {
         }
         long awayMs = off == 0 ? -1 : SystemClock.elapsedRealtime() - off;
         if (awayMs < 0 && off != 0) awayMs = -1; // stale arm from before reboot
-        // v1.6.32 (Johal: guard off, 15-20s off, still no intro):
-        // if the screen-off was never recorded (vendor backlight
-        // sleep, process frozen), awayMs stayed -1 and the guard
-        // suppressed for 15min even with the guard OFF. But this
-        // SCREEN_ON is itself cycle evidence: the broadcast only
-        // fires on an off->on transition, so a second one >1.5s
-        // after the previous screen-on means the screen really
-        // went off in between. Mark it -2 (genuine cycle,
-        // duration unknown); Logic only honours it guard-off,
-        // and a same-wake duplicate (<1.5s) stays suppressed.
-        if (awayMs < 0 && prevOn > 0 && nowOn - prevOn >= 1500) {
-            awayMs = -2;
-            why += ", genuine cycle (prev screen-on " + ((nowOn - prevOn) / 1000) + "s ago)";
-        }
+        // A second SCREEN_ON alone is not proof of a new sleep.
+        // Keep unknown duration unknown, even when notifications arrive late.
         armStopToken++; // wake: cancel arm()'s delayed intro stop
         wakeHandledAt = nowOn;
         decision(app, "SCREEN_ON received — " + why + ", interval "
@@ -494,9 +486,16 @@ final class Welcome {
         watch(app);
         if (consumeArm(app, "resume after screen off")) return;
         long now = SystemClock.elapsedRealtime();
-        if ((pausedDark || (pausedAt > 0 && screenOffSince(pausedAt)))
+        // A previously handled pause must not be reused after the receiver
+        // has already consumed that wake. Use observed dark time rather than
+        // treating the entire activity pause as a sleep.
+        if (pausedAt > 0 && pausedAt > wakeHandledAt
+                && (pausedDark || screenOffSince(pausedAt))
                 && !wakeAlreadyHandled(now)) {
-            long away = pausedAt > 0 ? now - pausedAt : -2;
+            PowerManager pm = app.getSystemService(PowerManager.class);
+            if (pm != null && !pm.isInteractive()) return;
+            long darkAt = pausedDark ? pausedAt : lastScreenOff;
+            long away = darkAt > 0 && darkAt <= now ? now - darkAt : -1;
             wakeHandledAt = now;
             lastInteractive = Boolean.TRUE;
             decision(app, "Resume after dark pause (off ~" + (away / 1000)
@@ -535,9 +534,14 @@ final class Welcome {
     private static int armStopToken;
     private static void arm(Context app, String why) {
         appCtx = app;
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (pm != null && pm.isInteractive()) {
+            // A queued SCREEN_OFF can be delivered after the unit is awake.
+            // It must not mint a new sleep session.
+            Diag.log("Welcome: ignored stale dark signal — " + why);
+            return;
+        }
         lastInteractive = Boolean.FALSE;
-        lastScreenOff = SystemClock.elapsedRealtime();
-        trace("screen-off");
         Diag.init(app);
         // v1.6.13: arm() must NEVER clear the anti-double guard.
         // Clearing it on any screen-off was the double intro after
@@ -553,9 +557,12 @@ final class Welcome {
         // next genuine cycle look like a same-start duplicate and
         // suppressed it for 15 min. Refresh it to this dark start.
         if (armedAt == 0 || armedAt <= lastGreet) {
+            // Only record the beginning, not repeated polls of the same dark screen.
+            lastScreenOff = SystemClock.elapsedRealtime();
+            trace("screen-off");
             // commit, not apply: power may be cut right after this.
             Store.prefs(app).edit()
-                    .putLong(ARMED, SystemClock.elapsedRealtime())
+                    .putLong(ARMED, lastScreenOff)
                     .commit();
             Diag.log("Welcome: " + why + ", next screen-on will greet");
         }
@@ -568,8 +575,12 @@ final class Welcome {
             int token = ++armStopToken;
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 if (token == armStopToken && audio == a
-                        && Store.prefs(app).getLong(ARMED, 0) != 0) a.stopNow("screen off");
-            }, 3500);
+                        && Store.prefs(app).getLong(ARMED, 0) != 0) {
+                    PowerManager power = app.getSystemService(PowerManager.class);
+                    if (power != null && !power.isInteractive()) a.stopNow("screen off");
+                }
+            }, lastGreet >= 0 && SystemClock.elapsedRealtime() - lastGreet < Logic.STARTUP_SETTLE_MS
+                    ? Logic.STARTUP_DARK_MIN_MS : 3500);
         }
     }
 
@@ -642,7 +653,7 @@ final class Welcome {
         int lastBoot = Store.prefs(c).getInt(LAST_GREET_BOOT, -1);
         if (Logic.greetSuppressed(now, last, bootTrigger, awayMs)) {
             markDecided();
-            decision(c.getApplicationContext(), "Suppressed: duplicate trigger within live-claim window - " + why);
+            decision(c.getApplicationContext(), "Suppressed: same wake / startup settling - " + why);
             Diag.log("Welcome suppressed (duplicate, no cycle"
                     + ", greeted " + ((now - last) / 1000)
                     + "s ago, away=" + (awayMs == -2 ? "genuine-unknown" : awayMs < 0 ? "none" : (awayMs / 1000) + "s")
@@ -674,6 +685,8 @@ final class Welcome {
         }
         Store.prefs(c).edit().putLong(LAST_GREET, now).putInt(LAST_GREET_BOOT, boot).commit();
         decision(c.getApplicationContext(), "Intro playing — " + why);
+        wakeHandledAt = now;
+        lastInteractive = Boolean.TRUE;
         greetDecidedAt = now;
         trace("greet");
         beginIntro(c);
@@ -1144,7 +1157,7 @@ final class Welcome {
             // already started: resetting chimeStarted here played
             // chime+music a second time on the replay (v1.6.13).
             // Keep the live audio; carShown() still adds the voice.
-            if (finished || voiceStarted || chimeStarted) return;
+            if (finished || voiceStarted || chimeStarted || musicStarted || pictureStarted) return;
             epoch++;
             bedFadeToken++;
             MediaPlayer b = bed, ch = chime; bed = null; chime = null;

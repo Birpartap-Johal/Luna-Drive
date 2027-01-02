@@ -756,11 +756,10 @@ public class HomeActivity extends Activity {
         // pause before it was seen still re-arms a fresh greeting.
         if (welcomeAnim != null && !welcomeAnim.isFinished()) {
             animFirstFrameSeen = false; // wake must redraw before uncovering
-            // A brief screen-on vendor overlay is not a new ignition.
-            if (pausedScreenDark && welcomeAnim.shownMs() < 700) {
-                Welcome.requestAnim();
-                welcomeAnim.finish("pause-early");
-            } else { animPausedAt = SystemClock.elapsedRealtime(); welcomeAnim.pauseVideo(); }
+            // Keep the same animation/audio instance through startup flicker.
+            // A genuine new sleep/wake claims a new intro in Welcome instead.
+            animPausedAt = SystemClock.elapsedRealtime();
+            welcomeAnim.pauseVideo();
         }
         // Cover up before we leave: if the screen goes off, the wake
         // frame is dark, never the home screen flashing before the
@@ -1731,6 +1730,7 @@ public class HomeActivity extends Activity {
         t.setText("Version " + Install.version(this)
                 + "\n\n=== INTRO ===\n"
                 + Store.prefs(this).getString("intro diag", "No intro finished yet on this version.")
+                + "\n\n" + Store.prefs(this).getString("texture test result", "Video test not run yet.")
                 + "\n\n" + Diag.sectionText(false)
                 + "\n\n=== GPS ===\n" + Diag.sectionText(true));
         t.setTextSize(19);
@@ -1785,6 +1785,9 @@ public class HomeActivity extends Activity {
             // duplicate protection is untouched (Welcome.preview).
             Welcome.preview(getApplicationContext());
         });
+        setting(list, "TextureView video test",
+                "Experimental Vanish video — hotspot on first run, tap to exit",
+                "Play", () -> startActivity(new Intent(this, TextureTestActivity.class)));
         setting(list, "Crystal-clear intro frames",
                 IntroPack.ready(this, Logic.INTRO_CURRENT) && IntroPack.ready(this, Logic.INTRO_VANISH)
                         ? "HQ frames on this display (1280\u00d7800) \u2014 Current + Vanish"

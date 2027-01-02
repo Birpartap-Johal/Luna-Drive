@@ -719,26 +719,30 @@ final class Logic {
         AUDIO_MAX_MS (watchdog) so the longer music cannot
         suppress a genuine short stop. */
     static final long INTRO_DONE_MS = 14000;
-    /** Live-claim duplicate window only (v1.6.38, Johal:
-        Last wake proved the 15-min no-cycle-evidence
-        suppression was eating genuine wakes whose screen-off
-        was never recorded). Any wake trigger greets without
-        cycle evidence; only a duplicate arriving within this
-        window of the intro starting (same wake, several
-        paths) is suppressed. A genuine recorded cycle or
-        proven cycle (-2) greets even inside the window.
-        Boot triggers keep the long same-start suppression:
-        BOOT_COMPLETED is never a screen-on. */
-    static final long DUP_CLAIM_MS = 5000;
+    /** Wake identity survives process recreation via the persisted claim.
+        A late vendor SCREEN_ON is not proof of an intervening sleep.
+        Allow an unobserved cycle only after startup has fully settled;
+        real, observed off/on cycles can still greet much sooner.
+        During startup, a short dark flicker is not a fresh ignition. */
+    static final long DUP_CLAIM_MS = 45000;
+    static final long STARTUP_SETTLE_MS = 30000;
+    static final long STARTUP_DARK_MIN_MS = 8000;
+    static final long DARK_MIN_MS = 500;
     static boolean greetSuppressed(long now, long last, boolean bootTrigger) {
         return greetSuppressed(now, last, bootTrigger, -1);
     }
     static boolean greetSuppressed(long now, long last, boolean bootTrigger, long awayMs) {
-        if (last < 0 || now < last) return false;
+        if (last < 0 || now < last) return false; // first wake / clock reset
         long since = now - last;
-        if (awayMs == -2) return false;
-        if (awayMs >= 0 && now - awayMs > last) return false;
+        // A boot broadcast is another notification, not a dark transition.
         if (bootTrigger) return since < 900000;
+        if (awayMs >= 0 && awayMs <= since && now - awayMs > last) {
+            long offAfterClaim = since - awayMs;
+            long minimum = offAfterClaim < STARTUP_SETTLE_MS
+                    ? STARTUP_DARK_MIN_MS : DARK_MIN_MS;
+            return awayMs < minimum;
+        }
+        // Unknown (-1/-2) or stale arm: never interrupt a startup.
         return since < DUP_CLAIM_MS;
     }
     /** A player/callback may act only for the live greeting

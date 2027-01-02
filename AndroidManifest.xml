@@ -52,6 +52,9 @@
         <activity android:name=".MusicActivity" android:exported="false" android:launchMode="singleTop"
             android:excludeFromRecents="true" android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale" />
+        <activity android:name=".TextureTestActivity" android:exported="false"
+            android:hardwareAccelerated="true" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <!-- Follows speed and distance while a map or a video is in front. -->
         <service android:name=".DriveService" android:exported="false" android:foregroundServiceType="location" />
         <!-- Ignition on / reboot: come to the front without waiting for a button press. -->

@@ -485,31 +485,24 @@ public class LogicTest {
         assertEquals(14200, Logic.musicFadeAtMs(Logic.INTRO_CURRENT));
         assertEquals(8450, Logic.musicFadeAtMs(Logic.INTRO_ORIGINAL));
         assertEquals(16700, Logic.musicFadeAtMs(Logic.INTRO_VANISH));
-        // v1.6.36 (Johal): guard removed completely. Genuine
-        // recorded off/on ALWAYS greets — instant, 15/20/30s,
-        // during intro tail, long idle. Only duplicate with no
-        // cycle evidence / stale arm suppressed (15 min).
-        assertFalse(Logic.greetSuppressed(61000, 60000, false, 500)); // instant
-        assertFalse(Logic.greetSuppressed(67000, 60000, false, 5000)); // during intro
-        assertFalse(Logic.greetSuppressed(80000, 60000, false, 15000));
-        assertFalse(Logic.greetSuppressed(85000, 60000, false, 20000));
-        assertFalse(Logic.greetSuppressed(95000, 60000, false, 30000));
-        assertFalse(Logic.greetSuppressed(200000, 60000, false, 100000));
+        // One wake: delayed vendor notifications, process restarts, and
+        // unknown-cycle markers must not let the intro start a second time.
         long L = 36000000L;
-        assertFalse(Logic.greetSuppressed(L + 1000, L, false, 500));
+        for (long d : new long[]{0, 1000, 5000, 8000, 14000, 25000, 44000}) {
+            assertTrue(Logic.greetSuppressed(L + d, L, false, -1));
+            assertTrue(Logic.greetSuppressed(L + d, L, false, -2));
+        }
+        assertTrue(Logic.greetSuppressed(L + 1000, L, false, 500));
+        assertTrue(Logic.greetSuppressed(L + 7000, L, false, 5000));
+        assertTrue(Logic.greetSuppressed(L + 20000, L, false, 1000));
+        assertFalse(Logic.greetSuppressed(L + 20000, L, false, 15000));
+        assertFalse(Logic.greetSuppressed(L + 35000, L, false, 1000));
+        assertFalse(Logic.greetSuppressed(L + 95000, L, false, 30000));
         assertFalse(Logic.greetSuppressed(L + 660000, L, false, 60000));
-        // Proven cycle, duration unknown (-2): greets at once.
-        assertFalse(Logic.greetSuppressed(61000, 60000, false, -2));
-        assertFalse(Logic.greetSuppressed(L + 2000, L, false, -2));
-        // v1.6.38: no-cycle-evidence suppression removed
-        // (Last wake screenshot case). Only live-claim window.
-        assertTrue(Logic.greetSuppressed(90000, 60000, true)); // boot same start
-        assertFalse(Logic.greetSuppressed(90000, 60000, false, -1)); // screenshot case greets
-        assertTrue(Logic.greetSuppressed(63000, 60000, false, -1)); // same-wake duplicate
-        assertFalse(Logic.greetSuppressed(66000, 60000, false, -1));
-        assertFalse(Logic.greetSuppressed(L + 240000, L, false, -1));
-        assertFalse(Logic.greetSuppressed(420000, 60000, false, 370000)); // stale arm greets
-        // Reboot / first greet.
+        assertTrue(Logic.greetSuppressed(L + 20000, L, true, 15000));
+        assertTrue(Logic.greetSuppressed(L + 30000, L, true));
+        assertTrue(Logic.greetSuppressed(L + 20000, L, false, 30000));
+        assertFalse(Logic.greetSuppressed(L + 45000, L, false, -1));
         assertFalse(Logic.greetSuppressed(5000, 60000, true));
         assertFalse(Logic.greetSuppressed(900000, -1, true));
         // Approved v1.3.3 sample: chime 0.4x, duck 0.12, music
