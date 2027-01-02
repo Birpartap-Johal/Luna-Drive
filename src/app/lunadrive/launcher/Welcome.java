@@ -762,7 +762,7 @@ final class Welcome {
             its bed, replay started a second, and the first looped
             forever with no reference to stop it. */
         int epoch;
-        boolean chimeStarted, voiceStarted, musicStarted, finished, tapFaded;
+        boolean chimeStarted, voiceStarted, musicStarted, finished, tapFaded, pictureStarted;
         boolean suppressChime, animExpected, settledSeen, animEnded;
         long logoAt;
         int musicFinishToken, watchdogToken;
@@ -777,27 +777,25 @@ final class Welcome {
             // read am/attrs in carShown() while the logo threads
             // were still creating them and the welcome was silent.
             focus();
-            // Pre-prepare bed+chime NOW, before the animation's
-            // first frame: MediaPlayer.create on the cold unit
-            // took ~1.5s, so music started at the car, not the
-            // logo (Johal video, v1.5.2). logoShown just starts.
-            if (Logic.welcomeMusicPlays(voiceChoice)) new Thread(() -> {
-                MediaPlayer b;
-            synchronized (this) { b = preparedBed; preparedBed = null; }
-            if (b == null) b = createMediaPlayer(c, R.raw.music_bed);
-                MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
+        }
+        // Arm only after the new generation is installed. No MediaPlayer
+        // preparation on the render thread, and no redundant old chime
+        // for animated welcomes (LogoShineAudio owns that phase).
+        void prepare() {
+            if (!Logic.welcomeMusicPlays(voiceChoice)) return;
+            new Thread(() -> {
+                MediaPlayer b = createMediaPlayer(c, R.raw.music_bed);
+                MediaPlayer ch = !animExpected && sound == Logic.SOUND_CHIME_MUSIC
                         ? createMediaPlayer(c, R.raw.chime) : null;
                 synchronized (this) {
-                    if (finished || audio != this || musicStarted || chimeStarted) {
-                        // Logo already started fallback players:
-                        // these prepared copies must not linger.
+                    if (!live() || musicStarted) {
                         if (b != null) b.release();
+                    } else preparedBed = b;
+                    if (!live() || chimeStarted) {
                         if (ch != null) ch.release();
-                        return;
-                    }
-                    preparedBed = b; preparedChime = ch;
+                    } else preparedChime = ch;
                 }
-                Diag.log("Welcome audio gen=" + gen + ": bed/chime pre-prepared");
+                Diag.log("Welcome audio gen=" + gen + ": background music prepared");
             }, "welcome-prepare").start();
         }
         synchronized boolean current(int ep) {
@@ -832,17 +830,6 @@ final class Welcome {
                     + " sound=" + Logic.WELCOME_SOUNDS[sound]
                     + " voice=" + voiceChoice + " level=" + level);
         }
-        /** Music-only (incl. voice Off): music starts as soon as
-            the whole animation starts — at arm, not after the S
-            logo (Johal, 1 Jan 2027: it was only heard after the
-            logo). logoShown's startBed then no-ops. */
-        void startMusicEarly() {
-            if (sound != Logic.SOUND_MUSIC_ONLY
-                    || !Logic.welcomeMusicPlays(voiceChoice)) return;
-            final int ep;
-            synchronized (this) { ep = epoch; }
-            new Thread(() -> { focus(); startBed(ep); }, "welcome-music-early").start();
-        }
         /** Logo on screen: chime now, and only now (never with
             the music intro fades in under it from the same moment. */
         void logoShown() {
@@ -868,9 +855,10 @@ final class Welcome {
             // inert; finish() is idempotent.
             // Music stays 4s after the car settles at home, then
             // fades (per style; Current video intro is longer).
-            scheduleMusicFinish(Logic.musicFadeAtMs(style), ep);
+            if (!animExpected) scheduleMusicFinish(Logic.musicFadeAtMs(style), ep);
             if (animExpected) armWatchdog(Logic.musicFadeAtMs(style) + 8000 + Logic.LOGO_LOAD_MAX_MS
                     + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
+            if (animExpected) return; // loading shine owns this phase, not the welcome bed
             // Music WITH the S logo, not late (Johal video
             // 31 Dec): pre-prepared players start synchronously
             // on the logo frame — start() is cheap, prepare was
@@ -912,6 +900,19 @@ final class Welcome {
             };
             if (chimeReady) startChime.run();
             else new Thread(startChime, "welcome-chime").start();
+        }
+        void videoShown() {
+            final int ep;
+            synchronized (this) {
+                if (!live() || pictureStarted) return;
+                pictureStarted = true; ep = epoch;
+            }
+            if (!audible()) return;
+            Diag.log("Welcome audio gen=" + gen + ": picture started, welcome music now");
+            // Align nominal fallback to the real picture, not the S loading duration.
+            scheduleMusicFinish(Math.max(0, Logic.musicFadeAtMs(style) - 1400), ep);
+            if (preparedBed != null) startBed(ep);
+            else new Thread(() -> startBed(ep), "welcome-music-picture").start();
         }
         /** Music fade anchored to ACTUAL settle (dummy run): nominal
             logo timeline is only the fallback. Late video / frame
@@ -1002,8 +1003,8 @@ final class Welcome {
                 b.start();
             }
             if (tap) { fadeBed(0f, Logic.MUSIC_TAP_FADE_MS); scheduleBedStop(Logic.MUSIC_TAP_FADE_MS + 100); return; }
-            float target = carAlready ? level * Logic.MUSIC_VOICE_DUCK
-                    : sound == Logic.SOUND_CHIME_MUSIC ? level * Logic.MUSIC_CHIME_DUCK : level;
+            float target = carAlready && voiceChoice != OFF ? level * Logic.MUSIC_VOICE_DUCK
+                    : !animExpected && sound == Logic.SOUND_CHIME_MUSIC ? level * Logic.MUSIC_CHIME_DUCK : level;
             fadeBed(target, Logic.MUSIC_FADE_IN_MS);
         }
         /** Car fading in: voice now, chime ducked under it. */
@@ -1015,13 +1016,14 @@ final class Welcome {
                 ep = epoch;
             }
             trace("voice");
+            if (animExpected && !pictureStarted && !tapFaded) videoShown();
             focus();
             if (!audible()) { finish(); return; }
             MediaPlayer ch;
             synchronized (this) { ch = chime; }
             if (ch != null) fade(ch, Logic.CHIME_LEVEL, Logic.CHIME_DUCK_LEVEL, 250);
-            if (!tapFaded) fadeBed(level * Logic.MUSIC_VOICE_DUCK, Logic.MUSIC_RISE_MS);
-            if (Logic.welcomeMusicPlays(voiceChoice))
+            if (!tapFaded) fadeBed(voiceChoice == OFF ? level : level * Logic.MUSIC_VOICE_DUCK, Logic.MUSIC_RISE_MS);
+            if (Logic.welcomeMusicPlays(voiceChoice) && !tapFaded)
                 new Thread(() -> { focus(); startBed(ep); }, "welcome-music-retry").start();
             if (voiceChoice == OFF) return; // logo timeline fades/stops the music
             Diag.log("Welcome audio gen=" + gen + ": voice start choice=" + voiceChoice);
@@ -1288,18 +1290,12 @@ final class Welcome {
         }
         a.animExpected = animExpected;
         Diag.log("Welcome audio gen=" + a.gen + " armed, animExpected=" + animExpected);
-        if (animExpected) a.startMusicEarly();
+        a.prepare();
         Handler main = new Handler(Looper.getMainLooper());
         a.armWatchdog(Logic.AUDIO_MAX_MS + (animExpected ? Logic.LOGO_LOAD_MAX_MS : 0));
         if (animExpected) {
-            main.postDelayed(() -> {
-                if (audio == a && !a.chimeStarted && !a.finished) {
-                    Diag.log("Welcome gen=" + a.gen + ": logo callback missed, music/voice only (no late chime)");
-                    a.suppressChime = true; // chime only while S logo is there
-                    a.logoShown();
-                    main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.introVoiceAtMs(a.style));
-                }
-            }, 4000);
+            // A delayed cold-start/logo is not permission to start the
+            // car music. The picture callback or bounded watchdog owns it.
         } else {
             a.logoShown();
             main.postDelayed(() -> { if (audio == a) a.carShown(); }, Logic.introVoiceAtMs(a.style));
@@ -1308,6 +1304,7 @@ final class Welcome {
 
     /** Animation phase callbacks, wired by HomeActivity. */
     static void logoShown() { Audio a = audio; if (a != null) a.logoShown(); }
+    static void videoShown() { Audio a = audio; if (a != null) a.videoShown(); }
     static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
     static void carSettled() { Audio a = audio; if (a != null) a.carSettled(); }
     /** Animation ended. Complete does NOT end the audio: the
@@ -1324,10 +1321,15 @@ final class Welcome {
         if ("replaced".equals(reason)) return;
         if ("pause-early".equals(reason)) { a.rearm(); return; }
         a.animEnded = true; // nominal music timer may now fire
+        if (!"tap".equals(reason) && !"complete".equals(reason)) {
+            a.stopNow("animation " + reason);
+            return;
+        }
         if (!a.chimeStarted) return;
         if ("tap".equals(reason)) {
             a.tapSkip();
             if (!a.voiceStarted) a.carShown();
+            if (!a.pictureStarted) a.scheduleMusicFinish(1500, a.epoch);
         } else if (!a.voiceStarted) {
             a.carShown(); // timeline / voice completion ends it
         }

@@ -680,4 +680,24 @@ public class LogicTest {
         assertTrue(g.released);
         assertEquals(1f, g.sweep(), 0f);
     }
+    @Test public void logoPcmExactlyMatchesSweepAndPreservesPhaseAfterStalls() {
+        assertEquals(39690, Logic.LOGO_SWEEP_MS * 44100 / 1000);
+        assertEquals(0, Logic.logoAudioFrame(0, 44100));
+        assertEquals(19845, Logic.logoAudioFrame(450, 44100));
+        assertEquals(0, Logic.logoAudioFrame(900, 44100));
+        assertEquals(19845, Logic.logoAudioFrame(1350, 44100));
+        Logic.LogoLoading g = new Logic.LogoLoading();
+        g.tick(1100, false, false);
+        assertEquals(2, g.sweeps);
+        assertEquals(0, g.sweepMs);
+        assertFalse(g.released);
+        g.tick(900, true, false);
+        assertTrue(g.released);
+    }
+    @Test public void lightDecodeOnlyWhenBufferedThroughputCannotKeepUp() {
+        assertFalse(Logic.introNeedsLightDecode(1300, 10, 24, 9000, 16));
+        assertFalse(Logic.introNeedsLightDecode(840, 12, 24, 9000, 16));
+        assertTrue(Logic.introNeedsLightDecode(1560, 12, 24, 9000, 16));
+        assertFalse(Logic.introNeedsLightDecode(1080, 12, 24, 9000, 36));
+    }
 }

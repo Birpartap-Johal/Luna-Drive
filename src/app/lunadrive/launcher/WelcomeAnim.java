@@ -82,6 +82,8 @@ final class WelcomeAnim extends FrameLayout {
     private long vt(long x) { return x + shift; }  // vanish phases shift with late video
     private volatile Bitmap[] appearFrames;
     private static volatile java.lang.ref.SoftReference<Bitmap[]> cachedAppearance = new java.lang.ref.SoftReference<>(null);
+    private static volatile int cachedAppearanceSample;
+    private boolean appearanceDecisionMade;
     private boolean appearFallbackLatched; // decode late/incomplete: cutout fade, never pop-switch
     // Current style (Johal, 1 Jan 2027): S logo + chime, then his
     // 7s video (chimes/dings in its audio stay), then the SAME car
@@ -127,6 +129,7 @@ final class WelcomeAnim extends FrameLayout {
     private static final int SEQ_FPS = 15; // v1.6.44: deeper pre-decode headroom during logo
     private volatile int seqFps = SEQ_FPS;
     private boolean seqHq;
+    private boolean seqReduced; // light 24fps decode selected only before playback
     private boolean seqFast; // snapshot for the whole decode generation
     private final int seqRing;
     private final IntroFrameBuffer<Bitmap> seqFrames;
@@ -155,6 +158,8 @@ final class WelcomeAnim extends FrameLayout {
     // enough contiguous frames are decoded; timeout falls back
     // HQ -> bundled -> plate instead of starting into emptiness.
     private boolean logoHoldReleased;
+    private final LogoShineAudio logoSound;
+    private boolean pictureStarted;
     private final Logic.LogoLoading logoLoading = new Logic.LogoLoading();
     private long logoLastDraw = -1;
     private long logoPausedAt = -1;
@@ -261,6 +266,8 @@ final class WelcomeAnim extends FrameLayout {
                 needsDraw = true;
             }
         } else if (heldLogo) needsDraw = now - lastInvalidateWall >= 30;
+        else if (cbStyle == Logic.INTRO_VANISH && t >= vt(VANISH_IN_START) && t < vt(VANISH_IN_END))
+            needsDraw = now - lastInvalidateWall >= 33;
         if (!paused && needsDraw) {
             lastInvalidateWall = now;
             invalidate();
@@ -279,6 +286,8 @@ final class WelcomeAnim extends FrameLayout {
         this.homeBox = homeBox;
         this.style = Logic.introStyle(style);
         cbStyle = this.style;
+        logoSound = Store.prefs(c).getBoolean("muted", false)
+                || !Store.prefs(c).getBoolean("logo shine sound", true) ? null : new LogoShineAudio(c);
         this.done = done;
         long available = 512L * 1024 * 1024;
         try {
@@ -314,7 +323,11 @@ final class WelcomeAnim extends FrameLayout {
     private void startAppearDecode() {
         if (appearDecodeStarted) return;
         appearDecodeStarted = true;
-        Bitmap[] cached = cachedAppearance.get();
+        // Alpha clip only occupies the home tile, not the full screen.
+        // 540px decoded width exceeds that tile on the 1280x800 headunit;
+        // larger tiles retain the old higher resolution.
+        final int sample = homeBox != null && homeBox.width() <= 500 ? 2 : 1;
+        Bitmap[] cached = cachedAppearanceSample == sample ? cachedAppearance.get() : null;
         if (cached != null) { appearFrames = cached; appearReadyCount = APPEAR_FRAMES; appearDecodeDone = true; Diag.log("WelcomeAnim reused appearance cache"); return; }
         // Only one worker, and never compete when the main video is
         // starved of decoded frames, unless appearance deadline is near.
@@ -323,10 +336,12 @@ final class WelcomeAnim extends FrameLayout {
             int ok = 0;
             try {
                 BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448;
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888; // keep alpha
+                o.inSampleSize = sample;
+                if (sample == 1) { o.inScaled = true; o.inDensity = 576; o.inTargetDensity = 448; }
                 for (int i = 0; i < APPEAR_FRAMES && !finished; i++) {
-                    while (!finished && !seqStop && effT < vt(VANISH_IN_START) - 5000
-                            && seqFrames.readyAhead(seqIdxAt(effT)) < 5) {
+                    while (!finished && !seqStop && effT < vt(VANISH_IN_START) - 2000
+                            && seqFrames.readyAhead(seqIdxAt(effT)) < 8) {
                         SystemClock.sleep(30);
                     }
                     if (finished) break;
@@ -343,8 +358,10 @@ final class WelcomeAnim extends FrameLayout {
             } catch (Throwable e) { Diag.log("WelcomeAnim appear frames failed: " + e); }
             synchronized (this) {
                 if (finished) return;
-                if (ok == APPEAR_FRAMES)
+                if (ok == APPEAR_FRAMES) {
                     cachedAppearance = new java.lang.ref.SoftReference<>(frames);
+                    cachedAppearanceSample = sample;
+                }
                 if (ok > 0) appearFrames = frames;
                 appearDecodeDone = true;
             }
@@ -410,10 +427,18 @@ final class WelcomeAnim extends FrameLayout {
         int target = Logic.introBufferTarget(seqRing);
         if (logoHoldStartWall < 0) {
             logoHoldStartWall = wall;
-            logoLastDraw = wall;
+            logoLastDraw = wall - Math.max(0, t - LOGO_OUT_START);
             Diag.log("WelcomeAnim loading logo target=" + target + " ready=" + ready + " hq=" + seqHq);
         }
         long held = wall - logoHoldStartWall;
+        if (seqHq && !seqReduced && !seqFailed && held >= 850 && held < 4200
+                && Logic.introNeedsLightDecode(decodeWallTotal.get(), decodeSamples.get(),
+                        seqFps, videoDur(), seqRing)) {
+            seqReduced = true;
+            Diag.log("WelcomeAnim adaptive light decode 640x400/24fps (HQ cannot keep up)");
+            startDecodeThreads();
+            ready = contiguousReady();
+        }
         // Let the two video workers fill their ring first; while they
         // wait for playback, decode the whole transparent appearance.
         if (style == Logic.INTRO_VANISH && !appearDecodeStarted &&
@@ -425,7 +450,8 @@ final class WelcomeAnim extends FrameLayout {
         }
         boolean appearanceReady = style != Logic.INTRO_VANISH || (appearDecodeDone && appearReadyCount == APPEAR_FRAMES);
         boolean audioReady = seqAudioReady || seqAudioUnavailable;
-        boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady;
+        boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady
+                && (logoSound == null || logoSound.ready() || held >= 1800);
         boolean timedOut = held >= Logic.LOGO_LOAD_MAX_MS;
         if (timedOut && ready == 0 && !seqFailed) {
             // Don't start a new decode generation after the deadline.
@@ -458,7 +484,7 @@ final class WelcomeAnim extends FrameLayout {
             seqFallbackTried = true;
             seqDeadlineBase = Math.max(effT, VIDEO_START); // bundled gets its own 600ms
             Diag.log("WelcomeAnim HQ frames " + why + ", bundled fallback");
-            seqHq = false; seqFast = false; seqFps = SEQ_FPS;
+            seqHq = false; seqFast = false; seqReduced = false; seqFps = SEQ_FPS;
             seqLastIdx = -1;
             // Preserve painted position across fps change so
             // audio alignment never resets to into~0.
@@ -481,6 +507,7 @@ final class WelcomeAnim extends FrameLayout {
         final String dir = IntroPack.dirName(style);
         final boolean hq = seqHq;
         final boolean fast = seqFast;
+        final boolean reduced = seqReduced;
         final int count = seqCount();
         final int fps = seqFps;
         // Two decode threads, even/odd frames: a single thread
@@ -519,7 +546,7 @@ final class WelcomeAnim extends FrameLayout {
                         // video shown, v1.6.49 frames moving).
                         long decodeWall = SystemClock.elapsedRealtime();
                         long decodeCpu = SystemClock.currentThreadTimeMillis();
-                        Bitmap b = decodeFrame(dir, i, hq, fast);
+                        Bitmap b = decodeFrame(dir, i, hq, fast, reduced);
                         decodeWallTotal.addAndGet(SystemClock.elapsedRealtime() - decodeWall);
                         decodeCpuTotal.addAndGet(SystemClock.currentThreadTimeMillis() - decodeCpu);
                         decodeSamples.incrementAndGet();
@@ -548,7 +575,7 @@ final class WelcomeAnim extends FrameLayout {
                     }
                 }
             }, "intro-frames-" + par);
-            th.setPriority(Thread.NORM_PRIORITY + 1); // v1.6.50: decode must not starve main/audio on wake
+            th.setPriority(Thread.NORM_PRIORITY); // v1.6.50: decode must not starve main/audio on wake
             th.start();
         }
     }
@@ -559,14 +586,16 @@ final class WelcomeAnim extends FrameLayout {
         long into = t - VIDEO_START;
         return into < 0 ? -1 : (int) Math.min(count - 1, into * fps / 1000);
     }
-    private Bitmap decodeFrame(String dir, int i, boolean hq, boolean fast) {
+    private Bitmap decodeFrame(String dir, int i, boolean hq, boolean fast, boolean reduced) {
+        int expectedW = reduced ? 640 : 1280, expectedH = reduced ? 400 : 800;
         if (fast) {
             try {
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inMutable = false;
-                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                o.inPreferredConfig = Bitmap.Config.RGB_565; // opaque video only, half bandwidth
+                o.inSampleSize = reduced ? 2 : 1;
                 Bitmap b = BitmapFactory.decodeFile(IntroPack.fastFrame(getContext(), style, i).getPath(), o);
-                if (b != null && b.getWidth() == 1280 && b.getHeight() == 800) return b;
+                if (b != null && b.getWidth() == expectedW && b.getHeight() == expectedH) return b;
                 if (b != null) b.recycle();
             } catch (Throwable ignored) { /* Original WebP remains available. */ }
             fastCacheMisses.incrementAndGet();
@@ -577,10 +606,11 @@ final class WelcomeAnim extends FrameLayout {
                 if (hq && hf == null) return null; // never mix 15fps assets into the 24fps timeline
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inMutable = false;
-                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                o.inPreferredConfig = Bitmap.Config.RGB_565; // opaque video only
+                o.inSampleSize = reduced ? 2 : 1;
                 if (hf != null) {
                     Bitmap b = BitmapFactory.decodeFile(hf.getPath(), o);
-                    if (b != null && b.getWidth() == 1280 && b.getHeight() == 800) return b;
+                    if (b != null && b.getWidth() == expectedW && b.getHeight() == expectedH) return b;
                     if (b != null) b.recycle();
                     continue;
                 }
@@ -589,7 +619,7 @@ final class WelcomeAnim extends FrameLayout {
                     Bitmap b = BitmapFactory.decodeStream(in, null, o);
                     // v1.6.44: no per-frame getPixel probe (flush/
                     // stall on mutable bitmaps); size check only.
-                    if (b != null && !b.isRecycled() && (hq ? b.getWidth() == 1280 && b.getHeight() == 800 : b.getWidth() > 0 && b.getHeight() > 0))
+                    if (b != null && !b.isRecycled() && (hq ? b.getWidth() == expectedW && b.getHeight() == expectedH : b.getWidth() > 0 && b.getHeight() > 0))
                         return b;
                     if (b != null) Diag.log("WelcomeAnim frame " + i + " transparent/bad "
                             + b.getWidth() + "x" + b.getHeight());
@@ -607,9 +637,17 @@ final class WelcomeAnim extends FrameLayout {
         aligned to the picture; then drift-check once a second
         and re-seek if audio runs ahead of the capped frame
         clock. Called from drawFrames after painting. */
+    private void startPicture() {
+        if (!pictureStarted) {
+            pictureStarted = true;
+            if (logoSound != null) logoSound.close();
+            Welcome.videoShown();
+        }
+    }
     private void maybeStartSeqAudio(long t) {
         if (paused || t < VIDEO_START || t > VIDEO_START + videoDur()) return;
-        if (Store.prefs(getContext()).getBoolean("muted", false)) {
+        startPicture();
+        if (!seqAudioStarted && Store.prefs(getContext()).getBoolean("muted", false)) {
             seqAudioStarted = true; return;
         }
         MediaPlayer mp;
@@ -640,6 +678,7 @@ final class WelcomeAnim extends FrameLayout {
         the animation (frame clock caps the gap), resumes after. */
     void pauseVideo() {
         paused = true;
+        if (logoSound != null) logoSound.pause();
         if (logoPausedAt < 0) logoPausedAt = SystemClock.elapsedRealtime();
         clock.resetGap(); // paused gap never jumps the timeline
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
@@ -695,6 +734,7 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         driving = false;
+        if (logoSound != null) logoSound.pause();
         clock.resetGap();
         Choreographer.getInstance().removeFrameCallback(frameCb);
         if (!finished) {
@@ -753,6 +793,7 @@ final class WelcomeAnim extends FrameLayout {
     void finish(String reason) {
         if (finished) return;
         finished = true;
+        if (logoSound != null) logoSound.close();
         Welcome.introBusyUntil = 0;
         finishReason = reason;
         driving = false;
@@ -927,10 +968,10 @@ final class WelcomeAnim extends FrameLayout {
             long wall = SystemClock.elapsedRealtime();
             lastDrawWall = wall;
             if (firstFrameWall < 0) firstFrameWall = wall;
-            long cap = style == Logic.INTRO_ORIGINAL ? Logic.AnimClock.MAX_FRAME_MS
+            long cap = style == Logic.INTRO_ORIGINAL ? (effT < LOGO_OUT_END ? 1000 : Logic.AnimClock.MAX_FRAME_MS)
                     : effT >= VIDEO_START - 200 && effT < (style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT())
                     ? 1000 // steady video: wall-clock like a video player; stalls skip frames, never slow-mo behind headlight audio
-                    : effT < LOGO_OUT_END ? 80 : Logic.AnimClock.MAX_FRAME_MS; // S never slow-motions
+                    : effT < LOGO_OUT_END ? 1000 : Logic.AnimClock.MAX_FRAME_MS; // S never slow-motions
             long t = paused ? clock.time() : clock.frame(wall, cap);
             if (!paused) t = logoHoldGate(t, wall);
             // Keep the logo and initial video decoder ahead of appearance
@@ -939,6 +980,13 @@ final class WelcomeAnim extends FrameLayout {
                     && logoHoldReleased)
                 startAppearDecode();
             effT = t;
+            if (!paused && logoSound != null) {
+                boolean active = t >= SHINE_START && (style == Logic.INTRO_ORIGINAL
+                        ? t < SHINE_END : !logoHoldReleased);
+                if (active) logoSound.advance(t < LOGO_OUT_START || style == Logic.INTRO_ORIGINAL
+                        ? t - SHINE_START : logoLoading.sweepMs);
+                else if (t >= SHINE_START) logoSound.close();
+            }
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
                     || chromeS.isRecycled()
                     || (style != Logic.INTRO_ORIGINAL && (plateBmp == null || plateBmp.isRecycled()))) {
@@ -951,7 +999,10 @@ final class WelcomeAnim extends FrameLayout {
             long baseOut = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
             int baseAlpha = Math.round(255 * (1 - ease(seg(t, baseOut, baseOut + 350))));
             // The previous frame is not proof of opacity in this draw.
-            if (baseAlpha > 0) {
+            boolean opaquePicture = style != Logic.INTRO_ORIGINAL && !seqFailed
+                    && t >= VIDEO_START + 250 && t < baseOut
+                    && seqFrames.readyAhead(seqIdxAt(t) - 1) > 0;
+            if (baseAlpha > 0 && !opaquePicture) {
                 basePaint.setColor(0xFF000000); basePaint.setAlpha(baseAlpha);
                 c.drawRect(0, 0, W, H, basePaint);
             }
@@ -977,7 +1028,7 @@ final class WelcomeAnim extends FrameLayout {
         return "style=" + Logic.INTRO_STYLES[style] + " reason=" + reason
                 + "\nview=" + getWidth() + "x" + getHeight() + " canvasHw=" + diagCanvasHw
                 + " layer=" + getLayerType() + " drawCalls=" + diagDrawCalls
-                + "\nhq=" + seqHq + " fastJPEG=" + seqFast + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
+                + "\nhq=" + seqHq + " lightDecode=" + seqReduced + " fastJPEG=" + seqFast + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
                 + " decodeFail=" + diagDecodeFail + " seqFailed=" + seqFailed
                 + " fallbackTried=" + seqFallbackTried
                 + "\ndecodeAvgWallMs=" + decodeWallTotal.get() / Math.max(1, decodeSamples.get())
@@ -1099,7 +1150,7 @@ final class WelcomeAnim extends FrameLayout {
             c.translate(-centreBox.centerX(), -centreBox.centerY());
         }
         seqPaint.setAlpha(Math.round(255 * va));
-        seqPaint.setFilterBitmap(glide); // 1:1 exact draw unfiltered = crisp; glide shrink filters
+        seqPaint.setFilterBitmap(glide || seqReduced); // 1:1 exact draw unfiltered = crisp; glide shrink filters
         if (seqDrawnCount % 24 == 0) {
             diagFrameInfo = frame.getWidth() + "x" + frame.getHeight()
                     + " cfg=" + frame.getConfig() + " mut=" + frame.isMutable()
@@ -1124,6 +1175,7 @@ final class WelcomeAnim extends FrameLayout {
 
     private void drawOverlay(Canvas c, long t, boolean videoUnder, long wall) {
         int W = getWidth(), H = getHeight();
+        if (style == Logic.INTRO_ORIGINAL && t >= LOGO_OUT_END) startPicture();
         if (!carInFired && t >= carInT()) {
             carInFired = true;
             if (carIn != null) carIn.run(); // car starts fading in now
@@ -1229,7 +1281,15 @@ final class WelcomeAnim extends FrameLayout {
                 float shadowA = ease(seg(t, vt(VANISH_IN_START), vt(VANISH_IN_END))) * handoff;
                 if (car != null && shadowA > 0.01f)
                     HeroArt.drawFloor(c, car, homeBox, shadowA, bundled, floorColour, floorMode);
-                Bitmap[] frames = appearFrames;
+                if (!appearanceDecisionMade) {
+                    appearanceDecisionMade = true;
+                    Bitmap[] available = appearFrames;
+                    // Never pop from a cutout to video partway through the
+                    // reappearance. Partial sequence with a valid first frame
+                    // can still progress using nearest decoded frames.
+                    appearFallbackLatched = available == null || available[0] == null;
+                }
+                Bitmap[] frames = appearFallbackLatched ? null : appearFrames;
                 int fi = (int) Math.min(APPEAR_FRAMES - 1,
                         Math.max(0, (t - vt(VANISH_IN_START)) * APPEAR_FRAMES
                                 / (VANISH_IN_END - VANISH_IN_START)));

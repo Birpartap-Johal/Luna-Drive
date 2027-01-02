@@ -281,6 +281,8 @@ public class HomeActivity extends Activity {
         // v1.6.20: an init failure after the dark first frame used
         // to crash-loop on pitch black. Each block is guarded; the
         // dashboard + watchdog still come up.
+        // Constructor only stores context; session enumeration starts
+        // after the greeting via refreshHomeAfterWake.
         try { media = new Media(this, this::showMedia); }
         catch (Throwable e) { Diag.log("init media failed: " + e); }
         try {
@@ -1796,9 +1798,15 @@ public class HomeActivity extends Activity {
         });
         int sound = Welcome.soundChoice(this);
         int voiceChoice = Welcome.choice(this);
+        boolean shineSound = Store.prefs(this).getBoolean("logo shine sound", true);
+        setting(list, "S-logo sound", "Quiet synchronized shine; stops before the car video",
+                shineSound ? "On" : "Off", () -> {
+            Store.prefs(this).edit().putBoolean("logo shine sound", !shineSound).apply();
+            openSettings();
+        });
         setting(list, "Welcome sound", voiceChoice == Welcome.OFF
                 ? "Music only — no voice"
-                : "Chime with the logo, or music the whole welcome", Logic.WELCOME_SOUNDS[sound], () -> {
+                : "Chime choice for voice-only preview; car music starts with its picture", Logic.WELCOME_SOUNDS[sound], () -> {
             Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).commit(); // commit: ignition power cut must not revert it (v1.6.35)
             openSettings();
         });

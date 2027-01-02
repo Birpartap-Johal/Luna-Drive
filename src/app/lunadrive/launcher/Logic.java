@@ -653,10 +653,22 @@ final class Logic {
         return n - n % 2;
     }
     static int introBufferTarget(int capacity) { return capacity - 2; }
+    /** Two decoders work concurrently; if measured wall time predicts
+        more lost frames than the prebuffer can cover, choose a half-size
+        24fps decode before playback (never change size mid-video). */
+    static boolean introNeedsLightDecode(long totalMs, int samples, int fps, long durationMs, int buffer) {
+        if (samples < 12 || totalMs <= 0 || fps <= 0 || buffer <= 0) return false;
+        double throughput = 2000.0 * samples / totalMs;
+        return (fps - throughput) * durationMs / 1000.0 > buffer - 4;
+    }
+
     static final long LOGO_LOAD_MAX_MS = 7200;
     static final long LOGO_LOAD_FALLBACK_MS = 4500;
     static final long LOGO_LOAD_MIN_MS = 1000; // at least one extra shine sweep
     static final long LOGO_SWEEP_MS = 900;
+    static int logoAudioFrame(long phaseMs, int sampleRate) {
+        return (int)(Math.floorMod(phaseMs, LOGO_SWEEP_MS) * sampleRate / 1000);
+    }
     /** Separate visual clock: picture/audio timeline stays held while
         the shine travels left-to-right. Release only at the right edge
         of a sweep; a hard timeout can always release on the next draw. */
@@ -667,12 +679,12 @@ final class Logic {
         boolean released;
         void tick(long deltaMs, boolean ready, boolean timedOut) {
             if (released) return;
-            long d = Math.max(0, Math.min(80, deltaMs));
+            long d = Math.max(0, deltaMs); // logo and its PCM sound use elapsed time
             elapsed += d;
             if (timedOut) { released = true; sweepMs = LOGO_SWEEP_MS; return; }
             sweepMs += d;
             if (sweepMs >= LOGO_SWEEP_MS) {
-                sweeps++;
+                sweeps += (int)(sweepMs / LOGO_SWEEP_MS);
                 if (ready && elapsed >= LOGO_LOAD_MIN_MS) {
                     released = true; sweepMs = LOGO_SWEEP_MS;
                 } else sweepMs %= LOGO_SWEEP_MS;
