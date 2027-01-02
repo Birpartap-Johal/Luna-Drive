@@ -1826,12 +1826,6 @@ public class HomeActivity extends Activity {
 
         // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);
-        int playerStyle = Logic.playerStyle(Store.prefs(this).getInt("player style", Logic.PLAYER_GLASS));
-        setting(list, "Player style", "Tap the music widget to open the player", Logic.PLAYER_STYLES[playerStyle], () -> {
-            Store.prefs(this).edit().putInt("player style", Logic.nextPlayerStyle(playerStyle)).apply();
-            openSettings();
-        });
-
         boolean dancing = Store.prefs(this).getBoolean("dancing bars", true);
         setting(list, "Dancing bars", "Bars and waves move with the music", dancing ? "On" : "Off", () -> {
             Store.prefs(this).edit().putBoolean("dancing bars", !dancing)

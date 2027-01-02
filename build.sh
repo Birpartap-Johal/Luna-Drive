@@ -12,6 +12,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 # Binary assets are stored as .b64 text in git (outside res/, so aapt2
 # never compiles them); decode them into place before building.
 mkdir -p res/drawable-nodpi res/raw docs
+for name in midnight obsidian aurora; do base64 -d "assets-b64/music_$name.jpg.b64" > "res/drawable-nodpi/music_$name.jpg"; done
 base64 -d assets-b64/hero_cutout.webp.b64 > res/drawable-nodpi/hero_cutout.webp
 base64 -d assets-b64/suzuki_s.webp.b64    > res/drawable-nodpi/suzuki_s.webp
 base64 -d assets-b64/welcome_plate.jpg.b64 > res/drawable-nodpi/welcome_plate.jpg

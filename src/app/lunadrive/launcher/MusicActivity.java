@@ -28,10 +28,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import java.util.Locale;
 
-/** Full-screen music player (Johal, 31 Dec 2026): two styles in
-    Settings -> Music. Minimal glass (circle art, radial bars) and
-    Music waves (dotted wave mesh, photo colours). Controls fade
-    after ~5s idle; a tap brings them back. Own drawing code only. */
+/** Full-screen music player: four in-player themes, navigation palette sets opening theme. */
 public class MusicActivity extends Activity {
     private static final int RECORD = 7;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -230,8 +227,10 @@ public class MusicActivity extends Activity {
         private long snapAt; private MediaController snapMc;
         private String snapTitle = "Nothing playing", snapArtist = "Play music in any app";
         private String snapTitleShort, snapArtistShort, snapWaveTitle;
-        private Bitmap snapArt; private int snapStyle = Logic.PLAYER_GLASS;
-        private boolean snapGold, snapPlaying; private long snapDur, snapPos, snapPosAt;
+        private Bitmap snapArt; private int snapStyle;
+        private Bitmap fallbackArt; private int fallbackStyle = -1;
+        private String snapSource = "", snapArtistOnly = "";
+        private boolean snapGold, snapPlaying, snapDancing; private long snapDur, snapPos, snapPosAt;
         private Bitmap staticBmp, artBmp; private int staticKey, artKey;
         private double wavePhase, wavePhase2;
         private final android.graphics.Paint.FontMetrics fmCache = new android.graphics.Paint.FontMetrics();
@@ -241,12 +240,15 @@ public class MusicActivity extends Activity {
         private float controls = 1f; // 1 shown, 0 hidden (animated)
         private boolean looping;
         private float seekTouchX = -1;
+        private boolean seeking; private String seekTitle; private long seekDuration;
+        private android.media.session.MediaSession.Token seekToken;
         private float fftRms; private float agcGain = 1f; private long silentSince; private boolean silentLogged;
         private int pressed; // 1 prev 2 play 3 next
         private final Bitmap icPlay = icon(R.drawable.ic_lucide_play);
         private final Bitmap icPause = icon(R.drawable.ic_lucide_pause);
         private final Bitmap icPrev = icon(R.drawable.ic_lucide_skip_back);
         private final Bitmap icNext = icon(R.drawable.ic_lucide_skip_forward);
+        private final android.graphics.drawable.Drawable icSun = getDrawable(R.drawable.ic_sun).mutate();
         private final Bitmap icChevron = icon(R.drawable.ic_lucide_chevron_left);
         private Bitmap icon(int res) { return BitmapFactory.decodeResource(getResources(), res); }
         private void drawIcon(Canvas c, Bitmap b, float cx, float cy, float size, int colour, float alpha) {
@@ -263,6 +265,7 @@ public class MusicActivity extends Activity {
         }
 
         PlayerView() { super(MusicActivity.this); setClickable(true);
+            snapStyle = Logic.openingPlayerStyle(Store.prefs(MusicActivity.this).getInt("theme", 1));
             for (int i = 0; i < BARS; i++) {
                 double a = i * 2 * Math.PI / BARS - Math.PI / 2;
                 barCos[i] = (float) Math.cos(a); barSin[i] = (float) Math.sin(a);
@@ -294,7 +297,7 @@ public class MusicActivity extends Activity {
                 long now = SystemClock.uptimeMillis();
                 float dt = Math.min(64, now - lastFrame) / 1000f;
                 lastFrame = now;
-                boolean wantShown = now - shownAt < Logic.PLAYER_HIDE_MS;
+                boolean wantShown = snapStyle != Logic.PLAYER_GLASS || seeking || now - shownAt < Logic.PLAYER_HIDE_MS;
                 controls += ((wantShown ? 1f : 0f) - controls) * Math.min(1f, dt * 6f);
                 if (Math.abs(controls - (wantShown ? 1f : 0f)) < 0.01f) controls = wantShown ? 1f : 0f;
                 if (snapshotDirty || now - snapAt >= 1000) refreshSnapshot(now);
@@ -386,13 +389,14 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         }
         private void refreshSnapshot(long now) {
             snapshotDirty = false; snapAt = now;
-            snapStyle = Logic.playerStyle(Store.prefs(MusicActivity.this).getInt("player style", Logic.PLAYER_GLASS));
             snapGold = Store.prefs(MusicActivity.this).getInt("theme", 1) == 0;
+            snapDancing = Store.prefs(MusicActivity.this).getBoolean("dancing bars", true);
             snapMc = media.allowed ? media.current() : null;
             Media.Meta meta = Media.meta(MusicActivity.this, snapMc); // one session, one read
             String t = meta.title;
-            snapTitle = t != null ? t : snapMc == null ? "Nothing playing"
-                    : Apps.name(MusicActivity.this, snapMc.getPackageName());
+            snapTitle = t != null ? t : snapMc == null ? "Nothing playing" : "Song title unavailable";
+            snapSource = snapMc == null ? "Music" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Audio" : Apps.name(MusicActivity.this, snapMc.getPackageName());
+            snapArtistOnly = meta.artist == null ? (snapMc == null ? "Play music in any app" : "Artist unavailable") : meta.artist;
             if (snapMc == null) snapArtist = "Play music in any app";
             else {
                 String a = meta.artist;
@@ -419,8 +423,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         private float sy(float v) { return v * getHeight() / 800f; }
 
         @Override protected void onDraw(Canvas c) {
-            if (style() == Logic.PLAYER_WAVES) drawWaves(c); else drawGlass(c);
-            drawBack(c);
+            if (style() == Logic.PLAYER_GLASS) { drawGlass(c); drawBack(c); }
+            else drawPremium(c);
+            drawThemeButton(c);
         }
 
         private void drawBack(Canvas c) {
@@ -476,7 +481,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             int k = getWidth() * 31 + getHeight();
             k = k * 31 + snapStyle; k = k * 31 + (snapGold ? 1 : 0);
             k = k * 31 + System.identityHashCode(snapArt);
-            k = k * 31 + snapTitle.hashCode(); k = k * 31 + snapArtist.hashCode();
+            k = k * 31 + snapTitle.hashCode(); k = k * 31 + snapArtist.hashCode(); k = k * 31 + snapSource.hashCode();
             return k;
         }
         private void ensureStatic() {
@@ -487,36 +492,9 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             if (staticBmp == null || staticBmp.getWidth() != W || staticBmp.getHeight() != H)
                 staticBmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(staticBmp);
-            if (snapStyle == Logic.PLAYER_WAVES) {
-                c.drawColor(0xFF05051A);
-                paint.setColor(0xFF8FA3C8);
-                for (int i = 0; i < 90; i++) {
-                    paint.setAlpha(60 + (i * 37 % 120));
-                    c.drawCircle(sx(i * 173 % 1280), sy(i * 97 % 420), sx(1.6f), paint);
-                }
-                paint.setAlpha(255);
-                String t = snapTitle.toUpperCase(Locale.ROOT);
-                paint.setTypeface(tfLight);
-                // Fit letter-spaced title: shrink size/spacing
-                // first (measureText under-counts spacing, which
-                // truncated/shifted it), ellipsize only at floor.
-                float size = t.length() > 22 ? 44 : 62, spacing = 0.22f;
-                while (size > 26) {
-                    paint.setTextSize(sy(size)); paint.setLetterSpacing(spacing);
-                    if (paint.measureText(t) + spacing * sy(size) * t.length() <= sx(1080)) break;
-                    size -= 4; spacing = Math.max(0.06f, spacing - 0.03f);
-                }
-                paint.setTextSize(sy(size)); paint.setLetterSpacing(spacing);
-                snapWaveTitle = ellipsize(t, sx(1080) - spacing * sy(size) * t.length());
-                float w = paint.measureText(snapWaveTitle) + spacing * sy(size) * snapWaveTitle.length();
-                paint.setShader(new LinearGradient(sx(640) - w / 2, 0, sx(640) + w / 2, 0,
-                        new int[] {0xFF22D3EE, 0xFF3B82F6, 0xFF8B5CF6, 0xFFEC4899},
-                        null, Shader.TileMode.CLAMP));
-                paint.setTextAlign(Paint.Align.CENTER);
-                c.drawText(snapWaveTitle, sx(640) - spacing * sy(size) / 2, sy(292), paint); // trailing spacing compensation
-                paint.setShader(null); paint.setLetterSpacing(0f);
-                paint.setTypeface(tfNormal); paint.setTextSize(sy(30));
-                text(c, ellipsize(snapArtist, sx(980)), sx(640), 342, 30, 0xFFD7E3F2, false, 1f, 0f);
+            if (snapStyle != Logic.PLAYER_GLASS) {
+                drawPremiumStatic(c, W, H);
+                return;
             } else {
                 boolean gold = snapGold;
                 c.drawColor(gold ? 0xFF0D0B09 : 0xFF0A1420);
@@ -534,7 +512,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 paint.setShader(null);
                 // Top-right, opposite the Home pill: centred it
                 // drifted right (letter-spacing) into the bars.
-                text(c, "LUNA  MUSIC", sx(1128), 48, 19,
+                text(c, "LUNA  MUSIC", sx(1080), 48, 19,
                         gold ? 0xFF9A8A72 : 0xFF7E93A3, true, 1f, 0.12f);
             }
             // Pre-rendered circular art (or sample fallback) + ring.
@@ -613,56 +591,133 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             }
         }
 
-        // ---- Music waves (Johal's photo colours) ----
-        private final float[] wavePts = new float[110 * 2];
-        private Shader waveShader; private int waveShaderW;
-        private void drawWaves(Canvas c) {
-            ensureStatic();
-            c.drawBitmap(staticBmp, 0, 0, null);
-            // Waves move normally on their own (Johal, 31 Dec 2026):
-            // no move-with-music, smooth idle mesh only.
-            // Dotted mesh capped 18x84, one drawPoints per row with a
-            // horizontal gradient shader; phase advances by dt only.
-            int rows = 19, cols = 96; // Ignis-photo mesh, batched drawPoints, lighter for unit GPU
-            if (waveShader == null || waveShaderW != getWidth()) {
-                waveShaderW = getWidth();
-                waveShader = new LinearGradient(0, 0, getWidth(), 0,
-                        new int[] {0xFF06B6D4, 0xFF3B82F6, 0xFF8B5CF6, 0xFFEC4899},
-                        null, Shader.TileMode.CLAMP);
-            }
-            paint.setShader(waveShader);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(sx(3.4f));
-            for (int row = 0; row < rows; row++) {
-                int n = 0;
-                for (int col = 0; col < cols; col++) {
-                    float fx = col / (float) (cols - 1);
-                    // Ignis photo: low dotted hills at both edges,
-                    // valley centre, mesh only in bottom quarter.
-                    double hill = Math.pow(Math.abs(fx - 0.5) * 2, 1.6);
-                    double wave = Math.sin(fx * 7.5 + wavePhase + row * 0.30)
-                            + 0.45 * Math.sin(fx * 14 - wavePhase2 + row * 0.18);
-                    float amp = (52 + 20 * (float) Math.sin(wavePhase * 0.7 + fx * 3.0)) * (0.45f + 0.75f * (float) hill);
-                    float y = 806 - row * 8.2f - (float) (wave * amp * (1 - row / (float) rows * 0.5f))
-                            - (float) (118 * hill) - 22 * (float) Math.sin(fx * Math.PI);
-                    if (y > 805) continue;
-                    wavePts[n++] = sx(fx * 1280); wavePts[n++] = sy(y);
-                }
-                paint.setAlpha(90 + (int) (165 * (1 - row / (float) rows)));
-                c.drawPoints(wavePts, 0, n, paint);
-            }
-            paint.setShader(null); paint.setAlpha(255);
-            if (controls > 0.02f) {
-                drawTimeline(c, sx(250), sx(1030), sy(596), 0, controls); // 0 = teal/blue gradient, red clashed
-                drawControls(c, sx(640), sy(672), 0xFFFFFFFF, false);
-            }
-        }
+        // All three new themes use a cached static layer (art, background, typography).
+        // The only per-frame work is a small set of waveform strokes and controls.
+        private final Typeface serif = Typeface.create("serif", Typeface.NORMAL);
+        private final Path ribbon = new Path();
+        private int accent() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFF1C68A : style() == Logic.PLAYER_AURORA ? 0xFFBFEAFF : 0xFF24DBF1; }
+        private int pale() { return style() == Logic.PLAYER_OBSIDIAN ? 0xFFF4E5D1 : 0xFFD6FAFF; }
+        private float controlX() { return sx(style() == Logic.PLAYER_GLASS || style() == Logic.PLAYER_AURORA ? 640 : style() == Logic.PLAYER_OBSIDIAN ? 890 : 947); }
+        private float controlY() { return sy(style() == Logic.PLAYER_GLASS ? 716 : style() == Logic.PLAYER_AURORA ? 690 : 616); }
+        private float controlGap() { return sx(style() == Logic.PLAYER_GLASS ? 130 : style() == Logic.PLAYER_AURORA ? 215 : 178); }
+        private float timelineLeft() { return sx(style() == Logic.PLAYER_GLASS ? 290 : style() == Logic.PLAYER_AURORA ? 164 : style() == Logic.PLAYER_OBSIDIAN ? 566 : 716); }
+        private float timelineRight() { return sx(style() == Logic.PLAYER_GLASS ? 990 : style() == Logic.PLAYER_AURORA ? 1118 : style() == Logic.PLAYER_OBSIDIAN ? 1242 : 1176); }
+        private float timelineY() { return sy(style() == Logic.PLAYER_GLASS ? 628 : style() == Logic.PLAYER_AURORA ? 588 : style() == Logic.PLAYER_OBSIDIAN ? 487 : 498); }
 
-        private int waveColour(float fx) {
-            int[] stops = {0xFF06B6D4, 0xFF3B82F6, 0xFF8B5CF6, 0xFFEC4899};
-            float pos = Math.min(0.999f, fx) * (stops.length - 1);
-            int i = (int) pos;
-            return blend(stops[i], stops[i + 1], pos - i);
+        private void resetPaint() {
+            paint.setShader(null); paint.setColorFilter(null); paint.setAlpha(255);
+            paint.setStyle(Paint.Style.FILL); paint.setLetterSpacing(0); paint.setColor(Color.WHITE);
+            paint.setFilterBitmap(true);
+        }
+        private Bitmap premiumArt() {
+            if (snapArt != null && !snapArt.isRecycled()) return snapArt;
+            if (fallbackStyle != style() || fallbackArt == null) {
+                fallbackStyle = style();
+                fallbackArt = icon(style() == Logic.PLAYER_OBSIDIAN ? R.drawable.music_obsidian :
+                        style() == Logic.PLAYER_AURORA ? R.drawable.music_aurora : R.drawable.music_midnight);
+            }
+            return fallbackArt;
+        }
+        private void cover(Canvas c, Bitmap b, float x, float y, float w, float h, float radius) {
+            if (b == null) return;
+            float scale = Math.max(w / b.getWidth(), h / b.getHeight());
+            float bw = b.getWidth() * scale, bh = b.getHeight() * scale;
+            c.save();
+            tmpRect.set(x, y, x+w, y+h); clipPath.reset(); clipPath.addRoundRect(tmpRect, radius, radius, Path.Direction.CW);
+            c.clipPath(clipPath); tmpRect.set(x+(w-bw)/2, y+(h-bh)/2, x+(w+bw)/2, y+(h+bh)/2);
+            c.drawBitmap(b, null, tmpRect, paint); c.restore();
+        }
+        private void leftText(Canvas c, String value, float x, float y, float size, int color, Typeface face, float width) {
+            paint.setTypeface(face); paint.setTextSize(sy(size)); paint.setTextAlign(Paint.Align.LEFT); paint.setColor(color);
+            c.drawText(ellipsize(value, sx(width)), sx(x), sy(y), paint);
+        }
+        private void drawPremiumStatic(Canvas c, int W, int H) {
+            resetPaint();
+            boolean gold = style() == Logic.PLAYER_OBSIDIAN, aurora = style() == Logic.PLAYER_AURORA;
+            Bitmap b = premiumArt();
+            c.drawColor(gold ? 0xFF100F0E : 0xFF040C1A);
+            if (aurora && b != null) {
+                Bitmap small = Bitmap.createScaledBitmap(b, 10, 10, true);
+                paint.setAlpha(235); tmpRect.set(0,0,W,H); c.drawBitmap(small,null,tmpRect,paint); paint.setAlpha(255);
+                if (small != b) small.recycle();
+                c.drawColor(0xA60A1728);
+                tmpRect.set(sx(24),sy(539),sx(1256),sy(775));
+                paint.setColor(0x433A516C); c.drawRoundRect(tmpRect,sx(30),sx(30),paint);
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.2f)); paint.setColor(0x776B91AF);
+                c.drawRoundRect(tmpRect,sx(30),sx(30),paint); paint.setStyle(Paint.Style.FILL);
+            } else if (gold) {
+                paint.setShader(new LinearGradient(0,0,W,H, new int[]{0xFF171615,0xFF0D0D0D,0xFF1B1713},null,Shader.TileMode.CLAMP));
+                c.drawRect(0,0,W,H,paint); paint.setShader(null);
+                paint.setColor(0xFFBC9662); paint.setStrokeWidth(sx(1)); paint.setStyle(Paint.Style.STROKE);
+                ribbon.reset(); ribbon.moveTo(sx(790),sy(121)); ribbon.quadTo(sx(1050),sy(48),sx(1280),sy(14)); c.drawPath(ribbon,paint);
+                ribbon.reset(); ribbon.moveTo(0,sy(695)); ribbon.quadTo(sx(300),sy(778),sx(700),sy(800)); c.drawPath(ribbon,paint);
+                paint.setStyle(Paint.Style.FILL);
+            } else {
+                paint.setShader(new LinearGradient(0,0,W,H,new int[]{0xFF040C1A,0xFF061423,0xFF081E35},null,Shader.TileMode.CLAMP));
+                c.drawRect(0,0,W,H,paint); paint.setShader(null);
+            }
+            float ax=aurora?84:gold?30:34, ay=aurora?121:gold?143:133, d=aurora?368:gold?485:574, rad=aurora?13:gold?14:32;
+            resetPaint(); cover(c,b,sx(ax),sy(ay),sx(d),sy(d),sx(rad));
+            if (gold || aurora) {
+                paint.setColor(gold?0xFF655A50:0xFFBBDCF7); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(1.1f));
+                tmpRect.set(sx(ax),sy(ay),sx(ax+d),sy(ay+d)); c.drawRoundRect(tmpRect,sx(rad),sx(rad),paint); paint.setStyle(Paint.Style.FILL);
+            }
+            float x=aurora?513:gold?565:665, width=1240-x;
+            Typeface titleFace=gold?serif:tfBold;
+            leftText(c,snapSource,x,aurora?165:170,24,gold?0xFFC4AE95:0xFFB7CBDC,gold?serif:tfNormal,width);
+            leftText(c,snapTitle,x,aurora?253:gold?251:268, gold?59:60,0xFFF7F8FA,titleFace,width);
+            leftText(c,snapArtistOnly,x,aurora?309:gold?299:322,34,gold?0xFFC4AE95:0xFFA8B6C8,gold?serif:tfNormal,width);
+            drawIcon(c,icChevron,sx(58),sy(55),sx(39),gold?accent():Color.WHITE,1);
+            leftText(c,"Music",98,66,34,Color.WHITE,gold?serif:tfNormal,200);
+            resetPaint();
+        }
+        private void drawThemeButton(Canvas c) {
+            resetPaint();
+            float x=sx(1220), y=sy(48);
+            paint.setColor(0x402F4155); c.drawCircle(x,y,sx(27),paint);
+            int tint=style()==Logic.PLAYER_GLASS?(snapGold?0xFFD6BC80:0xFF4FD8C8):accent();
+            icSun.setTint(tint);
+            int r=Math.round(sx(17)); icSun.setBounds(Math.round(x)-r,Math.round(y)-r,Math.round(x)+r,Math.round(y)+r); icSun.draw(c);
+            resetPaint();
+        }
+        private void drawPremium(Canvas c) {
+            ensureStatic(); c.drawBitmap(staticBmp,0,0,null); resetPaint();
+            boolean gold=style()==Logic.PLAYER_OBSIDIAN, aurora=style()==Logic.PLAYER_AURORA;
+            float x0=sx(aurora?502:gold?565:655), x1=sx(1240), y=sy(aurora?391:gold?429:419);
+            boolean dancing=snapDancing;
+            if (aurora) {
+                for(int layer=0;layer<3;layer++) {
+                    ribbon.reset();
+                    for(int i=0;i<=72;i++) {
+                        float f=i/72f, env=(float)Math.sin(Math.PI*f), level=levels[Math.min(levels.length-1,(int)(f*(levels.length-1)))];
+                        float a=dancing?0.35f+0.65f*level:0.55f;
+                        float yy=y+sy((float)(Math.sin(f*24-wavePhase+layer*.65)*36*env*a));
+                        float xx=x0+(x1-x0)*f;
+                        if(i==0) ribbon.moveTo(xx,yy); else ribbon.lineTo(xx,yy);
+                    }
+                    paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(layer==2?2.6f:12-layer*4));
+                    paint.setColor(layer==2?0xFFC9F0FF:layer==1?0x443A8BFF:0x203A8BFF); c.drawPath(ribbon,paint);
+                }
+                paint.setStyle(Paint.Style.FILL);
+            } else {
+                int count=gold?36:58; paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(sx(gold?2.5f:2.2f));
+                for(int i=0;i<count;i++) {
+                    float f=i/(float)(count-1), x=x0+(x1-x0)*f;
+                    float env=(float)Math.pow(Math.sin(Math.PI*f),1.1), level=levels[i*levels.length/count];
+                    float h=sy(2+env*(gold?88:56)*(dancing?level:0.20f));
+                    paint.setColor(blend(gold?0xFF795433:0xFF07516B,accent(),0.3f+0.7f*env));
+                    c.drawLine(x,y,x,y-h,paint);
+                }
+                if(gold) { paint.setColor(0xFF926D43); paint.setStrokeWidth(sx(1)); c.drawLine(x0,y,x1,y,paint); }
+            }
+            drawTimeline(c,timelineLeft(),timelineRight(),timelineY(),accent(),1);
+            float cx=controlX(),cy=controlY(),gap=controlGap(),r=sx(aurora?56:gold?49:52);
+            drawIcon(c,icPrev,cx-gap,cy,sx(52)*(pressed==1?.9f:1),Color.WHITE,1);
+            drawIcon(c,icNext,cx+gap,cy,sx(52)*(pressed==3?.9f:1),Color.WHITE,1);
+            paint.setColor(aurora?0x405A749C:pale()); c.drawCircle(cx,cy,r,paint);
+            if (gold || aurora) { paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(sx(2)); paint.setColor(accent()); c.drawCircle(cx,cy,r+sx(gold?7:0),paint); paint.setStyle(Paint.Style.FILL); }
+            drawIcon(c,playingNow()?icPause:icPlay,cx,cy,sx(53)*(pressed==2?.9f:1),aurora?Color.WHITE:0xFF111820,1);
+            resetPaint();
         }
 
         private int blend(int a, int b, float t) {
@@ -676,7 +731,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             long dur = snapDur;
             long pos = snapMc == null ? 0 : positionNow(SystemClock.uptimeMillis());
             float frac = dur > 0 ? Math.min(1f, pos / (float) dur) : 0f;
-            if (seekTouchX >= 0) frac = Logic.seekFraction(seekTouchX, x0, x1);
+            if (seeking && dur > 0) { frac = Logic.seekFraction(seekTouchX, x0, x1); pos = (long)(frac * dur); }
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(sy(6));
             paint.setColor(Color.argb((int) (160 * alpha), 255, 255, 255));
@@ -687,7 +742,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             paint.setAlpha((int) (255 * alpha));
             c.drawLine(x0, y, x0 + (x1 - x0) * frac, y, paint);
             paint.setStyle(Paint.Style.FILL);
-            c.drawCircle(x0 + (x1 - x0) * frac, y, sy(11), paint);
+            if (dur > 0) c.drawCircle(x0 + (x1 - x0) * frac, y, sy(9), paint);
             paint.setShader(null);
             paint.setAlpha(255);
             paint.setTypeface(tfNormal);
@@ -695,10 +750,13 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             paint.setColor(Color.argb((int) (220 * alpha), 210, 222, 235));
             paint.setTextAlign(Paint.Align.LEFT);
             if (pos / 1000 != fmtPosSec) { fmtPosSec = pos / 1000; fmtPos = Logic.fmtTime(pos); }
-            c.drawText(fmtPos, x0, y + sy(38), paint);
+            boolean inline = style()==Logic.PLAYER_MIDNIGHT || style()==Logic.PLAYER_AURORA;
+            if (inline) paint.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(fmtPos, inline?x0-sx(20):x0, y + sy(inline?8:38), paint);
             paint.setTextAlign(Paint.Align.RIGHT);
             if (dur / 1000 != fmtDurSec) { fmtDurSec = dur / 1000; fmtDur = dur > 0 ? Logic.fmtTime(dur) : "--:--"; }
-            c.drawText(fmtDur, x1, y + sy(38), paint);
+            if (inline) paint.setTextAlign(Paint.Align.LEFT);
+            c.drawText(fmtDur, inline?x1+sx(20):x1, y + sy(inline?8:38), paint);
             paint.setAlpha(255);
         }
 
@@ -742,50 +800,43 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
-            float x = e.getX(), y = e.getY();
-            boolean waves = style() == Logic.PLAYER_WAVES;
-            float controlsY = sy(waves ? 672 : 716);
-            float tlY = sy(waves ? 596 : 628);
-            float tlX0 = sx(waves ? 250 : 290), tlX1 = sx(waves ? 1030 : 990);
-            if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                // Back button always works.
-                if (x < sx(270) && y < sy(130)) { finish(); return true; } // Home pill
-                if (controls < 0.5f) { showControls(); return true; } // tap wakes controls
-                showControls();
-                if (Math.abs(y - controlsY) < sy(62)) {
-                    if (Math.abs(x - sx(640)) < sx(70)) { pressed = 2;
-                        playOverride = !playingNow(); playOverrideUntil = SystemClock.uptimeMillis() + 2500;
-                        media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); invalidate(); }
-                    else if (Math.abs(x - sx(510)) < sx(70)) { pressed = 1; media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
-                    else if (Math.abs(x - sx(770)) < sx(70)) { pressed = 3; media.press(KeyEvent.KEYCODE_MEDIA_NEXT); }
+            float x=e.getX(), y=e.getY();
+            float x0=timelineLeft(), x1=timelineRight(), ty=timelineY();
+            float cx=controlX(), cy=controlY(), gap=controlGap();
+            switch(e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (x<sx(270) && y<sy(110)) { finish(); return true; }
+                    if (x>sx(1160) && y<sy(105)) {
+                        snapStyle=Logic.nextPlayerStyle(snapStyle); seeking=false; pressed=0;
+                        showControls(); controls=1; invalidate();
+                        android.widget.Toast.makeText(MusicActivity.this,Logic.PLAYER_STYLES[snapStyle],android.widget.Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                    if(style()==Logic.PLAYER_GLASS && controls<.5f) { showControls(); return true; }
+                    showControls();
+                    if(snapMc!=null && snapDur>0 && Math.abs(y-ty)<sy(40) && x>=x0-sx(30) && x<=x1+sx(30)) {
+                        seeking=true; seekTouchX=x; seekTitle=snapTitle; seekDuration=snapDur;
+                        seekToken=snapMc.getSessionToken(); invalidate(); return true;
+                    }
+                    if(Math.abs(y-cy)<sy(62)) {
+                        if(Math.abs(x-cx)<sx(70)) { pressed=2; playOverride=!playingNow(); playOverrideUntil=SystemClock.uptimeMillis()+2500; media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); }
+                        else if(Math.abs(x-(cx-gap))<sx(70)) { pressed=1; media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
+                        else if(Math.abs(x-(cx+gap))<sx(70)) { pressed=3; media.press(KeyEvent.KEYCODE_MEDIA_NEXT); }
+                    }
+                    invalidate(); return true;
+                case MotionEvent.ACTION_MOVE:
+                    if(seeking) { seekTouchX=x; showControls(); invalidate(); }
                     return true;
-                }
-                if (Math.abs(y - tlY) < sy(46) && x >= tlX0 - sx(30) && x <= tlX1 + sx(30)) {
-                    seekTouchX = x; // seek always attempted via all routes, no toast
-                    return true;
-                }
-                return true;
+                case MotionEvent.ACTION_UP:
+                    pressed=0;
+                    if(seeking && snapMc!=null && seekToken.equals(snapMc.getSessionToken()) && seekTitle.equals(snapTitle) && seekDuration==snapDur) {
+                        media.seekTo(snapMc,(long)(Logic.seekFraction(x,x0,x1)*seekDuration)); snapshotDirty=true;
+                    }
+                    seeking=false; seekTouchX=-1; showControls(); invalidate(); return true;
+                case MotionEvent.ACTION_CANCEL:
+                    pressed=0; seeking=false; seekTouchX=-1; invalidate(); return true;
+                default: return true;
             }
-            if (e.getAction() == MotionEvent.ACTION_MOVE && seekTouchX >= 0) {
-                seekTouchX = x;
-                showControls();
-                return true;
-            }
-            if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) pressed = 0;
-            if (e.getAction() == MotionEvent.ACTION_UP && seekTouchX >= 0) {
-                MediaController m = controller();
-                if (m == null) m = snapMc;
-                long dur = m == null ? 0 : Media.duration(m);
-                if (dur <= 0) dur = snapDur; // vendor duration flickers bogus; snapshot had it
-                if (m != null && dur > 0) {
-                    media.seekTo(m, (long) (Logic.seekFraction(seekTouchX, tlX0, tlX1) * dur));
-                    snapshotDirty = true; // timeline jumps to target at once
-                }
-                seekTouchX = -1;
-                showControls();
-                return true;
-            }
-            return true;
         }
     }
 }

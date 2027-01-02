@@ -614,13 +614,13 @@ public class LogicTest {
     }
 
     @Test public void playerStyleSetting() {
-        assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(Logic.PLAYER_GLASS));
-        assertEquals(Logic.PLAYER_WAVES, Logic.playerStyle(Logic.PLAYER_WAVES));
         assertEquals(Logic.PLAYER_GLASS, Logic.playerStyle(99));
-        assertEquals(Logic.PLAYER_WAVES, Logic.nextPlayerStyle(Logic.PLAYER_GLASS));
-        assertEquals(Logic.PLAYER_GLASS, Logic.nextPlayerStyle(Logic.PLAYER_WAVES));
-        assertEquals("Minimal glass", Logic.PLAYER_STYLES[Logic.PLAYER_GLASS]);
-        assertEquals("Music waves", Logic.PLAYER_STYLES[Logic.PLAYER_WAVES]);
+        assertEquals(Logic.PLAYER_MIDNIGHT, Logic.openingPlayerStyle(1));
+        assertEquals(Logic.PLAYER_OBSIDIAN, Logic.openingPlayerStyle(0));
+        assertEquals(Logic.PLAYER_MIDNIGHT, Logic.nextPlayerStyle(Logic.PLAYER_GLASS));
+        assertEquals(Logic.PLAYER_OBSIDIAN, Logic.nextPlayerStyle(Logic.PLAYER_MIDNIGHT));
+        assertEquals(Logic.PLAYER_AURORA, Logic.nextPlayerStyle(Logic.PLAYER_OBSIDIAN));
+        assertEquals(Logic.PLAYER_GLASS, Logic.nextPlayerStyle(Logic.PLAYER_AURORA));
         assertEquals(5000, Logic.PLAYER_HIDE_MS);
         assertEquals("0:00", Logic.fmtTime(0));
         assertEquals("1:24", Logic.fmtTime(84000));
@@ -670,6 +670,14 @@ public class LogicTest {
         for (int i = 0; i < 20 && !g.released; i++) g.tick(80, true, false);
         assertTrue(g.released);
         assertEquals(1f, g.sweep(), 0f);
+    }
+    @Test public void logoLoadingReadyEndsFirstSweep() {
+        Logic.LogoLoading g = new Logic.LogoLoading();
+        g.tick(199, true, false);
+        assertFalse(g.released);
+        g.tick(1, true, false);
+        assertTrue(g.released);
+        assertEquals(1, g.sweeps);
     }
     @org.junit.Test public void logoLoadingTimeoutCannotHang() {
         Logic.LogoLoading g = new Logic.LogoLoading();

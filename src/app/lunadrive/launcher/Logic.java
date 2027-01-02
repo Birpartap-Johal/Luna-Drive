@@ -675,7 +675,7 @@ final class Logic {
 
     static final long LOGO_LOAD_MAX_MS = 7200;
     static final long LOGO_LOAD_FALLBACK_MS = 4500;
-    static final long LOGO_LOAD_MIN_MS = 1000; // at least one extra shine sweep
+    static final long LOGO_LOAD_MIN_MS = 0; // finish the current sweep as soon as assets are ready
     static final long LOGO_SWEEP_MS = 900;
     static int logoAudioFrame(long phaseMs, int sampleRate) {
         return (int)(Math.floorMod(phaseMs, LOGO_SWEEP_MS) * sampleRate / 1000);
@@ -853,7 +853,7 @@ final class Logic {
                 || low.equals("unknown artist") || low.equals("<unknown>")
                 || low.equals("bluetooth") || low.equals("com.tw.bt")
                 || low.equals("no title") || low.equals("null")) return null;
-        if (isJunkIdTitle(t)) return null;
+        if (isJunkIdTitle(t) || t.matches("[0-9a-fA-F]{16,}") || t.matches("[A-Za-z0-9_-]{20,}") && t.matches(".*[A-Z].*") && t.matches(".*[a-z].*") && t.matches(".*[0-9].*")) return null;
         return t;
     }
     /** Vendor ID leaked into the title field (Johal v1.5.6:
@@ -1035,12 +1035,13 @@ final class Logic {
     static int nextIntroStyle(int cur) { return introStyle(cur) == INTRO_ORIGINAL ? INTRO_VANISH : INTRO_ORIGINAL; }
 
     // ---- Music player styles (Johal, 31 Dec 2026) ----
-    static final int PLAYER_GLASS = 0, PLAYER_WAVES = 1;
-    static final String[] PLAYER_STYLES = {"Minimal glass", "Music waves"};
-    static int playerStyle(int saved) { return saved == PLAYER_WAVES ? PLAYER_WAVES : PLAYER_GLASS; }
+    static final int PLAYER_GLASS = 0, PLAYER_MIDNIGHT = 1, PLAYER_OBSIDIAN = 2, PLAYER_AURORA = 3;
+    static final String[] PLAYER_STYLES = {"Minimal Glass", "Midnight Glass", "Obsidian", "Aurora"};
+    static int playerStyle(int saved) { return saved >= 0 && saved < PLAYER_STYLES.length ? saved : PLAYER_GLASS; }
     static int nextPlayerStyle(int cur) {
-        return playerStyle(cur) == PLAYER_WAVES ? PLAYER_GLASS : PLAYER_WAVES;
+        return (playerStyle(cur) + 1) % PLAYER_STYLES.length;
     }
+    static int openingPlayerStyle(int theme) { return theme == 0 ? PLAYER_OBSIDIAN : PLAYER_MIDNIGHT; }
     /** Controls fade after this long untouched; a tap wakes them. */
     static final long PLAYER_HIDE_MS = 5000;
 

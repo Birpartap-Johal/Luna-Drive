@@ -44,7 +44,7 @@ final class Media {
     }
 
     void stop() {
-        pressSeq++; seekSeq++; // pending route fallbacks must not fire off-screen
+        pressSeq++; cancelSeek(); // release in-flight scan before dropping callbacks
         main.removeCallbacksAndMessages(null);
         if (listening) c.getSystemService(MediaSessionManager.class).removeOnActiveSessionsChangedListener(changed);
         listening = false;
@@ -91,6 +91,7 @@ final class Media {
         if (changed && (musicActive || playing(m))) {
             metaAt.put(tok, android.os.SystemClock.elapsedRealtime());
             newest = tok;
+            if (tok.equals(artToken)) { artToken = null; artFingerprint = null; cachedArt = null; }
             if (tok.equals(cleanToken)) { cleanToken = null; cleanTitle = null; cleanArtist = null; cleanDur = -1; } // old name must not stick
             Diag.log("Media track-change poll pkg=" + m.getPackageName() + " title=" + clip(title(m)));
             onChange.run();
@@ -179,7 +180,8 @@ final class Media {
         boolean musicActive = c.getSystemService(AudioManager.class).isMusicActive();
         for (MediaController m : watched) {
             pollTrackChange(m, musicActive);
-            if (playing(m) || (musicActive && title(m) != null && metaAt.containsKey(m.getSessionToken()))) {
+            if (playing(m) || (musicActive && ((title(m) != null && metaAt.containsKey(m.getSessionToken()))
+                    || (m.getPackageName().equals(last) && m.getPackageName().contains("bt"))))) {
                 // Newest wins outright only while actually playing:
                 // a stale paused session must not beat the session
                 // really playing (mixed/wrong song name, 31 Dec).
@@ -253,7 +255,8 @@ final class Media {
         // Artist fields only, same metadata object.
         out.artist = Logic.songArtist(out.title,
                 str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)),
-                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)));
+                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)),
+                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)));
         long rawDur = d.getLong(MediaMetadata.METADATA_KEY_DURATION);
         PlaybackState ps = m.getPlaybackState();
         long pos = ps == null ? 0 : Math.max(0, ps.getPosition());
@@ -263,7 +266,7 @@ final class Media {
             Diag.log("Media bogus duration " + rawDur + "ms pos=" + pos
                     + " pkg=" + m.getPackageName() + " title=" + clip(out.title));
         }
-        if (wantArt) out.art = artOf(ctx, d); // home widget skips art decode
+        if (wantArt) out.art = artOf(ctx, m, d); // home widget skips art decode
         // Merged-field evidence: title fields disagreeing is the
         // overlap signature; log raw once per distinct pair.
         String pair = rawTitle + "|" + rawDisplay;
@@ -302,25 +305,46 @@ final class Media {
     static android.graphics.Bitmap art(Context ctx, MediaController m) {
         return m == null ? null : meta(ctx, m).art;
     }
-    private static android.graphics.Bitmap artOf(Context ctx, MediaMetadata d) {
+    private static MediaSession.Token artToken;
+    private static String artFingerprint;
+    private static android.graphics.Bitmap cachedArt;
+    private static android.graphics.Bitmap artOf(Context ctx, MediaController m, MediaMetadata d) {
         if (d == null) return null;
+        String artUri = d.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
+        String altUri = d.getString(MediaMetadata.METADATA_KEY_ART_URI);
+        String fp = titleOf(d) + "|" + d.getString(MediaMetadata.METADATA_KEY_ARTIST) + "|" +
+                d.getLong(MediaMetadata.METADATA_KEY_DURATION) + "|" + artUri + "|" + altUri;
+        boolean same = m.getSessionToken().equals(artToken) && fp.equals(artFingerprint);
+        // Avoid repeatedly decoding URI art or re-rendering static layers.
+        if (same && cachedArt != null && !cachedArt.isRecycled()) return cachedArt;
         android.graphics.Bitmap b = d.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_ART);
-        if (b == null) b = d.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-        if (b != null && (b.getWidth() < 32 || b.getHeight() < 32)) b = null; // placeholder
-        if (b == null && ctx != null) {
-            // Bluetooth/vendor sessions often send art only as a URI.
-            for (String key : new String[] {MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
-                    MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI}) {
-                String uri = d.getString(key);
+        if (b != null && (b.getWidth() < 32 || b.getHeight() < 32)) b = null;
+        if (b == null && ctx != null && !same) {
+            for (String uri : new String[]{artUri, altUri}) {
                 if (uri == null || uri.isEmpty()) continue;
-                try (java.io.InputStream in = ctx.getContentResolver().openInputStream(android.net.Uri.parse(uri))) {
-                    if (in != null) b = android.graphics.BitmapFactory.decodeStream(in);
+                try {
+                    android.net.Uri u = android.net.Uri.parse(uri);
+                    if (!"content".equals(u.getScheme()) && !"android.resource".equals(u.getScheme()) && !"file".equals(u.getScheme())) continue;
+                    android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    try (java.io.InputStream in = ctx.getContentResolver().openInputStream(u)) {
+                        if (in != null) android.graphics.BitmapFactory.decodeStream(in,null,opts);
+                    }
+                    if(opts.outWidth < 32 || opts.outHeight < 32) continue;
+                    opts.inJustDecodeBounds = false; opts.inSampleSize = Math.max(1, Math.max(opts.outWidth,opts.outHeight)/720);
+                    try (java.io.InputStream in = ctx.getContentResolver().openInputStream(u)) {
+                        if (in != null) b = android.graphics.BitmapFactory.decodeStream(in,null,opts);
+                    }
                 } catch (Exception ignored) {}
-                if (b != null && b.getWidth() >= 32) break;
-                b = null;
+                if (b != null) break;
             }
         }
+        if (b != null && Math.max(b.getWidth(),b.getHeight()) > 960) {
+            float f=960f/Math.max(b.getWidth(),b.getHeight());
+            b=android.graphics.Bitmap.createScaledBitmap(b,Math.max(1,(int)(b.getWidth()*f)),Math.max(1,(int)(b.getHeight()*f)),true);
+        }
+        artToken=m.getSessionToken(); artFingerprint=fp; cachedArt=b;
         return b;
     }
 
@@ -421,85 +445,77 @@ final class Media {
         4 system media-key FF/REW hold with repeats
         Diag records which route landed. */
     private int seekSeq;
+    private Runnable activeSeekRelease;
+    private boolean seekingNow;
+    private void cancelSeek() {
+        seekSeq++;
+        if (activeSeekRelease != null) { Runnable r=activeSeekRelease; activeSeekRelease=null; r.run(); }
+        if (seekingNow) clearAnchor();
+        seekingNow=false;
+    }
     void seekTo(MediaController m, long targetMs) {
         if (m == null) return;
-        int seq = ++seekSeq;
-        long before = position(m);
-        Diag.log("seek target=" + targetMs + " before=" + before + " raw=" + rawPosition(m)
-                + " dur=" + duration(m)
-                + " advertised=" + can(m, PlaybackState.ACTION_SEEK_TO) + " pkg=" + m.getPackageName());
-        try { m.getTransportControls().seekTo(targetMs); } catch (Throwable ignored) {}
-        noteSeek(m, targetMs); // timeline jumps now; verify below uses raw vendor evidence
-        main.postDelayed(() -> seekVerify(m, targetMs, before, 1, seq), 1200);
+        cancelSeek();
+        int seq=seekSeq;
+        long dur=duration(m);
+        if(dur<=0) return;
+        targetMs=Math.max(0,Math.min(dur,targetMs));
+        final long target=targetMs, before=rawPosition(m);
+        final String track=title(m);
+        Diag.log("seek target="+target+" before="+before+" dur="+dur+" pkg="+m.getPackageName());
+        try { m.getTransportControls().seekTo(target); } catch (Throwable ignored) {}
+        seekingNow=true; noteSeek(m,target);
+        main.postDelayed(() -> seekVerify(m,target,before,track,0,seq),1200);
     }
-    private void seekVerify(MediaController m, long target, long before, int route, int seq) {
-        if (seq != seekSeq) return;
-        long now = rawPosition(m); // vendor evidence only: display anchor is optimistic
-        boolean landed = Logic.seekLanded(before, now, target);
-        Diag.log("seek route" + route + " rawPos=" + now + " target=" + target + " landed=" + landed);
-        if (landed) { noteSeek(m, Math.max(now, target - 1000));
-            synchronized (Media.class) { anchorHoldUntil = android.os.SystemClock.elapsedRealtime() + 2000; }
-            onChange.run(); return; }
-        if (route >= 5) { clearAnchor(); onChange.run(); return; } // all routes failed: back to vendor truth
-        // Remaining distance from RAW vendor evidence: the display
-        // anchor already sits on the target, so sizing holds from
-        // it gave ~0 delta and minimum holds in the wrong scale.
-        long remaining = target - now;
-        if (now == 0 && before > 0) remaining = target - before;
-        int key = remaining >= 0 ? KeyEvent.KEYCODE_MEDIA_FAST_FORWARD : KeyEvent.KEYCODE_MEDIA_REWIND;
-        long hold = Logic.seekHoldMs(remaining);
-        if (route == 1) {
-            // Transport scan: fastForward/rewind starts scanning;
-            // play/pause-state restore stops it at the hold end.
+    private boolean sameSeek(MediaController m,String track,int seq) {
+        if(seq != seekSeq) return false;
+        MediaController active=current();
+        if(active==null || !m.getSessionToken().equals(active.getSessionToken()) ||
+                (track!=null && title(m)!=null && !track.equals(title(m)))) { cancelSeek(); return false; }
+        return true;
+    }
+    private void seekVerify(MediaController m,long target,long before,String track,int route,int seq) {
+        if(!sameSeek(m,track,seq)) return;
+        long now=rawPosition(m);
+        boolean landed=Math.abs(now-target)<4000;
+        Diag.log("seek route"+route+" rawPos="+now+" target="+target+" landed="+landed);
+        if(landed) { seekingNow=false; clearAnchor(); onChange.run(); return; }
+        if(route>=4) { seekingNow=false; clearAnchor(); onChange.run(); return; }
+        MediaMetadata md=m.getMetadata();
+        long rawDur=md==null?0:md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        if(route==0 && rawDur>=30 && rawDur<=7200 && m.getPackageName().contains("bt")) {
+            try { m.getTransportControls().seekTo(target/1000); } catch(Throwable ignored) {}
+            main.postDelayed(() -> seekVerify(m,target,before,track,1,seq),1200); return;
+        }
+        int next=route==0?2:route+1;
+        long delta=target-now;
+        int key=delta>=0?KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:KeyEvent.KEYCODE_MEDIA_REWIND;
+        long hold=Logic.seekHoldMs(delta);
+        // Separate session, vendor, and system routes; never broadcast simultaneous holds.
+        int channel=next-2;
+        holdKey(m,key,hold,channel,seq,track,() ->
+                main.postDelayed(() -> seekVerify(m,target,before,track,next,seq),800));
+    }
+    private void holdKey(MediaController m,int key,long hold,int channel,int seq,String track,Runnable after) {
+        long t0=android.os.SystemClock.uptimeMillis();
+        java.util.function.BiConsumer<Integer,Integer> send=(action,repeat)->{
             try {
-                if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) m.getTransportControls().fastForward();
-                else m.getTransportControls().rewind();
-            } catch (Throwable ignored) {}
-            main.postDelayed(() -> {
-                try { if (playingNow(c, m)) m.getTransportControls().play(); } catch (Throwable ignored) {}
-                main.postDelayed(() -> seekVerify(m, target, before, 2, seq), 800);
-            }, hold);
-        } else if (route <= 3) {
-            // Session + A2DP hold, with repeats; route 3 is a
-            // correction pass for whatever distance remains.
-            holdKey(m, key, hold, true, seq,
-                    () -> main.postDelayed(() -> seekVerify(m, target, before, route + 1, seq), 800));
-        } else {
-            holdKey(m, key, hold, false, seq,
-                    () -> main.postDelayed(() -> seekVerify(m, target, before, 5, seq), 800));
-        }
-    }
-    /** Hold FF/REW: DOWN, repeat events every 500ms (AVRCP
-        stacks that ignore a lone DOWN honour repeats), UP. */
-    private void holdKey(MediaController m, int key, long hold, boolean session, int seq, Runnable after) {
-        long t0 = android.os.SystemClock.uptimeMillis();
-        java.util.function.IntConsumer send = repeat -> {
-            KeyEvent e = new KeyEvent(t0, android.os.SystemClock.uptimeMillis(),
-                    KeyEvent.ACTION_DOWN, key, repeat);
-            if (session) {
-                m.dispatchMediaButtonEvent(e);
-                TwBt.get(c).a2dpKeyDown(key, true);
-            } else {
-                c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(e);
-            }
+                KeyEvent e=new KeyEvent(t0,android.os.SystemClock.uptimeMillis(),action,key,repeat);
+                if(channel==0) m.dispatchMediaButtonEvent(e);
+                else if(channel==1 && m.getPackageName().contains("bt")) TwBt.get(c).a2dpKeyDown(key,action==KeyEvent.ACTION_DOWN);
+                else c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(e);
+            } catch(Throwable ignored) {}
         };
-        send.accept(0);
-        int repeats = (int) (hold / 500);
-        for (int i = 1; i <= repeats; i++) {
-            int r = i;
-            main.postDelayed(() -> { if (seq == seekSeq) send.accept(r); }, i * 500L);
+        send.accept(KeyEvent.ACTION_DOWN,0);
+        Runnable release=()->send.accept(KeyEvent.ACTION_UP,0);
+        activeSeekRelease=release;
+        for(int i=1;i<hold/500;i++) {
+            final int r=i; main.postDelayed(()->{if(sameSeek(m,track,seq)) send.accept(KeyEvent.ACTION_DOWN,r);},i*500L);
         }
-        main.postDelayed(() -> {
-            KeyEvent up = new KeyEvent(t0, android.os.SystemClock.uptimeMillis(),
-                    KeyEvent.ACTION_UP, key, 0);
-            if (session) {
-                m.dispatchMediaButtonEvent(up);
-                TwBt.get(c).a2dpKeyDown(key, false);
-            } else {
-                c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(up);
-            }
-            after.run();
-        }, hold);
+        main.postDelayed(()->{
+            if(activeSeekRelease==release) { activeSeekRelease=null; release.run(); }
+            if(seq==seekSeq) after.run();
+        },hold);
     }
 
     // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----
@@ -637,6 +653,7 @@ final class Media {
 
     /** Returns false if there was nothing to control, so the caller can open an app instead. */
     boolean press(int key) {
+        cancelSeek();
         Diag.init(c);
         MediaController m = allowed ? current() : null;
         if (m == null) {
