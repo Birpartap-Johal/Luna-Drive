@@ -1816,7 +1816,7 @@ public class HomeActivity extends Activity {
         });
         setting(list, "Intro diagnostic", "Last intro counters — screenshot this if black/purple", "Open", this::openIntroDiag);
         setting(list, "SurfaceView video test",
-                "Vanish video via hardware decode — tap video to exit, result in Intro diagnostic",
+                "Vanish video via hardware decode (hotspot on first time) — tap video to exit, result in Intro diagnostic",
                 "Play", () -> startActivity(new Intent(this, SurfaceTestActivity.class)));
         // ---- Appearance: theme and the car picture ----
         section(list, Logic.SETTINGS_SECTIONS[1]);

@@ -1,25 +1,36 @@
 package app.lunadrive.launcher;
 
 import android.app.Activity;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.Color;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import android.view.View;
 import android.view.WindowManager;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /** v1.6.57 tiny SurfaceView hardware-video test (Johal, 2 Jan 2027):
     plays the Vanish disappearance MP4 fullscreen via SurfaceView +
     MediaPlayer hardware decode, tap to exit, auto-exit at end.
-    Test only — no intro path uses this. Results land in
-    Settings > Intro diagnostic (INTRO section) for a screenshot:
-    if the picture shows and rendering-start logs, hardware video
-    composites on the Topway; black/purple = it does not. */
+    Test only — no intro path uses this. The MP4 is fetched once
+    from the repo (hotspot on) and cached, keeping the APK inside
+    the updater size limit. Results land in Settings > Intro
+    diagnostic (INTRO section) for a screenshot: if the picture
+    shows and rendering-start logs, hardware video composites on
+    the Topway; black/purple = it does not. */
 public final class SurfaceTestActivity extends Activity implements SurfaceHolder.Callback {
+    private static final String VIDEO_URL =
+            "https://raw.githubusercontent.com/Birpartap-Johal/Luna-Drive/main/assets-b64/vanish_test.mp4.b64";
     private MediaPlayer player;
+    private SurfaceHolder holder;
+    private File videoFile;
     private long startWall;
     private boolean prepared, finished;
 
@@ -33,17 +44,51 @@ public final class SurfaceTestActivity extends Activity implements SurfaceHolder
         setContentView(view);
         startWall = SystemClock.elapsedRealtime();
         Diag.log("SurfaceTest start");
+        new Thread(this::fetchVideo, "surface-test-fetch").start();
     }
 
-    @Override public void surfaceCreated(SurfaceHolder holder) {
-        Diag.log("SurfaceTest surfaceCreated " + holder.getSurfaceFrame().width()
-                + "x" + holder.getSurfaceFrame().height()
+    private void fetchVideo() {
+        try {
+            File f = new File(getCacheDir(), "vanish_test.mp4");
+            if (!f.exists() || f.length() < 10000) {
+                Diag.log("SurfaceTest downloading video (hotspot on)");
+                HttpURLConnection c = (HttpURLConnection) new URL(VIDEO_URL).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                byte[] mp4 = Base64.decode(out.toByteArray(), Base64.DEFAULT);
+                try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(mp4); }
+                Diag.log("SurfaceTest video downloaded " + mp4.length + " bytes at "
+                        + (SystemClock.elapsedRealtime() - startWall) + "ms");
+            } else {
+                Diag.log("SurfaceTest video cached " + f.length() + " bytes");
+            }
+            videoFile = f;
+            runOnUiThread(this::maybePlay);
+        } catch (Throwable e) {
+            Diag.log("SurfaceTest download failed (hotspot?): " + e);
+            runOnUiThread(() -> finishTest("download-failed"));
+        }
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder h) {
+        holder = h;
+        Diag.log("SurfaceTest surfaceCreated " + h.getSurfaceFrame().width()
+                + "x" + h.getSurfaceFrame().height()
                 + " at " + (SystemClock.elapsedRealtime() - startWall) + "ms");
+        maybePlay();
+    }
+
+    private void maybePlay() {
+        if (finished || holder == null || videoFile == null || player != null) return;
         try {
             player = new MediaPlayer();
-            AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.vanish_test);
-            player.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            afd.close();
+            player.setDataSource(videoFile.getAbsolutePath());
             player.setSurface(holder.getSurface());
             player.setOnPreparedListener(mp -> {
                 prepared = true;
@@ -71,11 +116,11 @@ public final class SurfaceTestActivity extends Activity implements SurfaceHolder
         }
     }
 
-    @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-        Diag.log("SurfaceTest surfaceChanged " + w + "x" + h);
+    @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {
+        Diag.log("SurfaceTest surfaceChanged " + w + "x" + ht);
     }
 
-    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+    @Override public void surfaceDestroyed(SurfaceHolder h) {
         Diag.log("SurfaceTest surfaceDestroyed prepared=" + prepared);
         release();
     }
