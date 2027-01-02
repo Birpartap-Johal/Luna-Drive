@@ -318,6 +318,8 @@ final class WelcomeAnim extends FrameLayout {
     }
     private VanishVideo textureVideo;
     private boolean textureCompleted;
+    private volatile Bitmap textureEndFrame;
+    private final RectF textureEndDst = new RectF();
     private String textureResult = "not-used";
     private long textureFallbackHold = -1;
     void attachTexture(FrameLayout parent) {
@@ -330,6 +332,20 @@ final class WelcomeAnim extends FrameLayout {
         textureVideo = new VanishVideo(parent);
         decodeStartWall = SystemClock.elapsedRealtime();
         textureResult = "preparing";
+        // Decode the single matching end still while the logo is on.
+        // No bitmap decoding is required for the moving native video.
+        Thread endLoader = new Thread(this::loadTextureEndFrame, "vanish-end-frame");
+        endLoader.setPriority(Thread.NORM_PRIORITY - 1);
+        endLoader.start();
+    }
+    private void loadTextureEndFrame() {
+        if (finished || textureEndFrame != null) return;
+        try {
+            Bitmap b = BitmapFactory.decodeResource(getResources(), R.drawable.vanish_video_end);
+            synchronized (this) {
+                if (!finished && textureEndFrame == null) textureEndFrame = b;
+            }
+        } catch (Throwable e) { Diag.log("VanishTexture end-frame load failed: " + e); }
     }
     private void textureFallback(String reason) {
         if (textureVideo == null) return;
@@ -374,6 +390,9 @@ final class WelcomeAnim extends FrameLayout {
         if (v.completed || pos >= v.duration - 20) {
             textureResult = "complete (" + v.updates + " updates, max gap " + v.maxGap + "ms)";
             textureCompleted = true;
+            // In the unlikely event the preload has not finished, never
+            // substitute the differently cropped legacy background.
+            if (textureEndFrame == null) loadTextureEndFrame();
             v.close();
             textureVideo = null;
             clock.setTime(VANISH_BG_OUT_START);
@@ -835,7 +854,7 @@ final class WelcomeAnim extends FrameLayout {
             for (Bitmap f : shineFrames) if (f != null) f.recycle();
             shineFrames = null;
         }
-        synchronized (this) { appearFrames = null; }
+        synchronized (this) { appearFrames = null; textureEndFrame = null; }
         Choreographer.getInstance().removeFrameCallback(frameCb);
         super.onDetachedFromWindow();
     }
@@ -881,7 +900,7 @@ final class WelcomeAnim extends FrameLayout {
                 + "," + phaseAt[2] + "," + phaseAt[3]
                 + " trace[" + Welcome.drainTrace() + "]");
         seqFrames.clear();
-        synchronized (this) { appearFrames = null; }
+        synchronized (this) { appearFrames = null; textureEndFrame = null; }
         if (done != null) done.run();
     }
 
@@ -1166,9 +1185,16 @@ final class WelcomeAnim extends FrameLayout {
         if (t < VIDEO_START || t >= outEnd) return false;
         if (textureVideo != null) return true; // real video lives above this canvas
         if (textureCompleted) {
-            if (plateBmp != null && !plateBmp.isRecycled()) {
+            // Last decoded frame of the exact bundled MP4. Use the same
+            // centre-crop transform as TextureView, not the old 16:9 plate.
+            Bitmap end = textureEndFrame;
+            if (end != null && !end.isRecycled()) {
+                int ew = end.getWidth(), eh = end.getHeight();
+                float scale = Logic.videoCoverScale(W, H, ew, eh);
+                textureEndDst.set((W - ew * scale) / 2f, (H - eh * scale) / 2f,
+                        (W + ew * scale) / 2f, (H + eh * scale) / 2f);
                 bmpPaint.setAlpha(Math.round(255 * (1 - ease(seg(t, outStart, outEnd)))));
-                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                c.drawBitmap(end, null, textureEndDst, bmpPaint);
                 bmpPaint.setAlpha(255);
             }
             return true;

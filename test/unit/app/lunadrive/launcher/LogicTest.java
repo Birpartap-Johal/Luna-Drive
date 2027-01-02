@@ -697,4 +697,10 @@ public class LogicTest {
         assertTrue(Logic.introNeedsLightDecode(1560, 12, 24, 9000, 16));
         assertFalse(Logic.introNeedsLightDecode(1080, 12, 24, 9000, 36));
     }
+    @org.junit.Test public void videoCoverGeometry() {
+        assertEquals(1f, Logic.videoCoverScale(1280, 800, 1280, 800), .0001f);
+        assertEquals(1.6f, Logic.videoCoverScale(1280, 800, 800, 500), .0001f);
+        assertEquals(1.5f, Logic.videoCoverScale(1920, 1080, 1280, 800), .0001f);
+        assertEquals(1.25f, Logic.videoCoverScale(800, 1000, 1280, 800), .0001f);
+    }
 }

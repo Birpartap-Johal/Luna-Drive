@@ -25,7 +25,8 @@ base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
 base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4
 base64 -d assets-b64/vanish_end.jpg.b64 > res/drawable-nodpi/vanish_end.jpg
-base64 -d assets-b64/vanish_test.mp4.b64 > res/raw/vanish_video.mp4
+base64 -d assets-b64/vanish_video_hq.mp4.b64 > res/raw/vanish_video.mp4
+base64 -d assets-b64/vanish_video_end.webp.b64 > res/drawable-nodpi/vanish_video_end.webp
 rm -rf assets/intro_current
 for a in vanish_appear intro_vanish; do
   rm -rf "assets/$a"; mkdir -p "assets/$a"

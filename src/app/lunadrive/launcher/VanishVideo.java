@@ -78,7 +78,7 @@ final class VanishVideo implements TextureView.SurfaceTextureListener {
     private void crop() {
         int w = view.getWidth(), h = view.getHeight();
         if (w <= 0 || h <= 0 || videoW <= 0 || videoH <= 0) return;
-        float scale = Math.max(w / (float) videoW, h / (float) videoH);
+        float scale = Logic.videoCoverScale(w, h, videoW, videoH);
         Matrix matrix = new Matrix();
         matrix.setScale(videoW * scale / w, videoH * scale / h, w / 2f, h / 2f);
         view.setTransform(matrix);

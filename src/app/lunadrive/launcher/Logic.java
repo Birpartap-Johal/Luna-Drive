@@ -1016,6 +1016,11 @@ final class Logic {
     // ---- Intro styles (Johal, 31 Dec 2026) ----
     static final int INTRO_CURRENT = 0, INTRO_ORIGINAL = 1, INTRO_VANISH = 2;
     static final String[] INTRO_STYLES = {"Vanish", "Original", "Vanish"};
+    // Shared centre-crop geometry: native video and its last still must
+    // have identical framing, even when the display's aspect changes.
+    static float videoCoverScale(int viewW, int viewH, int videoW, int videoH) {
+        return Math.max(viewW / (float) videoW, viewH / (float) videoH);
+    }
     static int introStyle(int saved) { return saved == INTRO_ORIGINAL ? INTRO_ORIGINAL : INTRO_VANISH; }
     static int nextIntroStyle(int cur) { return introStyle(cur) == INTRO_ORIGINAL ? INTRO_VANISH : INTRO_ORIGINAL; }
 
