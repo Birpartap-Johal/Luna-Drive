@@ -566,6 +566,7 @@ public class HomeActivity extends Activity {
         welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         welcomeAnim.bringToFront();
+        welcomeAnim.attachTexture(frame);
         if (root != null) root.setVisibility(View.INVISIBLE); // light: no dashboard raster under intro until glide
         frame.setBackgroundColor(Color.BLACK);
         // Root is hidden and the parent is black: a second cover layer is
@@ -1769,7 +1770,7 @@ public class HomeActivity extends Activity {
         // Preview row added v1.6.24 at Johal's request) ----
         section(list, Logic.SETTINGS_SECTIONS[0]);
         int introStyle = Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT));
-        setting(list, "Intro style", "Current · Original OG · Vanish video", Logic.INTRO_STYLES[introStyle], () -> {
+        setting(list, "Intro style", "Original OG · Vanish video", Logic.INTRO_STYLES[introStyle], () -> {
             Store.prefs(this).edit().putInt("intro style", Logic.nextIntroStyle(introStyle)).apply();
             openSettings();
         });
@@ -1788,13 +1789,13 @@ public class HomeActivity extends Activity {
         setting(list, "TextureView video test",
                 "Experimental Vanish video — hotspot on first run, tap to exit",
                 "Play", () -> startActivity(new Intent(this, TextureTestActivity.class)));
-        setting(list, "Crystal-clear intro frames",
-                IntroPack.ready(this, Logic.INTRO_CURRENT) && IntroPack.ready(this, Logic.INTRO_VANISH)
-                        ? "HQ frames on this display (1280\u00d7800) \u2014 Current + Vanish"
-                        : "Tap to download HQ frames (hotspot on), then preview",
+        setting(list, "Vanish fallback frames",
+                IntroPack.ready(this, Logic.INTRO_VANISH)
+                        ? "HQ backup frames (1280\u00d7800) if video decoder fails"
+                        : "Optional HQ backup frames (hotspot on)",
                 IntroPack.statusLabel(this), () -> {
             IntroPack.ensureAsync(getApplicationContext());
-            say(IntroPack.ready(this, Logic.INTRO_CURRENT) && IntroPack.ready(this, Logic.INTRO_VANISH)
+            say(IntroPack.ready(this, Logic.INTRO_VANISH)
                     ? "Crystal-clear frames already downloaded"
                     : "Downloading crystal-clear frames \u2014 keep hotspot on");
             main.postDelayed(() -> { if (sheet != null && "Settings".equals(sheetName)) openSettings(); }, 4000);

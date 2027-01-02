@@ -482,7 +482,11 @@ public class LogicTest {
         assertEquals(22000, Logic.AUDIO_MAX_MS);
         assertEquals(14000, Logic.INTRO_DONE_MS);
         // Music stays 4s after settled, per style (1 Jan 2027).
-        assertEquals(14200, Logic.musicFadeAtMs(Logic.INTRO_CURRENT));
+        assertEquals(16700, Logic.musicFadeAtMs(Logic.INTRO_CURRENT));
+        assertEquals(Logic.INTRO_VANISH, Logic.introStyle(Logic.INTRO_CURRENT));
+        assertEquals(Logic.INTRO_VANISH, Logic.introStyle(-1));
+        assertEquals(Logic.INTRO_ORIGINAL, Logic.nextIntroStyle(Logic.INTRO_VANISH));
+        assertEquals(Logic.INTRO_VANISH, Logic.nextIntroStyle(Logic.INTRO_ORIGINAL));
         assertEquals(8450, Logic.musicFadeAtMs(Logic.INTRO_ORIGINAL));
         assertEquals(16700, Logic.musicFadeAtMs(Logic.INTRO_VANISH));
         // One wake: delayed vendor notifications, process restarts, and

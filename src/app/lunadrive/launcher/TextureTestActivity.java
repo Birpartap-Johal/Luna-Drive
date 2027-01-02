@@ -152,7 +152,7 @@ public final class TextureTestActivity extends Activity implements TextureView.S
                 prepared = true;
                 int w = p.getVideoWidth(), h = p.getVideoHeight();
                 if (w > 0 && h > 0 && root.getWidth() > 0 && root.getHeight() > 0) {
-                    float scale = Math.min(root.getWidth() / (float) w, root.getHeight() / (float) h);
+                    float scale = Math.max(root.getWidth() / (float) w, root.getHeight() / (float) h);
                     texture.setLayoutParams(new FrameLayout.LayoutParams(
                             Math.round(w * scale), Math.round(h * scale), Gravity.CENTER));
                 }

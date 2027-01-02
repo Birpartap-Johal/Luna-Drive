@@ -58,18 +58,14 @@ final class IntroPack {
     static synchronized void prepareFastAsync(Context any) {
         if (preparingFast || fetching) return;
         Context c = any.getApplicationContext();
-        int preferred = Logic.introStyle(Store.prefs(c).getInt("intro style", Logic.INTRO_CURRENT));
-        int first = preferred == Logic.INTRO_VANISH ? Logic.INTRO_VANISH : Logic.INTRO_CURRENT;
-        int second = first == Logic.INTRO_VANISH ? Logic.INTRO_CURRENT : Logic.INTRO_VANISH;
-        if ((!ready(c, first) || fastReady(c, first)) &&
-                (!ready(c, second) || fastReady(c, second))) return;
+        int first = Logic.INTRO_VANISH;
+        if (!ready(c, first) || fastReady(c, first)) return;
         preparingFast = true;
         Thread worker = new Thread(() -> {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
                 SystemClock.sleep(2000);
                 prepareFast(c, first);
-                prepareFast(c, second);
             } catch (Throwable e) {
                 Diag.log("Intro fast cache failed, original kept: " + e);
             } finally {
@@ -149,11 +145,10 @@ final class IntroPack {
         pack silently meant bundled quality, Vanish looking worse
         because its pack is larger and landed later. */
     static String statusLabel(Context c) {
-        boolean cur = ready(c, Logic.INTRO_CURRENT), van = ready(c, Logic.INTRO_VANISH);
-        if (cur && van) return fastReady(c, Logic.INTRO_CURRENT) && fastReady(c, Logic.INTRO_VANISH)
+        boolean van = ready(c, Logic.INTRO_VANISH);
+        if (van) return fastReady(c, Logic.INTRO_VANISH)
                 ? "Ready (optimized)" : preparingFast ? "Optimizing..." : "Ready";
         if (fetching) return "Downloading\u2026";
-        if (cur || van) return "Half \u2014 tap";
         return "Download";
     }
 
@@ -162,11 +157,10 @@ final class IntroPack {
     static void ensureAsync(Context any) {
         Context c = any.getApplicationContext();
         if (fetching) return;
-        if (ready(c, Logic.INTRO_CURRENT) && ready(c, Logic.INTRO_VANISH)) return;
+        if (ready(c, Logic.INTRO_VANISH)) return;
         fetching = true;
         new Thread(() -> {
             try {
-                fetch(c, Logic.INTRO_CURRENT);
                 fetch(c, Logic.INTRO_VANISH);
             } finally { fetching = false; prepareFastAsync(c); }
         }, "intro-pack").start();

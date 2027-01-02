@@ -518,6 +518,7 @@ final class Logic {
             wake decode catches up; lastFrame already updated
             by frame(), so release never jumps. */
         void holdAt(long maxT) { if (t > maxT) t = maxT; }
+        void setTime(long timeMs) { t = Math.max(0, timeMs); }
     }
 
     /** Shine strength at a pixel: the band only ever shines where
@@ -1014,9 +1015,9 @@ final class Logic {
 
     // ---- Intro styles (Johal, 31 Dec 2026) ----
     static final int INTRO_CURRENT = 0, INTRO_ORIGINAL = 1, INTRO_VANISH = 2;
-    static final String[] INTRO_STYLES = {"Current", "Original", "Vanish"};
-    static int introStyle(int saved) { return saved >= 0 && saved < INTRO_STYLES.length ? saved : INTRO_CURRENT; }
-    static int nextIntroStyle(int cur) { return (introStyle(cur) + 1) % INTRO_STYLES.length; }
+    static final String[] INTRO_STYLES = {"Vanish", "Original", "Vanish"};
+    static int introStyle(int saved) { return saved == INTRO_ORIGINAL ? INTRO_ORIGINAL : INTRO_VANISH; }
+    static int nextIntroStyle(int cur) { return introStyle(cur) == INTRO_ORIGINAL ? INTRO_VANISH : INTRO_ORIGINAL; }
 
     // ---- Music player styles (Johal, 31 Dec 2026) ----
     static final int PLAYER_GLASS = 0, PLAYER_WAVES = 1;

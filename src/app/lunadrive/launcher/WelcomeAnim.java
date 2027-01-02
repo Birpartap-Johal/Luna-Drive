@@ -258,7 +258,9 @@ final class WelcomeAnim extends FrameLayout {
         // 33ms wall-clock poll (at 60Hz that quantizes to 33/50ms).
         // The software layer need not redraw an unchanged full-screen image.
         boolean needsDraw = !steadyVideo;
-        if (steadyVideo) {
+        if (steadyVideo && this.textureVideo != null) {
+            needsDraw = now - lastInvalidateWall >= 80; // native layer animates independently
+        } else if (steadyVideo) {
             int target = seqIdxAt(t + Math.max(0, now - lastDrawWall));
             if (target != requestedVideoIndex || now - lastInvalidateWall >= 65) {
                 requestedVideoIndex = target;
@@ -312,9 +314,75 @@ final class WelcomeAnim extends FrameLayout {
         setBackgroundColor(0xFF000000);
         Welcome.introBusyUntil = SystemClock.elapsedRealtime() + durT() + Logic.LOGO_LOAD_MAX_MS + 5000; // bounded loading + playback
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-        if (style == Logic.INTRO_CURRENT || style == Logic.INTRO_VANISH) {
-            setupFrames(); // decode frames + prepare audio during the S logo
+        if (this.style == Logic.INTRO_VANISH) seqStop = true; // native video prepares after attachment
+    }
+    private VanishVideo textureVideo;
+    private boolean textureCompleted;
+    private String textureResult = "not-used";
+    private long textureFallbackHold = -1;
+    void attachTexture(FrameLayout parent) {
+        if (style != Logic.INTRO_VANISH || textureVideo != null || finished) return;
+        if (!parent.isHardwareAccelerated()) {
+            textureResult = "no-hardware-window";
+            setupFrames();
+            return;
         }
+        textureVideo = new VanishVideo(parent);
+        decodeStartWall = SystemClock.elapsedRealtime();
+        textureResult = "preparing";
+    }
+    private void textureFallback(String reason) {
+        if (textureVideo == null) return;
+        textureVideo.fail(reason);
+        textureResult = "fallback: " + reason;
+        textureVideo = null;
+        seqDeadlineBase = Math.max(effT, VIDEO_START);
+        setupFrames();
+        if (logoHoldReleased) textureFallbackHold = SystemClock.elapsedRealtime();
+    }
+    /** Drive car and handoff events from native media time, not canvas stalls. */
+    private long textureTime(long t, long wall) {
+        if (textureVideo == null) {
+            if (textureFallbackHold >= 0) {
+                if (seqFrames.latest(seqIdxAt(effT)) == null && wall - textureFallbackHold < 1800) {
+                    clock.setTime(effT);
+                    return effT;
+                }
+                textureFallbackHold = -1;
+                seqDeadlineBase = Math.max(effT, VIDEO_START);
+            }
+            return t;
+        }
+        VanishVideo v = textureVideo;
+        if (v.failed) { textureFallback(v.failure); clock.setTime(effT); return effT; }
+        if (t < VIDEO_START && !v.started) return t;
+        v.start();
+        if (!v.started || v.updates == 0) {
+            if (v.failed || (v.started && wall - v.startedAt >= 2200))
+                textureFallback(v.failed ? v.failure : "no texture frames");
+            clock.setTime(VIDEO_START);
+            return VIDEO_START;
+        }
+        int pos = v.position();
+        if (v.failed || (!v.completed && wall - v.lastUpdate > 2200)) {
+            textureFallback(v.failed ? v.failure : "video stalled");
+            clock.setTime(effT);
+            return effT;
+        }
+        startPicture();
+        textureResult = "playing (TextureView)";
+        if (v.completed || pos >= v.duration - 20) {
+            textureResult = "complete (" + v.updates + " updates, max gap " + v.maxGap + "ms)";
+            textureCompleted = true;
+            v.close();
+            textureVideo = null;
+            clock.setTime(VANISH_BG_OUT_START);
+            return VANISH_BG_OUT_START;
+        }
+        v.view.setAlpha(Math.max(.01f, ease(seg(pos, 0, 250))));
+        long mediaT = Math.max(effT, VIDEO_START + Math.min(VANISH_VIDEO_DUR - 1, pos));
+        clock.setTime(mediaT);
+        return mediaT;
     }
     private boolean appearDecodeStarted;
     private void startAppearDecode() {
@@ -420,7 +488,13 @@ final class WelcomeAnim extends FrameLayout {
     private long logoHoldGate(long t, long wall) {
         if (logoHoldReleased || style == Logic.INTRO_ORIGINAL) return t;
         if (t < LOGO_OUT_START) return t;
-        int ready = contiguousReady();
+        if (textureVideo != null && (textureVideo.failed ||
+                (logoHoldStartWall >= 0 && wall - logoHoldStartWall >= Logic.LOGO_LOAD_FALLBACK_MS
+                        && !textureVideo.prepared))) {
+            textureFallback(textureVideo.failed ? textureVideo.failure : "prepare timeout");
+        }
+        boolean nativeVideo = textureVideo != null;
+        int ready = nativeVideo && textureVideo.prepared ? Logic.introBufferTarget(seqRing) : contiguousReady();
         int target = Logic.introBufferTarget(seqRing);
         if (logoHoldStartWall < 0) {
             logoHoldStartWall = wall;
@@ -439,17 +513,17 @@ final class WelcomeAnim extends FrameLayout {
         // Let the two video workers fill their ring first; while they
         // wait for playback, decode the whole transparent appearance.
         if (style == Logic.INTRO_VANISH && !appearDecodeStarted &&
-                (ready >= target || seqFailed || held >= 2500))
+                (nativeVideo || ready >= target || seqFailed || held >= 2500))
             startAppearDecode();
         if (held >= Logic.LOGO_LOAD_FALLBACK_MS && ready < 8 && seqHq && !seqFailed) {
             seqFallback("loading logo: too few HQ frames " + ready);
             ready = contiguousReady();
         }
         boolean appearanceReady = style != Logic.INTRO_VANISH || (appearDecodeDone && appearReadyCount == APPEAR_FRAMES);
-        boolean audioReady = seqAudioReady || seqAudioUnavailable;
+        boolean audioReady = nativeVideo ? textureVideo.prepared : seqAudioReady || seqAudioUnavailable;
         boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady;
         boolean timedOut = held >= Logic.LOGO_LOAD_MAX_MS;
-        if (timedOut && ready == 0 && !seqFailed) {
+        if (timedOut && !nativeVideo && ready == 0 && !seqFailed) {
             // Don't start a new decode generation after the deadline.
             seqFailed = true; seqStop = true; seqFrames.stop();
         }
@@ -673,6 +747,7 @@ final class WelcomeAnim extends FrameLayout {
         the animation (frame clock caps the gap), resumes after. */
     void pauseVideo() {
         paused = true;
+        if (textureVideo != null) textureVideo.pause();
         if (logoPausedAt < 0) logoPausedAt = SystemClock.elapsedRealtime();
         clock.resetGap(); // paused gap never jumps the timeline
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
@@ -683,6 +758,7 @@ final class WelcomeAnim extends FrameLayout {
     }
     void resumeVideo() {
         paused = false;
+        if (textureVideo != null) textureVideo.resume();
         if (logoPausedAt >= 0 && logoHoldStartWall >= 0 && !logoHoldReleased) {
             long now = SystemClock.elapsedRealtime();
             logoHoldStartWall += Math.max(0, now - logoPausedAt);
@@ -698,6 +774,7 @@ final class WelcomeAnim extends FrameLayout {
         }
     }
     private void releaseVideo() {
+        if (textureVideo != null) { textureVideo.close(); textureVideo = null; }
         seqStop = true; seqGen++;
         seqFrames.stop();
         MediaPlayer mp; synchronized (this) { mp = seqAudio; seqAudio = null; seqAudioReady = false; }
@@ -711,7 +788,7 @@ final class WelcomeAnim extends FrameLayout {
             // window sleep on wake): decode/audio/bitmaps must
             // come back, or the intro draws transparent/black
             // while music plays (Johal v1.6.32 wake video).
-            seqStop = false;
+            if (textureVideo == null && !textureCompleted && !"not-used".equals(textureResult)) seqStop = false;
             if (getWidth() > 0 && getHeight() > 0
                     && (groundBmp == null || chromeS == null)) {
                 try { sizeChanged(getWidth(), getHeight(), 0, 0); }
@@ -965,7 +1042,10 @@ final class WelcomeAnim extends FrameLayout {
                     ? 1000 // steady video: wall-clock like a video player; stalls skip frames, never slow-mo behind headlight audio
                     : effT < LOGO_OUT_END ? 1000 : Logic.AnimClock.MAX_FRAME_MS; // S never slow-motions
             long t = paused ? clock.time() : clock.frame(wall, cap);
-            if (!paused) t = logoHoldGate(t, wall);
+            if (!paused) {
+                t = logoHoldGate(t, wall);
+                if (style == Logic.INTRO_VANISH) t = textureTime(t, wall);
+            }
             // Keep the logo and initial video decoder ahead of appearance
             // work; launch once after the first ready pack (or plate fallback).
             if (!paused && style == Logic.INTRO_VANISH && !appearDecodeStarted
@@ -1011,7 +1091,7 @@ final class WelcomeAnim extends FrameLayout {
     String diagSummary(String reason) {
         String tags = seqFrames.tags();
         return "style=" + Logic.INTRO_STYLES[style] + " reason=" + reason
-                + "\nview=" + getWidth() + "x" + getHeight() + " canvasHw=" + diagCanvasHw
+                + "\nvideoBackend=" + textureResult + "\nview=" + getWidth() + "x" + getHeight() + " canvasHw=" + diagCanvasHw
                 + " layer=" + getLayerType() + " drawCalls=" + diagDrawCalls
                 + "\nhq=" + seqHq + " lightDecode=" + seqReduced + " fastJPEG=" + seqFast + " fps=" + seqFps + " decodeOk=" + diagDecodeOk
                 + " decodeFail=" + diagDecodeFail + " seqFailed=" + seqFailed
@@ -1043,7 +1123,7 @@ final class WelcomeAnim extends FrameLayout {
     private boolean drawFrames(Canvas c, long t, int W, int H) {
         // Inspect the current queue before considering a fallback, and
         // choose the geometry only after the format decision.
-        if (style != Logic.INTRO_ORIGINAL && !paused && !seqFailed && t >= VIDEO_START) {
+        if (textureVideo == null && !textureCompleted && textureFallbackHold < 0 && style != Logic.INTRO_ORIGINAL && !paused && !seqFailed && t >= VIDEO_START) {
             IntroFrameBuffer.Frame<Bitmap> candidate = seqFrames.latest(seqIdxAt(t));
             if (candidate == null && t >= seqDeadlineBase + 600)
                 seqFallback("no drawn frame by deadline");
@@ -1084,6 +1164,15 @@ final class WelcomeAnim extends FrameLayout {
         long outStart = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_START) : glideStartT();
         long outEnd = style == Logic.INTRO_VANISH ? vt(VANISH_BG_OUT_END) : glideStartT() + 900;
         if (t < VIDEO_START || t >= outEnd) return false;
+        if (textureVideo != null) return true; // real video lives above this canvas
+        if (textureCompleted) {
+            if (plateBmp != null && !plateBmp.isRecycled()) {
+                bmpPaint.setAlpha(Math.round(255 * (1 - ease(seg(t, outStart, outEnd)))));
+                c.drawBitmap(plateBmp, null, plateDst, bmpPaint);
+                bmpPaint.setAlpha(255);
+            }
+            return true;
+        }
         if (seqFailed) {
             // Plate fallback owns it (Current end frame / Vanish
             // empty mist); audio above still plays regardless.
