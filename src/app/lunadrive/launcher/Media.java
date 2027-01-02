@@ -44,7 +44,7 @@ final class Media {
     }
 
     void stop() {
-        pressSeq++; cancelSeek(); // release in-flight scan before dropping callbacks
+        pressSeq++; // discard pending playback-button fallback
         main.removeCallbacksAndMessages(null);
         if (listening) c.getSystemService(MediaSessionManager.class).removeOnActiveSessionsChangedListener(changed);
         listening = false;
@@ -71,9 +71,10 @@ final class Media {
     
 
     private static final class Track {
-        String titleField,displayField,choice,stale,callbackBaseFp;
-        long pos=-1,dur=-1,blockedAt,notificationAt,callbackAt;
-        boolean initialized,resetConfirmed;
+        String titleField,displayField,choice,artist,callbackBaseFp,lastNotificationTitle;
+        String timeSource="none";
+        long pos=-1,dur=-1,callbackAt,notificationAt,lastTimingLogAt,metadataAt,waitingSince;
+        boolean initialized,awaitingTitle,titleAwaitConfirmed;
         MediaMetadata callbackData;
     }
     private static final java.util.LinkedHashMap<MediaSession.Token,Track> tracks=new java.util.LinkedHashMap<>();
@@ -93,28 +94,6 @@ final class Media {
         if(t.callbackData!=null && (d==null || java.util.Objects.equals(fingerprint(d),t.callbackBaseFp))) return t.callbackData;
         return d;
     }
-    private static long reportedPosition(MediaController m,MediaMetadata d) {
-        TwBt.Clock tw=vendorClock(m);
-        if(tw!=null) return tw.pos;
-        PlaybackState ps=m.getPlaybackState();
-        if(ps==null || ps.getPosition()<0) return -1;
-        long dur=d==null?0:d.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        long p=Logic.normalizePosition(ps.getPosition(),dur);
-        long limit=Logic.credibleDuration(dur,Math.max(0,ps.getPosition()));
-        return limit>0 && p>limit+1500?-1:p;
-    }
-    private static long reportedDuration(MediaController m,MediaMetadata d) {
-        TwBt.Clock tw=vendorClock(m);
-        if (tw!=null) return tw.dur;
-        PlaybackState ps=m.getPlaybackState();
-        long raw=d==null?0:d.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        // Duration is independent of a stale or extrapolated position.
-        return Logic.credibleDuration(raw,0);
-    }
-    private static void blockOld(Track t,long now,boolean confirmed) {
-        if(t.choice!=null && t.stale==null) { t.stale=t.choice; t.blockedAt=now; t.resetConfirmed=confirmed; }
-        if(confirmed && t.stale!=null) t.resetConfirmed=true;
-    }
     private static String fingerprint(MediaMetadata d) {
         if(d==null) return null;
         return str(d.getText(MediaMetadata.METADATA_KEY_TITLE))+"|"+
@@ -122,48 +101,88 @@ final class Media {
                 str(d.getText(MediaMetadata.METADATA_KEY_MEDIA_ID))+"|"+
                 d.getLong(MediaMetadata.METADATA_KEY_DURATION);
     }
-    /** Poll both title fields and trusted position independently; never carry a
-        previous title over a detected track boundary. */
+    /** Read the stock firmware's actual reported clock if available; do not
+        fabricate a running clock from AudioManager.isMusicActive(). */
+    private static void updateTiming(MediaController m,Track t,MediaMetadata d,long now,boolean titleChanged) {
+        PlaybackState ps=m.getPlaybackState();
+        long rawDuration=d==null?0:d.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        long rawPosition=ps==null?-1:ps.getPosition();
+        long sessionDur=topway(m)?Logic.sessionDuration(rawDuration):
+                rawDuration>0 && rawDuration<=12L*60*60*1000?rawDuration:-1;
+        long sessionPos=topway(m)?Logic.sessionReportedPosition(rawPosition,rawDuration):
+                rawPosition>=0 && sessionDur>0 && rawPosition<=sessionDur+1500?Math.min(rawPosition,sessionDur):-1;
+        TwBt.Clock tw=vendorClock(m);
+        long oldPos=t.pos,oldDur=t.dur;
+        String previousSource=t.timeSource;
+        if(titleChanged) {
+            t.metadataAt=now;t.pos=-1;t.dur=-1;t.timeSource="none";
+        }
+        // New title may arrive before the old firmware progress packet is replaced.
+        boolean coherentTw=tw!=null && (t.metadataAt==0 || tw.at>=t.metadataAt-1200 ||
+                (tw.pos<8000 && (sessionDur<0 || Math.abs(tw.dur-sessionDur)<2500)));
+        if(coherentTw) {
+            t.pos=tw.pos;t.dur=tw.dur;t.timeSource="TW71";
+        } else if(!titleChanged && "TW71".equals(previousSource)) {
+            // A temporary missing firmware packet must not switch units or jump to an unrelated clock.
+            t.timeSource="TW71"; // keep last verified reading until a new sample
+        } else if(sessionPos>=0 && sessionDur>0 && (!titleChanged || sessionPos<8000)) {
+            // Standard Android apps report position AND update timestamp; Topway can freeze its
+            // session at an old value, so never extrapolate on that firmware.
+            long age=ps==null?-1:now-ps.getLastPositionUpdateTime();
+            t.pos=topway(m)?sessionPos:Logic.verifiedSessionPosition(sessionPos,sessionDur,age,
+                    ps==null?0:ps.getPlaybackSpeed(),ps!=null&&ps.getState()==PlaybackState.STATE_PLAYING);
+            t.dur=sessionDur;t.timeSource="session";
+        } else if(titleChanged) {
+            t.dur=sessionDur>0?sessionDur:-1;
+        }
+        if(!titleChanged && topway(m) && "TW71".equals(t.timeSource) && "TW71".equals(previousSource)
+                && oldPos>=0 && t.pos>=0 && Logic.positionReset(oldPos,t.pos)
+                && oldDur>0 && t.dur>0 && (t.awaitingTitle || Math.abs(oldDur-t.dur)>2500)) {
+            // Timing shows a different-length track, but no title yet. Keep the previous
+            // reported title labelled as awaiting an update; never erase the name on a seek.
+            t.awaitingTitle=true;t.titleAwaitConfirmed=true;t.waitingSince=now;
+        }
+        if(titleChanged || !previousSource.equals(t.timeSource) || (topway(m)||playing(m)) && now-t.lastTimingLogAt>=6000) {
+            t.lastTimingLogAt=now;
+            Diag.log("Timing pkg="+m.getPackageName()+" source="+t.timeSource+" shown="+t.pos+"/"+t.dur+
+                    " sessionRaw="+rawPosition+"/"+rawDuration+" TW="+(tw==null?"none":tw.pos+"/"+tw.dur+" age="+(now-tw.at)));
+        }
+    }
+    /** Only genuine metadata changes replace a valid name; clock jumps never
+        blank the title. The matching notification is secondary metadata. */
     private void pollTrackChange(MediaController m,boolean musicActive) {
         MediaMetadata d=metadata(m);
         Track t=track(m);
-        long now=android.os.SystemClock.elapsedRealtime(), pos=reportedPosition(m,d),dur=reportedDuration(m,d);
+        long now=android.os.SystemClock.elapsedRealtime();
         String raw=d==null?null:str(d.getText(MediaMetadata.METADATA_KEY_TITLE));
         String display=d==null?null:str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
-        String candidate=t.initialized?Logic.freshTitle(t.titleField,t.displayField,t.choice,raw,display):Logic.songTitle(display,raw,null,null);
-        String fp=fingerprint(d);
-        String previousFp=fingerprints.put(m.getSessionToken(),fp);
-        boolean reset=t.pos>=0 && pos>=0 && !seekingNow && (Logic.positionReset(t.pos,pos) || (t.stale!=null && pos<5000 && t.pos-pos>2500));
-        boolean durationChanged=t.dur>0 && dur>0 && Math.abs(t.dur-dur)>2500;
-        if((reset || durationChanged) && t.initialized && topway(m)) {
-            if(java.util.Objects.equals(candidate,t.choice)) blockOld(t,now,true);
-            clearAnchor();
-            TwBt.get(c).refreshMusicInfo();
-        }
+        boolean fieldsChanged=!java.util.Objects.equals(raw,t.titleField)||!java.util.Objects.equals(display,t.displayField);
+        String candidate=!t.initialized?Logic.songTitle(display,raw,null,null):
+                fieldsChanged?Logic.freshTitle(t.titleField,t.displayField,t.choice,raw,display):t.choice;
         MediaAccess.Song n=MediaAccess.song(m.getSessionToken(),m.getPackageName());
-        // Prefer a fresh, matching media notification when the session fields have not advanced.
-        boolean freshNotification=n!=null && n.at>t.notificationAt;
-        if(freshNotification) {
-            t.notificationAt=n.at;
-            if((candidate==null || java.util.Objects.equals(candidate,t.choice) || t.stale!=null)
-                    && (!java.util.Objects.equals(n.title,t.stale))
-                    && (t.stale==null || n.at>=t.blockedAt)) candidate=n.title;
-        } else if(n!=null && t.choice!=null && t.choice.equals(n.title)
-                && java.util.Objects.equals(raw,t.titleField) && java.util.Objects.equals(display,t.displayField)) candidate=t.choice;
-        if(t.stale!=null && candidate!=null && !t.stale.equalsIgnoreCase(candidate)) {
-            t.stale=null; t.resetConfirmed=false;
-        } else if(t.stale!=null && !t.resetConfirmed && now-t.blockedAt>8000) {
-            // A command with no evidence of a new track may have been ignored.
-            t.stale=null;
+        if(n!=null && n.at>t.notificationAt) {
+            boolean nChanged=!java.util.Objects.equals(n.title,t.lastNotificationTitle);
+            t.notificationAt=n.at;t.lastNotificationTitle=n.title;
+            if(candidate==null || (nChanged && (!fieldsChanged || java.util.Objects.equals(candidate,t.choice)))) candidate=n.title;
         }
-        boolean changed=Logic.trackChanged(previousFp,fp) || reset || durationChanged || !java.util.Objects.equals(candidate,t.choice);
-        t.titleField=raw; t.displayField=display; t.choice=candidate; t.initialized=true;
-        if(pos>=0) t.pos=pos;
-        if(dur>0) t.dur=dur;
-        if(changed && (musicActive || playing(m))) {
-            metaAt.put(m.getSessionToken(),now); newest=m.getSessionToken();
-            if(m.getSessionToken().equals(artToken)) { artToken=null;artFingerprint=null;cachedArt=null; }
-            Diag.log("Media track update pkg="+m.getPackageName()+" reset="+reset+" duration="+dur+" pos="+pos+" title="+clip(t.stale==null?t.choice:null));
+        candidate=Logic.keepReportedTitle(t.choice,candidate);
+        boolean titleChanged=t.initialized && !java.util.Objects.equals(candidate,t.choice) && candidate!=null;
+        String fp=fingerprint(d),oldFp=fingerprints.put(m.getSessionToken(),fp);
+        boolean changed=titleChanged || Logic.trackChanged(oldFp,fp);
+        if(titleChanged){t.awaitingTitle=false;t.titleAwaitConfirmed=false;t.artist=null;}
+        t.titleField=raw;t.displayField=display;t.choice=candidate;t.initialized=true;
+        if(d!=null && candidate!=null && (candidate.equals(Logic.cleanSongText(raw)) || candidate.equals(Logic.cleanSongText(display)))) {
+            String artist=Logic.songArtist(candidate,str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)),
+                    str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)),str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)));
+            if(artist!=null)t.artist=artist;
+        }
+        if(n!=null && candidate!=null && candidate.equals(n.title) && n.artist!=null)t.artist=n.artist;
+        updateTiming(m,t,d,now,titleChanged);
+        if(t.awaitingTitle && !t.titleAwaitConfirmed && now-t.waitingSince>15000)t.awaitingTitle=false;
+        if(changed && (musicActive||playing(m))) {
+            metaAt.put(m.getSessionToken(),now);newest=m.getSessionToken();
+            if(m.getSessionToken().equals(artToken)){artToken=null;artFingerprint=null;cachedArt=null;}
+            Diag.log("Media track update pkg="+m.getPackageName()+" title="+clip(t.choice)+" artist="+clip(t.artist)+" titleField="+clip(raw)+" displayField="+clip(display));
             onChange.run();
         }
     }
@@ -223,11 +242,14 @@ final class Media {
     // PAUSED forever while the song audibly plays (Johal v1.5.2:
     // bars only moved in "play mode", button showed paused).
     private static long lastPosSample = -1, lastPosAt;
+    private static MediaSession.Token lastPosToken;
     private static boolean posAdvancing;
     static boolean positionAdvancing(MediaController m) {
         if (m == null) return false;
         long now = android.os.SystemClock.elapsedRealtime();
         long pos = position(m);
+        if(pos<0)return false;
+        if(!m.getSessionToken().equals(lastPosToken)){lastPosToken=m.getSessionToken();lastPosSample=pos;lastPosAt=now;posAdvancing=false;return false;}
         if (lastPosSample >= 0 && now - lastPosAt >= 450) {
             long d = pos - lastPosSample;
             posAdvancing = d > 200 && d < (now - lastPosAt) * 2 + 1500;
@@ -294,7 +316,7 @@ final class Media {
 
     static String title(MediaController m) {
         Track t=track(m);
-        if(t.initialized) return t.stale!=null?null:t.choice;
+        if(t.initialized) return t.choice;
         MediaMetadata d=metadata(m);
         return d==null?null:titleOf(d);
     }
@@ -311,48 +333,23 @@ final class Media {
         mid-refresh can never mix the old song's fields with the
         new song's. Callers must use this, not separate reads. */
     static final class Meta {
-        String title, artist;
-        long duration;
+        String title,artist;
+        long duration=-1,position=-1;
+        boolean awaitingTitle;
         android.graphics.Bitmap art;
     }
-    static Meta meta(Context ctx, MediaController m) { return meta(ctx, m, true); }
-    static Meta meta(Context ctx, MediaController m, boolean wantArt) {
-        Meta out = new Meta();
-        if (m == null) return out;
-        MediaMetadata d=metadata(m);
-        if(d==null) { out.title=title(m); out.duration=reportedDuration(m,null); return out; }
-        String rawTitle = str(d.getText(MediaMetadata.METADATA_KEY_TITLE));
-        String rawDisplay = str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
-        out.title = title(m);
-        // Artist fields only, same metadata object.
-        out.artist = Logic.songArtist(out.title,
-                str(d.getText(MediaMetadata.METADATA_KEY_ARTIST)),
-                str(d.getText(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)),
-                str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)));
-        long rawDur=d.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        long pos=reportedPosition(m,d);
-        out.duration=reportedDuration(m,d);
+    static Meta meta(Context ctx,MediaController m){return meta(ctx,m,true);}
+    static Meta meta(Context ctx,MediaController m,boolean wantArt){
+        Meta out=new Meta();
+        if(m==null)return out;
         Track t=track(m);
-        MediaAccess.Song n=MediaAccess.song(m.getSessionToken(),m.getPackageName());
-        if(n!=null && out.title!=null && out.title.equals(n.title) && n.artist!=null) out.artist=n.artist;
-        if(t.stale!=null) { out.artist=null; out.title=null; }
-
-        if (rawDur > 0 && out.duration == 0 && rawDur != lastBogusDur) {
-            lastBogusDur = rawDur;
-            Diag.log("Media bogus duration " + rawDur + "ms pos=" + pos
-                    + " pkg=" + m.getPackageName() + " title=" + clip(out.title));
-        }
-        if (wantArt && t.stale==null && out.title!=null && out.title.equals(titleOf(d))) out.art = artOf(ctx, m, d); // home widget skips art decode
-        // Merged-field evidence: title fields disagreeing is the
-        // overlap signature; log raw once per distinct pair.
-        String pair = rawTitle + "|" + rawDisplay;
-        if (rawTitle != null && rawDisplay != null && !rawTitle.equals(rawDisplay)
-                && !pair.equals(lastTitlePair)) {
-            lastTitlePair = pair;
-            Diag.log("Media title fields differ pkg=" + m.getPackageName()
-                    + " title=" + clip(rawTitle) + " display=" + clip(rawDisplay)
-                    + " chose=" + clip(out.title));
-        }
+        MediaMetadata d=metadata(m);
+        out.title=title(m);out.artist=t.artist;out.awaitingTitle=t.awaitingTitle;
+        out.duration=t.dur;out.position=t.pos;
+        if(wantArt && d!=null && out.title!=null &&
+                (out.title.equals(Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_TITLE)))) ||
+                 out.title.equals(Logic.cleanSongText(str(d.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))))))
+            out.art=artOf(ctx,m,d);
         return out;
     }
     private static String lastTitlePair;
@@ -413,186 +410,9 @@ final class Media {
         return b;
     }
 
-    private static long lastBogusDur = -1;
-    static long duration(MediaController m) { return m == null ? 0 : meta(null, m).duration; }
-
-    /** Vendor raw position in ms (seconds-reporting stacks
-        normalized), extrapolated by playback speed when the
-        vendor gives one. This is evidence, not display: it can
-        sit frozen for a whole track on stale-PAUSED Bluetooth
-        sessions while the song audibly plays. */
-    static long rawPosition(MediaController m) {
-        if(m==null) return -1;
-        return reportedPosition(m,metadata(m));
-    }
-    // Display anchor (Johal 31 Dec: timeline looped inside one
-    // second, wrong timing). The vendor raw position froze
-    // while state said PAUSED, snapshot extrapolation added
-    // ~1s, next snapshot reset to the frozen value. Now: a
-    // changed vendor value re-anchors; a frozen one lets our
-    // own clock run while music is audibly playing.
-    private static MediaSession.Token anchorToken;
-    private static long anchorPos = -1, anchorAt, anchorLastRaw = -1;
-    private static boolean anchorWasPlaying;
-    private static long anchorHoldUntil, anchorTarget = -1; // seek in flight: vendor ticks must not snap display back
-    static synchronized long position(MediaController m) {
-        if (m == null) return 0;
-        long now = android.os.SystemClock.elapsedRealtime();
-        long raw = rawPosition(m);
-        if(raw<0) raw=anchorToken!=null && anchorToken.equals(m.getSessionToken())?Math.max(0,anchorLastRaw):0;
-        PlaybackState s = m.getPlaybackState();
-        boolean audible = playing(m) || (s != null && s.getPlaybackSpeed() > 0)
-                || (appCtx != null && appCtx.getSystemService(AudioManager.class).isMusicActive());
-        MediaSession.Token tok = m.getSessionToken();
-        boolean same = tok != null && tok.equals(anchorToken) && anchorPos >= 0;
-        boolean vendorChanged = !same || raw != anchorLastRaw;
-        // Seek anchor hold (Johal video 31 Dec: drag snapped back):
-        // while seek routes run, the vendor position keeps ticking
-        // from the OLD place; that tick used to re-anchor the
-        // display straight back before any route could land.
-        // Hold the optimistic target until raw evidence lands near
-        // it (then vendor truth resumes) or verify gives up.
-        if (same && now < anchorHoldUntil) {
-            if (vendorChanged && anchorTarget >= 0 && Math.abs(raw - anchorTarget) < 4000) {
-                anchorHoldUntil = 0; anchorTarget = -1;
-                anchorPos = raw; anchorAt = now;
-            } else {
-                vendorChanged = false; // ignore old-place ticks
-            }
-        }
-        if (!same) { anchorToken = tok; anchorPos = raw; anchorAt = now; anchorHoldUntil = 0; anchorTarget = -1; }
-        else if (vendorChanged) { anchorPos = raw; anchorAt = now; }
-        else if (audible && !anchorWasPlaying) {
-            // Resume after pause: displayed position froze at
-            // anchorPos; restart our clock from now, no jump.
-            anchorAt = now;
-        }
-        long pos = Logic.anchoredPosition(anchorPos, anchorAt, raw,
-                vendorChanged, audible, now, duration(m));
-        if (!audible) { anchorPos = pos; anchorAt = now; } // freeze display while paused
-        anchorLastRaw = raw;
-        anchorWasPlaying = audible;
-        return pos;
-    }
-    /** Optimistic seek anchor: timeline jumps to the target at
-        once; if the vendor later reports a changed raw value
-        elsewhere (seek ignored), position() snaps back to
-        vendor truth. Verify uses raw evidence, never this. */
-    static synchronized void noteSeek(MediaController m, long targetMs) {
-        if (m == null) return;
-        anchorToken = m.getSessionToken();
-        anchorPos = Math.max(0, targetMs);
-        anchorAt = android.os.SystemClock.elapsedRealtime();
-        anchorLastRaw = rawPosition(m);
-        anchorWasPlaying = true;
-        anchorTarget = anchorPos;
-        anchorHoldUntil = anchorAt + 20000; // routes + holds worst case; verify clears on resolve
-    }
-    static synchronized void clearAnchor() { anchorPos = -1; anchorLastRaw = -1; anchorToken = null; anchorHoldUntil = 0; anchorTarget = -1; }
-
-    /** Seek working, not removed (Johal 31 Dec, still failing
-        v1.6.1): routes in sequence, verifying position moved
-        toward target before trying the next, correction passes
-        for scan overshoot/undershoot, no toast ever:
-        1 transport seekTo (AVRCP absolute, advertised or not)
-        2 transport fastForward/rewind scan, stopped at hold end
-        3 session-button + A2DP FF/REW hold with repeat events
-          (a single DOWN is ignored by some AVRCP stacks)
-        4 system media-key FF/REW hold with repeats
-        Diag records which route landed. */
-    private int seekSeq;
-    private Runnable activeSeekRelease;
-    private boolean seekingNow;
-    private String seekLabel;
-    private long seekLabelUntil;
-    String seekStatus() { return android.os.SystemClock.uptimeMillis()<seekLabelUntil?seekLabel:null; }
-    private void status(String label,long ms) { seekLabel=label;seekLabelUntil=android.os.SystemClock.uptimeMillis()+ms;onChange.run(); }
-    private void cancelSeek() {
-        seekSeq++;
-        if(activeSeekRelease!=null) { Runnable r=activeSeekRelease;activeSeekRelease=null;r.run(); }
-        if(seekingNow) clearAnchor();
-        seekingNow=false; seekLabelUntil=0;
-    }
-    void seekTo(MediaController m,long targetMs,long displayedDuration) {
-        if(m==null) return;
-        cancelSeek(); pressSeq++;
-        int seq=seekSeq;
-        long dur=duration(m);
-        if(dur<=0) dur=displayedDuration;
-        if(dur<=0) { status("Track length unavailable",3000); return; }
-        final long target=Math.max(0,Math.min(dur-500,targetMs)),before=rawPosition(m);
-        final String track=title(m);
-        Diag.log("seek target="+target+" rawBefore="+before+" dur="+dur+" pkg="+m.getPackageName()+" actions="+(m.getPlaybackState()==null?0:m.getPlaybackState().getActions()));
-        seekingNow=true;status("Seeking…",20000);
-        try { m.getTransportControls().seekTo(target); } catch(Throwable ignored) {}
-        if(topway(m)) TwBt.get(c).refreshMusicInfo();
-        // Keep displayed position tied to evidence; do not fake the target.
-        main.postDelayed(()->seekVerify(m,target,before,track,0,seq),1500);
-    }
-    private boolean sameSeek(MediaController m,String track,int seq) {
-        if(seq!=seekSeq) return false;
-        MediaController active=current();
-        if(active==null || !m.getSessionToken().equals(active.getSessionToken()) ||
-                (track!=null && title(m)!=null && !track.equals(title(m)))) {cancelSeek();return false;}
-        return true;
-    }
-    private void finishSeek(boolean landed) {
-        seekingNow=false;clearAnchor();status(landed?"Seek complete":"Seek unavailable on this Bluetooth connection",landed?1300:4000);
-    }
-    private void seekVerify(MediaController m,long target,long before,String track,int route,int seq) {
-        if(!sameSeek(m,track,seq)) return;
-        long now=rawPosition(m);
-        boolean landed=now>=0 && Math.abs(now-target)<4000;
-        Diag.log("seek route "+route+" raw="+now+" target="+target+" TW="+(vendorClock(m)!=null)+" landed="+landed);
-        if(landed) {finishSeek(true);return;}
-        if(route>=5 || now<0 && before<0) {finishSeek(false);return;}
-        MediaMetadata md=metadata(m);
-        long rawDur=md==null?0:md.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        if(route==0 && rawDur>=30 && rawDur<=7200 && topway(m) && vendorClock(m)==null) {
-            try {m.getTransportControls().seekTo(target/1000);} catch(Throwable ignored) {}
-            main.postDelayed(()->seekVerify(m,target,before,track,1,seq),1500);return;
-        }
-        int next=route<=1?2:route+1;
-        long base=now>=0?now:before, delta=target-base;
-        int key=delta>=0?KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:KeyEvent.KEYCODE_MEDIA_REWIND;
-        long hold=Logic.seekHoldMs(delta);
-        boolean wasPlaying=playingNow(c,m);
-        Runnable after=()->{if(topway(m)) TwBt.get(c).refreshMusicInfo();
-            main.postDelayed(()->seekVerify(m,target,before,track,next,seq),1500);};
-        if(next==2 && can(m,key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD?PlaybackState.ACTION_FAST_FORWARD:PlaybackState.ACTION_REWIND)) {
-            // Session's declared scan action: restore the original play state when released.
-            try {
-                if(key==KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) m.getTransportControls().fastForward(); else m.getTransportControls().rewind();
-                Runnable release=()->{try {if(wasPlaying)m.getTransportControls().play();else m.getTransportControls().pause();}catch(Throwable ignored){}};
-                activeSeekRelease=release;
-                main.postDelayed(()->{if(activeSeekRelease==release){activeSeekRelease=null;release.run();}if(seq==seekSeq)after.run();},hold);return;
-            } catch(Throwable ignored) {}
-        }
-        // Session button first, then A2DP and then system button; each released before next.
-        int sentRoute=next==2?3:next;
-        int channel=sentRoute-3;
-        holdKey(m,key,hold,channel,seq,track,()->{
-            if(topway(m)) TwBt.get(c).refreshMusicInfo();
-            main.postDelayed(()->seekVerify(m,target,before,track,sentRoute,seq),1500);
-        });
-    }
-    private void holdKey(MediaController m,int key,long hold,int channel,int seq,String track,Runnable after) {
-        long t0=android.os.SystemClock.uptimeMillis();
-        java.util.function.BiConsumer<Integer,Integer> send=(action,repeat)->{
-            try {
-                KeyEvent e=new KeyEvent(t0,android.os.SystemClock.uptimeMillis(),action,key,repeat);
-                if(channel==0) m.dispatchMediaButtonEvent(e);
-                else if(channel==1 && topway(m)) TwBt.get(c).a2dpEvent(e);
-                else c.getSystemService(AudioManager.class).dispatchMediaKeyEvent(e);
-            }catch(Throwable ignored){}
-        };
-        send.accept(KeyEvent.ACTION_DOWN,0);
-        Runnable release=()->send.accept(KeyEvent.ACTION_UP,0);activeSeekRelease=release;
-        for(int i=1;i<hold/500;i++){
-            final int r=i;main.postDelayed(()->{if(sameSeek(m,track,seq))send.accept(KeyEvent.ACTION_DOWN,r);},i*500L);
-        }
-        main.postDelayed(()->{if(activeSeekRelease==release){activeSeekRelease=null;release.run();}if(seq==seekSeq)after.run();},hold);
-    }
+    static long duration(MediaController m){return m==null?-1:track(m).dur;}
+    static long rawPosition(MediaController m){return m==null?-1:track(m).pos;}
+    static long position(MediaController m){return rawPosition(m);}
 
     // ---- v2: aggressive control for Bluetooth / vendor head-unit sessions ----
     // Johal's display shows the iPhone song ("LOA / Paused in Bluetooth") with prev/next
@@ -730,7 +550,6 @@ final class Media {
 
     /** Returns false if there was nothing to control, so the caller can open an app instead. */
     boolean press(int key) {
-        cancelSeek();
         Diag.init(c);
         MediaController m = allowed ? current() : null;
         if (m == null) {
@@ -743,8 +562,8 @@ final class Media {
             return active || sent; // a command went out: don't also open the player
         }
         if(key==KeyEvent.KEYCODE_MEDIA_NEXT && topway(m)) {
-            blockOld(track(m),android.os.SystemClock.elapsedRealtime(),false);
-            TwBt.get(c).refreshMusicInfo(); onChange.run();
+            Track t=track(m);t.awaitingTitle=true;t.titleAwaitConfirmed=false;t.waitingSince=android.os.SystemClock.elapsedRealtime();
+            TwBt.get(c).refreshMusicInfo();onChange.run();
         }
         boolean wasPlaying = playingNow(c, m);
         // Explicit play/pause beats toggle for AVRCP to an iPhone; toggle is a later route.

@@ -907,7 +907,7 @@ final class Logic {
     // Observed Topway reply 71: duration is ms; position can carry a high-bit flag.
     // Only plausible, bounded pairs are used; never decode a random negative sentinel.
     static long twPosition(int raw, int duration) {
-        if (duration < 30000 || duration > 12*60*60*1000 || raw == -1 || raw == Integer.MIN_VALUE) return -1;
+        if (duration < 30000 || duration > 12*60*60*1000 || raw == -1) return -1;
         long p = raw & 0x7fffffffL;
         return p <= (long)duration + 1500 ? Math.min(p, duration) : -1;
     }
@@ -1050,6 +1050,49 @@ final class Logic {
     }
     static int introStyle(int saved) { return saved == INTRO_ORIGINAL ? INTRO_ORIGINAL : INTRO_VANISH; }
     static int nextIntroStyle(int cur) { return introStyle(cur) == INTRO_ORIGINAL ? INTRO_VANISH : INTRO_ORIGINAL; }
+
+    static final int DIAG_INTRO=0, DIAG_WAKE=1, DIAG_AUDIO=2, DIAG_METADATA=3, DIAG_TIMING=4,
+            DIAG_CONTROLS=5, DIAG_BT=6, DIAG_GPS=7, DIAG_SYSTEM=8;
+    static final String[] DIAG_KEYS={"intro","wake","welcome_audio","music_metadata","music_timing","music_controls","bluetooth","gps","system"};
+    static final String[] DIAG_TITLES={"Intro video","Wake / startup","Welcome audio","Song metadata","Playback timing","Music controls","Bluetooth","GPS","System"};
+    static int diagnosticSection(String msg) {
+        String s=msg==null?"":msg.toLowerCase(Locale.ROOT);
+        if(s.startsWith("welcome audio") || s.startsWith("welcome createmediaplayer") ||
+                s.startsWith("welcome gen=") || s.contains("video audio") || s.contains("greeting failed") ||
+                s.contains("tts unavailable")) return DIAG_AUDIO;
+        if(s.startsWith("welcomeanim") || s.startsWith("intro") || s.startsWith("vanishtexture") ||
+                s.startsWith("texturetest") || s.startsWith("black watchdog") || s.startsWith("cover safety")) return DIAG_INTRO;
+        if(s.startsWith("welcome:") || s.startsWith("wake ") || s.startsWith("welcome suppressed") ||
+                s.startsWith("welcome preview")) return DIAG_WAKE;
+        if(s.startsWith("gps")) return DIAG_GPS;
+        if(s.startsWith("seek") || s.startsWith("timing") || s.startsWith("media bogus duration")) return DIAG_TIMING;
+        if(s.startsWith("media track") || s.startsWith("media raw") || s.startsWith("media title") ||
+                s.startsWith("media metadata")) return DIAG_METADATA;
+        if(s.startsWith("press") || s.startsWith("music waves") || s.startsWith("mic waves")) return DIAG_CONTROLS;
+        if(s.startsWith("tw ") || s.startsWith("twutil") || s.startsWith("a2dp") || s.startsWith("init twbt")) return DIAG_BT;
+        return DIAG_SYSTEM;
+    }
+    // Validated timing pairs: do not guess position from a stale clock or clamp a wildly invalid position to the end.
+    static long sessionDuration(long rawDuration) {
+        if(rawDuration>=30 && rawDuration<=7200)return rawDuration*1000;
+        return rawDuration>=1000 && rawDuration<=12L*60*60*1000?rawDuration:-1;
+    }
+    static long sessionReportedPosition(long rawPosition,long rawDuration) {
+        long d=sessionDuration(rawDuration);
+        if(rawPosition<0 || d<=0)return -1;
+        long p=rawPosition;
+        if(rawDuration>=30 && rawDuration<=7200 && p<=rawDuration+2)p*=1000;
+        return p<=d+1500?Math.min(p,d):-1;
+    }
+    static long verifiedSessionPosition(long position,long duration,long updateAge,float speed,boolean playing) {
+        if(position<0 || duration<=0)return -1;
+        if(playing && speed>0 && speed<=2 && updateAge>=0 && updateAge<=duration && position+updateAge*speed<=duration+1500)
+            return Math.min(duration,position+(long)(updateAge*speed));
+        return position;
+    }
+    static String keepReportedTitle(String lastGood,String candidate) {
+        return candidate!=null?candidate:lastGood;
+    }
 
     // ---- Music player styles (Johal, 31 Dec 2026) ----
     static final int PLAYER_GLASS = 0, PLAYER_MIDNIGHT = 1, PLAYER_OBSIDIAN = 2;

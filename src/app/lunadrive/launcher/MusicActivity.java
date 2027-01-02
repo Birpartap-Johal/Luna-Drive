@@ -230,18 +230,15 @@ public class MusicActivity extends Activity {
         private Bitmap snapArt; private int snapStyle;
         private Bitmap fallbackArt; private int fallbackStyle = -1;
         private String snapSource = "", snapArtistOnly = "";
-        private boolean snapGold, snapPlaying, snapDancing; private long snapDur, snapPos, snapPosAt;
+        private boolean snapGold, snapPlaying, snapDancing; private long snapDur=-1, snapPos=-1;
         private Bitmap staticBmp, artBmp; private int staticKey, artKey;
         private double wavePhase, wavePhase2;
         private final android.graphics.Paint.FontMetrics fmCache = new android.graphics.Paint.FontMetrics();
-        private String fmtPos = "", fmtDur = ""; private long fmtPosSec = -1, fmtDurSec = -1;
+        private String fmtPos = "--:--", fmtDur = "--:--"; private long fmtPosSec = Long.MIN_VALUE, fmtDurSec = Long.MIN_VALUE;
         private volatile boolean fftLive;
         private long fftAt, shownAt = SystemClock.uptimeMillis(), lastFrame;
         private float controls = 1f; // 1 shown, 0 hidden (animated)
         private boolean looping;
-        private float seekTouchX = -1;
-        private boolean seeking; private String seekTitle; private long seekDuration;
-        private android.media.session.MediaSession.Token seekToken;
         private float fftRms; private float agcGain = 1f; private long silentSince; private boolean silentLogged;
         private int pressed; // 1 prev 2 play 3 next
         private final Bitmap icPlay = icon(R.drawable.ic_lucide_play);
@@ -297,7 +294,7 @@ public class MusicActivity extends Activity {
                 long now = SystemClock.uptimeMillis();
                 float dt = Math.min(64, now - lastFrame) / 1000f;
                 lastFrame = now;
-                boolean wantShown = snapStyle != Logic.PLAYER_GLASS || seeking || now - shownAt < Logic.PLAYER_HIDE_MS;
+                boolean wantShown = snapStyle != Logic.PLAYER_GLASS || now - shownAt < Logic.PLAYER_HIDE_MS;
                 controls += ((wantShown ? 1f : 0f) - controls) * Math.min(1f, dt * 6f);
                 if (Math.abs(controls - (wantShown ? 1f : 0f)) < 0.01f) controls = wantShown ? 1f : 0f;
                 if (snapshotDirty || now - snapAt >= 1000) refreshSnapshot(now);
@@ -310,7 +307,7 @@ public class MusicActivity extends Activity {
                     startMicIfChosen();
                     if (!micRunning) Diag.log("Music waves stage 4: beat-synth fallback (mic unavailable/off)"); }
                 boolean live = fftLive && now - fftAt < 600 && !silent; // decoupled from play/pause icon state
-                long pos = snapMc == null ? now : positionNow(now);
+                long pos = snapPos<0 ? now : snapPos;
                 // Interpolate between FFT frames (capture ~10-20Hz)
                 // so bars/waves move continuously at display rate.
                 float fk = fftNextAt > fftPrevAt
@@ -384,8 +381,7 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
 
         private MediaController controller() { return snapMc; }
         private long positionNow(long now) {
-            long pos = snapPos + (snapPlaying ? Math.max(0, now - snapPosAt) : 0);
-            return snapDur > 0 ? Math.min(pos, snapDur) : Math.max(0, pos);
+            return snapPos; // display the verified stock/session reading only; no free-running timer
         }
         private void refreshSnapshot(long now) {
             snapshotDirty = false; snapAt = now;
@@ -394,20 +390,19 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             snapMc = media.allowed ? media.current() : null;
             Media.Meta meta = Media.meta(MusicActivity.this, snapMc); // one session, one read
             String t = meta.title;
-            snapTitle = t != null ? t : snapMc == null ? "Nothing playing" : "Song title unavailable";
+            snapTitle = t != null ? t : snapMc == null ? "Nothing playing" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Music" : Apps.name(MusicActivity.this,snapMc.getPackageName());
             snapSource = snapMc == null ? "Music" : (snapMc.getPackageName().contains("bt") || snapMc.getPackageName().contains("bluetooth")) ? "Bluetooth Audio" : Apps.name(MusicActivity.this, snapMc.getPackageName());
-            snapArtistOnly = meta.artist == null ? (snapMc == null ? "Play music in any app" : "Artist unavailable") : meta.artist;
+            snapArtistOnly = meta.awaitingTitle ? "Updating song info…" : meta.artist == null ? (snapMc == null ? "Play music in any app" : "Artist unavailable") : meta.artist;
             if (snapMc == null) snapArtist = "Play music in any app";
             else {
                 String a = meta.artist;
                 String app = Apps.name(MusicActivity.this, snapMc.getPackageName());
-                snapArtist = a == null ? app : a + "  \u2022  " + app;
+                snapArtist = meta.awaitingTitle ? "Updating song info…" : a == null ? app : a + "  \u2022  " + app;
             }
             snapArt = meta.art;
             snapPlaying = Media.playingNow(MusicActivity.this, snapMc);
             snapDur = meta.duration;
-            snapPos = snapMc == null ? 0 : Media.position(snapMc);
-            snapPosAt = now;
+            snapPos = meta.position;
             snapTitleShort = null; snapArtistShort = null; snapWaveTitle = null; // re-ellipsize once
         }
         private boolean playOverride; private long playOverrideUntil;
@@ -587,7 +582,6 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                     snapGold ? 0xFFCBC0BC : 0xFF9FB4C2, false, 1f, 0f);
             if (controls > 0.02f) {
                 drawTimeline(c, sx(290), sx(990), sy(628), accent, controls);
-                if (media.seekStatus()!=null) text(c,media.seekStatus(),cx,585,20,0xFFB7BFC8,false,controls,0f);
                 drawControls(c, cx, sy(716), accent, true);
             }
         }
@@ -679,7 +673,6 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 c.drawLine(x,y,x,y-h,paint);
             }
             drawTimeline(c,timelineLeft(),timelineRight(),timelineY(),accent(),1);
-            if (media.seekStatus() != null) text(c,media.seekStatus(),controlX(),548,20,0xFFB7BFC8,false,1f,0f);
             float cx=controlX(),cy=controlY(),gap=controlGap(),r=sx(52);
             drawIcon(c,icPrev,cx-gap,cy,sx(52)*(pressed==1?.9f:1),Color.WHITE,1);
             drawIcon(c,icNext,cx+gap,cy,sx(52)*(pressed==3?.9f:1),Color.WHITE,1);
@@ -697,9 +690,8 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
 
         private void drawTimeline(Canvas c, float x0, float x1, float y, int accent, float alpha) {
             long dur = snapDur;
-            long pos = snapMc == null ? 0 : positionNow(SystemClock.uptimeMillis());
-            float frac = dur > 0 ? Math.min(1f, pos / (float) dur) : 0f;
-            if (seeking && dur > 0) { frac = Logic.seekFraction(seekTouchX, x0, x1); pos = (long)(frac * dur); }
+            long pos = snapMc == null ? -1 : positionNow(SystemClock.uptimeMillis());
+            float frac = dur > 0 && pos>=0 ? Math.min(1f, pos / (float) dur) : 0f;
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(sy(6));
             paint.setColor(Color.argb((int) (160 * alpha), 255, 255, 255));
@@ -710,19 +702,19 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
             paint.setAlpha((int) (255 * alpha));
             c.drawLine(x0, y, x0 + (x1 - x0) * frac, y, paint);
             paint.setStyle(Paint.Style.FILL);
-            if (dur > 0) c.drawCircle(x0 + (x1 - x0) * frac, y, sy(9), paint);
+            // Read-only progress: no drag handle.
             paint.setShader(null);
             paint.setAlpha(255);
             paint.setTypeface(tfNormal);
             paint.setTextSize(sy(23));
             paint.setColor(Color.argb((int) (220 * alpha), 210, 222, 235));
             paint.setTextAlign(Paint.Align.LEFT);
-            if (pos / 1000 != fmtPosSec) { fmtPosSec = pos / 1000; fmtPos = Logic.fmtTime(pos); }
+            long ps=pos<0?-1:pos/1000; if(ps!=fmtPosSec){fmtPosSec=ps;fmtPos=pos<0?"--:--":Logic.fmtTime(pos);}
             boolean inline = style()!=Logic.PLAYER_GLASS;
             if (inline) paint.setTextAlign(Paint.Align.RIGHT);
             c.drawText(fmtPos, inline?x0-sx(20):x0, y + sy(inline?8:38), paint);
             paint.setTextAlign(Paint.Align.RIGHT);
-            if (dur / 1000 != fmtDurSec) { fmtDurSec = dur / 1000; fmtDur = dur > 0 ? Logic.fmtTime(dur) : "--:--"; }
+            long ds=dur<=0?-1:dur/1000; if(ds!=fmtDurSec){fmtDurSec=ds;fmtDur=dur>0?Logic.fmtTime(dur):"--:--";}
             if (inline) paint.setTextAlign(Paint.Align.LEFT);
             c.drawText(fmtDur, inline?x1+sx(20):x1, y + sy(inline?8:38), paint);
             paint.setAlpha(255);
@@ -775,34 +767,25 @@ levels[i] = Logic.smoothLevel(levels[i], target, dt);
                 case MotionEvent.ACTION_DOWN:
                     if (x<sx(270) && y<sy(110)) { finish(); return true; }
                     if (x>sx(1160) && y<sy(105)) {
-                        snapStyle=Logic.nextPlayerStyle(snapStyle); seeking=false; pressed=0;
+                        snapStyle=Logic.nextPlayerStyle(snapStyle); pressed=0;
                         showControls(); controls=1; invalidate();
                         android.widget.Toast.makeText(MusicActivity.this,Logic.PLAYER_STYLES[snapStyle],android.widget.Toast.LENGTH_SHORT).show();
                         return true;
                     }
+                    // The progress/timing strip is display-only. Do not wake controls or dispatch anything on touch.
+                    if(Math.abs(y-ty)<sy(45) && x>=x0-sx(85) && x<=x1+sx(85)) return true;
                     if(style()==Logic.PLAYER_GLASS && controls<.5f) { showControls(); return true; }
                     showControls();
-                    if(snapMc!=null && snapDur>0 && Math.abs(y-ty)<sy(40) && x>=x0-sx(30) && x<=x1+sx(30)) {
-                        seeking=true; seekTouchX=x; seekTitle=snapTitle; seekDuration=snapDur;
-                        seekToken=snapMc.getSessionToken(); invalidate(); return true;
-                    }
                     if(Math.abs(y-cy)<sy(62)) {
                         if(Math.abs(x-cx)<sx(70)) { pressed=2; playOverride=!playingNow(); playOverrideUntil=SystemClock.uptimeMillis()+2500; media.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); }
                         else if(Math.abs(x-(cx-gap))<sx(70)) { pressed=1; media.press(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
                         else if(Math.abs(x-(cx+gap))<sx(70)) { pressed=3; media.press(KeyEvent.KEYCODE_MEDIA_NEXT); }
                     }
                     invalidate(); return true;
-                case MotionEvent.ACTION_MOVE:
-                    if(seeking) { seekTouchX=x; showControls(); invalidate(); }
-                    return true;
+                case MotionEvent.ACTION_MOVE: return true;
                 case MotionEvent.ACTION_UP:
-                    pressed=0;
-                    if(seeking && snapMc!=null && seekToken.equals(snapMc.getSessionToken()) && seekTitle.equals(snapTitle) && snapDur>0) {
-                        media.seekTo(snapMc,(long)(Logic.seekFraction(x,x0,x1)*snapDur),snapDur); snapshotDirty=true;
-                    }
-                    seeking=false; seekTouchX=-1; showControls(); invalidate(); return true;
                 case MotionEvent.ACTION_CANCEL:
-                    pressed=0; seeking=false; seekTouchX=-1; invalidate(); return true;
+                    pressed=0; invalidate(); return true;
                 default: return true;
             }
         }

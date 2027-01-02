@@ -613,6 +613,27 @@ public class LogicTest {
         assertFalse(Logic.positionReset(10000, 2000));
     }
 
+    @Test public void diagnosticCategoriesSeparateNoise() {
+        assertEquals(Logic.DIAG_AUDIO,Logic.diagnosticSection("WelcomeAnim video audio start"));
+        assertEquals(Logic.DIAG_INTRO,Logic.diagnosticSection("WelcomeAnim frames decoded"));
+        assertEquals(Logic.DIAG_WAKE,Logic.diagnosticSection("Wake decision:"));
+        assertEquals(Logic.DIAG_TIMING,Logic.diagnosticSection("seek route 1"));
+        assertEquals(Logic.DIAG_METADATA,Logic.diagnosticSection("Media track update"));
+        assertEquals(Logic.DIAG_BT,Logic.diagnosticSection("TW reply what=71"));
+        assertEquals(Logic.DIAG_GPS,Logic.diagnosticSection("GPS watchdog"));
+    }
+    @Test public void reportedTimingRejectsImpossiblePosition() {
+        assertEquals(184000,Logic.sessionDuration(184));
+        assertEquals(14000,Logic.sessionReportedPosition(14,184));
+        assertEquals(17700,Logic.sessionReportedPosition(17700,184));
+        assertEquals(-1,Logic.sessionReportedPosition(999999,184000));
+        assertEquals(-1,Logic.sessionReportedPosition(-1,184000));
+        assertEquals(11000,Logic.verifiedSessionPosition(10000,184000,1000,1,true));
+        assertEquals(10000,Logic.verifiedSessionPosition(10000,184000,999999,1,true));
+        assertEquals("Current",Logic.keepReportedTitle("Current",null));
+        assertEquals("Next",Logic.keepReportedTitle("Current","Next"));
+        assertEquals(0,Logic.twPosition(Integer.MIN_VALUE,184000));
+    }
     @Test public void twClockRejectsInvalidAndClearsFlag() {
         assertEquals(11736,Logic.twPosition(-2147471912,184000));
         assertEquals(173203,Logic.twPosition(173203,184000));

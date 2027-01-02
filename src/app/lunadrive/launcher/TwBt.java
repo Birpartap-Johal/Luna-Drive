@@ -64,12 +64,12 @@ final class TwBt {
     private long lastInfoRequest;
     static Clock recentClock() {
         TwBt t=instance; Clock x=t==null?null:t.clock;
-        return x!=null && android.os.SystemClock.elapsedRealtime()-x.at<=6500?x:null;
+        return x!=null && android.os.SystemClock.elapsedRealtime()-x.at<=12000?x:null;
     }
     // Known read-only firmware request; does not select source or change playback.
     synchronized void refreshMusicInfo() {
         long now=android.os.SystemClock.elapsedRealtime();
-        if (!used() || now-lastInfoRequest<4000) return;
+        if (Welcome.introBusy() || !used() || now-lastInfoRequest<3000) return;
         lastInfoRequest=now;
         send(GET_AV_INFO,-1,0,1);
     }

@@ -1704,44 +1704,41 @@ public class HomeActivity extends Activity {
         text(s, "Weather and air quality from Open-Meteo.com", 32, h - 48, all - 64, 36, 20, medium, p.soft, Gravity.START);
     }
 
-    /** Hidden diagnostics: no pop-ups, just this screen to screenshot. */
-    private void openDiag() {
-        FrameLayout s = openSheet("Music diagnostics");
-        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
-        ScrollView scroll = new ScrollView(this);
-        TextView t = new TextView(this);
-        t.setText("Version " + Install.version(this)
-                + "\n" + DriveService.diag()
-                + "\n\n" + Diag.text());
-        t.setTextSize(19);
-        t.setTypeface(android.graphics.Typeface.MONOSPACE);
-        t.setTextColor(p.ink);
-        t.setPadding(px(32), px(16), px(32), px(32));
-        scroll.addView(t);
-        put(s, scroll, 0, 98, w, h - 98);
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
-    }
-
-    /** Intro diagnostic (v1.6.41, replaces Last wake at Johal's
-        request): one screenshot-able screen with the last intro's
-        decode/draw counters. */
+    /** The music shortcut and Intro diagnostic both open the same category list. */
+    private void openDiag() { openDiagnosticSection(Logic.DIAG_METADATA); }
     private void openIntroDiag() {
-        FrameLayout s = openSheet("Intro diagnostic");
-        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3];
-        ScrollView scroll = new ScrollView(this);
-        TextView t = new TextView(this);
-        t.setText("Version " + Install.version(this)
-                + "\n\n=== INTRO ===\n"
-                + Store.prefs(this).getString("intro diag", "No intro finished yet on this version.")
-                + "\n\n" + Store.prefs(this).getString("texture test result", "Video test not run yet.")
-                + "\n\n" + Diag.sectionText(false)
-                + "\n\n=== GPS ===\n" + Diag.sectionText(true));
-        t.setTextSize(19);
-        t.setTypeface(android.graphics.Typeface.MONOSPACE);
-        t.setTextColor(p.ink);
-        t.setPadding(px(32), px(16), px(32), px(32));
-        scroll.addView(t);
-        put(s, scroll, 0, 98, w, h - 98);
+        FrameLayout s=openSheet("Diagnostics");
+        int w=grid.at[Logic.SHEET][2],h=grid.at[Logic.SHEET][3];
+        ScrollView scroll=new ScrollView(this); FrameLayout list=new FrameLayout(this);scroll.addView(list);
+        int y=0;
+        for(int i=0;i<Logic.DIAG_TITLES.length;i++){
+            final int cat=i;
+            FrameLayout row=button(list,Logic.DIAG_TITLES[i],0,y,w,88,()->openDiagnosticSection(cat));
+            text(row,Logic.DIAG_TITLES[i],32,0,w-200,88,31,bold,p.ink,Gravity.START);
+            text(row,Diag.count(i)+" entries  ›",w-245,0,210,88,23,medium,p.accent,Gravity.END);
+            line(list,0,y+88,w,2);y+=90;
+        }
+        list.setMinimumHeight(px(y));
+        put(s,scroll,0,98,w,h-98);
+    }
+    private void openDiagnosticSection(int cat) {
+        FrameLayout s=openSheet("Diagnostics");
+        int w=grid.at[Logic.SHEET][2],h=grid.at[Logic.SHEET][3];
+        FrameLayout back=button(s,"Back to diagnostic sections",0,98,230,72,this::openIntroDiag);
+        text(back,"‹ Sections",24,0,200,72,26,bold,p.accent,Gravity.START);
+        text(s,Logic.DIAG_TITLES[cat],240,98,w-405,72,28,bold,p.ink,Gravity.START);
+        FrameLayout refresh=button(s,"Refresh diagnostic",w-155,98,155,72,()->openDiagnosticSection(cat));
+        text(refresh,"Refresh",0,0,145,72,24,medium,p.accent,Gravity.END);
+        line(s,0,170,w,2);
+        ScrollView scroll=new ScrollView(this); TextView t=new TextView(this);
+        String extra="";
+        if(cat==Logic.DIAG_INTRO) extra=Store.prefs(this).getString("intro diag","No intro finished yet on this version.")+"\n\n"+
+                Store.prefs(this).getString("texture test result","Video test not run yet.")+"\n\n";
+        if(cat==Logic.DIAG_SYSTEM) extra=DriveService.diag()+"\n\n";
+        t.setText("Version "+Install.version(this)+" • "+Diag.count(cat)+" entries\n\n"+extra+Diag.sectionText(cat));
+        t.setTextSize(19);t.setTypeface(android.graphics.Typeface.MONOSPACE);t.setTextColor(p.ink);
+        t.setPadding(px(32),px(16),px(32),px(32));scroll.addView(t);put(s,scroll,0,172,w,h-172);
+        if(cat!=Logic.DIAG_INTRO)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
 
     // ---- Settings, which is also the first thing a new user sees ----
@@ -1822,7 +1819,7 @@ public class HomeActivity extends Activity {
             Store.prefs(this).edit().putInt("welcome interval", Welcome.INTERVALS[(i + 1) % Welcome.INTERVALS.length]).commit();
             openSettings();
         });
-        setting(list, "Intro diagnostic", "Last intro counters — screenshot this if black/purple", "Open", this::openIntroDiag);
+        setting(list, "Intro diagnostic", "Separate logs for intro, music, wake, GPS and system", "Open", this::openIntroDiag);
 
         // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);
@@ -1885,7 +1882,7 @@ public class HomeActivity extends Activity {
         setting(list, "Home screen", "Open Luna Drive when the display starts", isHome ? "On" : "Choose", () -> { if (!go(new Intent(Settings.ACTION_HOME_SETTINGS)) && !go(new Intent(Settings.ACTION_SETTINGS))) say("Press the home button and choose Luna Drive"); });
         setting(list, Auto.NAME, "Maps, music and calls from an Android phone", Auto.on(this) ? "On" : "Set up", this::openAuto);
         updateValue = setting(list, "Update Luna Drive", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
-        setting(list, "Music diagnostics", "What the music buttons tried. For a screenshot", "Open", this::openDiag);
+        setting(list, "Music diagnostics", "Song metadata and playback timing logs", "Open", this::openDiag);
         setting(list, "About and privacy", "What leaves this display, and credits", "Open", this::openAbout);
         list.setMinimumHeight(px(settingY));
         put(s, scroll, 0, 98, grid.at[Logic.SHEET][2], grid.at[Logic.SHEET][3] - 98);

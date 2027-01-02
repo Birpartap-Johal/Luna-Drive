@@ -1,67 +1,98 @@
 package app.lunadrive.launcher;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.HandlerThread;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Locale;
 
-/** Hidden music diagnostics (Settings > Music diagnostics, or hold the song title).
-    No pop-ups: lines are only shown on that screen, for a screenshot. */
+/** Independent bounded diagnostic histories. Disk writes happen only on a worker
+    and never start while the welcome animation is active. */
 final class Diag {
-    private static final int MAX = 60;
-    private static final ArrayDeque<String> LINES = new ArrayDeque<>();
+    private static final int MAX=64, MAX_CHARS=600;
+    private static final java.util.List<ArrayDeque<String>> LINES=new java.util.ArrayList<>();
+    static { for(int i=0;i<Logic.DIAG_KEYS.length;i++) LINES.add(new ArrayDeque<>()); }
     private static Context app;
-    private static long lastTwReply; private static int twSuppressed;
-    private static long lastCommit;
+    private static Handler worker;
+    private static int dirty;
+    private static boolean scheduled,migrate;
+    private static long lastTwReply;
+    private static int twSuppressed;
+    private static final SimpleDateFormat FORMAT=new SimpleDateFormat("MM-dd HH:mm:ss",Locale.ROOT);
 
     static synchronized void init(Context c) {
-        if (app != null) return;
-        app = c.getApplicationContext();
-        String saved = Store.prefs(app).getString("diag", "");
-        if (!saved.isEmpty()) for (String l : saved.split("\n")) LINES.addLast(l);
-        while (LINES.size() > MAX) LINES.removeFirst();
-    }
-
-    static synchronized void log(String s) {
-        // TWUtil replies can spam dozens of lines and evict the useful press
-        // lines: keep at most one every 5 s, summarising the rest.
-        if (s.startsWith("TW reply")) {
-            long now = System.currentTimeMillis();
-            if (now - lastTwReply < 5000) { twSuppressed++; return; }
-            if (twSuppressed > 0) { s += " (+" + twSuppressed + " more TW replies suppressed)"; twSuppressed = 0; }
-            lastTwReply = now;
+        if(app!=null)return;
+        app=c.getApplicationContext();
+        SharedPreferences prefs=Store.prefs(app);
+        for(int i=0;i<LINES.size();i++) {
+            String saved=prefs.getString("diag."+Logic.DIAG_KEYS[i],"");
+            if(!saved.isEmpty()) for(String l:saved.split("\n")) append(i,l);
         }
-        String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(new Date(Store.now())) + " " + s;
-        LINES.addLast(line);
-        while (LINES.size() > MAX) LINES.removeFirst();
-        // commit, not apply: power can vanish without warning, and the last
-        // lines are exactly the ones that matter after a sudden cut.
-        // v1.6.44: sync commit on EVERY line stalled intro decode
-        // (GPS watchdog + drift logs mid-video). Commit at most
-        // every 5s; apply() otherwise (still persisted async).
-        // v1.6.48: no prefs I/O at all while intro plays; lines
-        // stay in memory and the next post-intro log persists them.
-        if (app != null && !Welcome.introBusy()) {
-            long nowMs = System.currentTimeMillis();
-            android.content.SharedPreferences.Editor e =
-                    Store.prefs(app).edit().putString("diag", String.join("\n", LINES));
-            if (nowMs - lastCommit > 5000) { lastCommit = nowMs; e.commit(); } else e.apply();
+        String old=prefs.getString("diag","");
+        if(!old.isEmpty()) {
+            for(String l:old.split("\n")) {
+                String message=l.length()>15?l.substring(15):l;
+                int cat=Logic.diagnosticSection(message);
+                append(cat,l); dirty|=1<<cat;
+            }
+            migrate=true;
+        }
+        HandlerThread thread=new HandlerThread("luna-diag",android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        thread.start();worker=new Handler(thread.getLooper());
+        schedule();
+    }
+    private static void append(int section,String line) {
+        ArrayDeque<String> q=LINES.get(section);
+        q.addLast(line.length()>MAX_CHARS?line.substring(0,MAX_CHARS):line);
+        while(q.size()>MAX)q.removeFirst();
+    }
+    static synchronized void log(String message) {
+        if(message==null)return;
+        String s=message.replace('\n',' ').replace('\r',' ');
+        if(s.startsWith("TW reply")) {
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(lastTwReply!=0 && now-lastTwReply<5000){twSuppressed++;return;}
+            if(twSuppressed>0){s+=" (+"+twSuppressed+" more TW replies suppressed)";twSuppressed=0;}
+            lastTwReply=now;
+        }
+        int section=Logic.diagnosticSection(s);
+        append(section,FORMAT.format(new Date(Store.now()))+" "+s);
+        dirty|=1<<section;
+        schedule();
+    }
+    private static void schedule() {
+        if(worker!=null && !scheduled && (dirty!=0 || migrate)){scheduled=true;worker.postDelayed(Diag::flush,2200);}
+    }
+    private static void flush() {
+        Context ctx; int bits; boolean removeOld; String[] payload=new String[LINES.size()];
+        synchronized(Diag.class) {
+            scheduled=false;
+            if(Welcome.introBusy()){schedule();return;}
+            ctx=app;bits=dirty;removeOld=migrate;
+            dirty=0;migrate=false;
+            for(int i=0;i<LINES.size();i++)if((bits&(1<<i))!=0)payload[i]=String.join("\n",LINES.get(i));
+        }
+        if(ctx!=null && (bits!=0 || removeOld)){
+            if(Welcome.introBusy()){
+                synchronized(Diag.class){dirty|=bits;migrate|=removeOld;schedule();}
+                return;
+            }
+            boolean ok=false;
+            try{
+                SharedPreferences.Editor editor=Store.prefs(ctx).edit();
+                for(int i=0;i<payload.length;i++)if(payload[i]!=null)editor.putString("diag."+Logic.DIAG_KEYS[i],payload[i]);
+                if(removeOld)editor.remove("diag");
+                ok=editor.commit();
+            }catch(RuntimeException ignored){}
+            synchronized(Diag.class){if(!ok){dirty|=bits;migrate|=removeOld;}schedule();}
         }
     }
-
-    // v1.6.49: Intro diagnostic sections separate (Johal):
-    // GPS lines no longer bury intro lines in screenshots.
-    static synchronized String sectionText(boolean gps) {
-        StringBuilder b = new StringBuilder();
-        for (String l : LINES) {
-            boolean isGps = l.contains(" GPS ") || l.contains("GPS watchdog") || l.contains("GPS listen");
-            if (isGps == gps) { if (b.length() > 0) b.append('\n'); b.append(l); }
-        }
-        return b.length() == 0 ? "Nothing yet." : b.toString();
-    }
-    static synchronized String text() {
-        return LINES.isEmpty() ? "Nothing yet. Tap play, next or previous on the music panel, then come back here."
-                : String.join("\n", LINES);
+    static synchronized int count(int section){return LINES.get(section).size();}
+    static synchronized String sectionText(int section){
+        ArrayDeque<String> q=LINES.get(section);
+        return q.isEmpty()?"No events recorded yet.":String.join("\n",q);
     }
 }
