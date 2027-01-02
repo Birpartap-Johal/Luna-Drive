@@ -173,6 +173,9 @@ final class Welcome {
         become the Welcome sound toggle; animation always on. */
     static void migrate(Context c) {
         Context app = c.getApplicationContext();
+        // v1.6.59 (Johal): S loading/shine music removed completely.
+        if (Store.prefs(app).contains("logo shine sound"))
+            Store.prefs(app).edit().remove("logo shine sound").commit();
         // v1.6.36 (Johal): guard feature removed completely.
         if (Store.prefs(app).contains("double intro guard")
                 || Store.prefs(app).contains("guard interval")) {
@@ -779,13 +782,13 @@ final class Welcome {
             focus();
         }
         // Arm only after the new generation is installed. No MediaPlayer
-        // preparation on the render thread, and no redundant old chime
-        // for animated welcomes (LogoShineAudio owns that phase).
+        // preparation on the render thread. Chime + Music / Music only
+        // (Johal v1.6.59: S loading/shine music removed, chime back).
         void prepare() {
             if (!Logic.welcomeMusicPlays(voiceChoice)) return;
             new Thread(() -> {
                 MediaPlayer b = createMediaPlayer(c, R.raw.music_bed);
-                MediaPlayer ch = !animExpected && sound == Logic.SOUND_CHIME_MUSIC
+                MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
                         ? createMediaPlayer(c, R.raw.chime) : null;
                 synchronized (this) {
                     if (!live() || musicStarted) {
@@ -858,7 +861,6 @@ final class Welcome {
             if (!animExpected) scheduleMusicFinish(Logic.musicFadeAtMs(style), ep);
             if (animExpected) armWatchdog(Logic.musicFadeAtMs(style) + 8000 + Logic.LOGO_LOAD_MAX_MS
                     + Logic.MUSIC_FADE_OUT_COS_MS + 1500);
-            if (animExpected) return; // loading shine owns this phase, not the welcome bed
             // Music WITH the S logo, not late (Johal video
             // 31 Dec): pre-prepared players start synchronously
             // on the logo frame — start() is cheap, prepare was
@@ -908,8 +910,10 @@ final class Welcome {
                 pictureStarted = true; ep = epoch;
             }
             if (!audible()) return;
-            Diag.log("Welcome audio gen=" + gen + ": picture started, welcome music now");
-            // Align nominal fallback to the real picture, not the S loading duration.
+            Diag.log("Welcome audio gen=" + gen + ": picture started");
+            // Bed already started with the S logo (chime feature);
+            // only start it here if the logo path missed it.
+            if (musicStarted) return;
             scheduleMusicFinish(Math.max(0, Logic.musicFadeAtMs(style) - 1400), ep);
             if (preparedBed != null) startBed(ep);
             else new Thread(() -> startBed(ep), "welcome-music-picture").start();
@@ -1004,7 +1008,7 @@ final class Welcome {
             }
             if (tap) { fadeBed(0f, Logic.MUSIC_TAP_FADE_MS); scheduleBedStop(Logic.MUSIC_TAP_FADE_MS + 100); return; }
             float target = carAlready && voiceChoice != OFF ? level * Logic.MUSIC_VOICE_DUCK
-                    : !animExpected && sound == Logic.SOUND_CHIME_MUSIC ? level * Logic.MUSIC_CHIME_DUCK : level;
+                    : sound == Logic.SOUND_CHIME_MUSIC ? level * Logic.MUSIC_CHIME_DUCK : level;
             fadeBed(target, Logic.MUSIC_FADE_IN_MS);
         }
         /** Car fading in: voice now, chime ducked under it. */

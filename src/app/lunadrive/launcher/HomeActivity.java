@@ -1798,15 +1798,9 @@ public class HomeActivity extends Activity {
         });
         int sound = Welcome.soundChoice(this);
         int voiceChoice = Welcome.choice(this);
-        boolean shineSound = Store.prefs(this).getBoolean("logo shine sound", true);
-        setting(list, "S-logo sound", "Quiet synchronized shine; stops before the car video",
-                shineSound ? "On" : "Off", () -> {
-            Store.prefs(this).edit().putBoolean("logo shine sound", !shineSound).apply();
-            openSettings();
-        });
         setting(list, "Welcome sound", voiceChoice == Welcome.OFF
                 ? "Music only — no voice"
-                : "Chime choice for voice-only preview; car music starts with its picture", Logic.WELCOME_SOUNDS[sound], () -> {
+                : "Chime with the S logo + background music, or music only", Logic.WELCOME_SOUNDS[sound], () -> {
             Store.prefs(this).edit().putInt("welcome sound", Logic.nextWelcomeSound(sound)).commit(); // commit: ignition power cut must not revert it (v1.6.35)
             openSettings();
         });
@@ -1823,16 +1817,6 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         setting(list, "Intro diagnostic", "Last intro counters — screenshot this if black/purple", "Open", this::openIntroDiag);
-        setting(list, "SurfaceView video test",
-                "Vanish video via hardware decode (hotspot on first time) — tap video to exit, result in Intro diagnostic",
-                "Play", () -> startActivity(new Intent(this, SurfaceTestActivity.class)));
-        // ---- Appearance: theme and the car picture ----
-        section(list, Logic.SETTINGS_SECTIONS[1]);
-        int theme = Math.max(0, Math.min(Palette.THEMES.length - 1, Store.prefs(this).getInt("theme", 1)));
-        setting(list, "Appearance", "Classic, or blue to match the factory bar", Palette.THEMES[theme], () -> {
-            Store.prefs(this).edit().putInt("theme", Logic.nextTheme(theme)).apply();
-            rebuild(); // Keeps Settings open so the change is visible at once.
-        });
 
         // ---- Music ----
         section(list, Logic.SETTINGS_SECTIONS[2]);

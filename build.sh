@@ -19,7 +19,6 @@ base64 -d assets-b64/welcome_bg.jpg.b64 > res/drawable-nodpi/welcome_bg.jpg
 base64 -d assets-b64/welcome_video_end.jpg.b64 > res/drawable-nodpi/welcome_video_end.jpg
 base64 -d assets-b64/hero_reflection.webp.b64 > res/drawable-nodpi/hero_reflection.webp # keep resource IDs stable vs v1.6.3 (white-screen guard v1.6.5)
 for f in assets-b64/ic_lucide_*.png.b64; do base64 -d "$f" > "res/drawable-nodpi/$(basename "$f" .b64)"; done
-base64 -d assets-b64/s_logo_shine.pcm.b64 > res/raw/s_logo_shine.pcm
 base64 -d assets-b64/chime.mp3.b64         > res/raw/chime.mp3
 base64 -d assets-b64/music_bed.mp3.b64     > res/raw/music_bed.mp3
 base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3

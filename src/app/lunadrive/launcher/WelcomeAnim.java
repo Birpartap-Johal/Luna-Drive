@@ -158,7 +158,6 @@ final class WelcomeAnim extends FrameLayout {
     // enough contiguous frames are decoded; timeout falls back
     // HQ -> bundled -> plate instead of starting into emptiness.
     private boolean logoHoldReleased;
-    private final LogoShineAudio logoSound;
     private boolean pictureStarted;
     private final Logic.LogoLoading logoLoading = new Logic.LogoLoading();
     private long logoLastDraw = -1;
@@ -286,8 +285,6 @@ final class WelcomeAnim extends FrameLayout {
         this.homeBox = homeBox;
         this.style = Logic.introStyle(style);
         cbStyle = this.style;
-        logoSound = Store.prefs(c).getBoolean("muted", false)
-                || !Store.prefs(c).getBoolean("logo shine sound", true) ? null : new LogoShineAudio(c);
         this.done = done;
         long available = 512L * 1024 * 1024;
         try {
@@ -450,8 +447,7 @@ final class WelcomeAnim extends FrameLayout {
         }
         boolean appearanceReady = style != Logic.INTRO_VANISH || (appearDecodeDone && appearReadyCount == APPEAR_FRAMES);
         boolean audioReady = seqAudioReady || seqAudioUnavailable;
-        boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady
-                && (logoSound == null || logoSound.ready() || held >= 1800);
+        boolean allReady = (ready >= target || seqFailed) && appearanceReady && audioReady;
         boolean timedOut = held >= Logic.LOGO_LOAD_MAX_MS;
         if (timedOut && ready == 0 && !seqFailed) {
             // Don't start a new decode generation after the deadline.
@@ -640,7 +636,6 @@ final class WelcomeAnim extends FrameLayout {
     private void startPicture() {
         if (!pictureStarted) {
             pictureStarted = true;
-            if (logoSound != null) logoSound.close();
             Welcome.videoShown();
         }
     }
@@ -678,7 +673,6 @@ final class WelcomeAnim extends FrameLayout {
         the animation (frame clock caps the gap), resumes after. */
     void pauseVideo() {
         paused = true;
-        if (logoSound != null) logoSound.pause();
         if (logoPausedAt < 0) logoPausedAt = SystemClock.elapsedRealtime();
         clock.resetGap(); // paused gap never jumps the timeline
         MediaPlayer mp; synchronized (this) { mp = seqAudio; }
@@ -734,7 +728,6 @@ final class WelcomeAnim extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         driving = false;
-        if (logoSound != null) logoSound.pause();
         clock.resetGap();
         Choreographer.getInstance().removeFrameCallback(frameCb);
         if (!finished) {
@@ -793,7 +786,6 @@ final class WelcomeAnim extends FrameLayout {
     void finish(String reason) {
         if (finished) return;
         finished = true;
-        if (logoSound != null) logoSound.close();
         Welcome.introBusyUntil = 0;
         finishReason = reason;
         driving = false;
@@ -980,13 +972,6 @@ final class WelcomeAnim extends FrameLayout {
                     && logoHoldReleased)
                 startAppearDecode();
             effT = t;
-            if (!paused && logoSound != null) {
-                boolean active = t >= SHINE_START && (style == Logic.INTRO_ORIGINAL
-                        ? t < SHINE_END : !logoHoldReleased);
-                if (active) logoSound.advance(t < LOGO_OUT_START || style == Logic.INTRO_ORIGINAL
-                        ? t - SHINE_START : logoLoading.sweepMs);
-                else if (t >= SHINE_START) logoSound.close();
-            }
             if (groundBmp == null || groundBmp.isRecycled() || chromeS == null
                     || chromeS.isRecycled()
                     || (style != Logic.INTRO_ORIGINAL && (plateBmp == null || plateBmp.isRecycled()))) {
