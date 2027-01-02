@@ -534,9 +534,10 @@ public class HomeActivity extends Activity {
         if (gauge != null) gauge.hideCar(true); // animation car is the only car until it lands
         Palette pal = p != null ? p : new Palette(Store.prefs(this).getInt("theme", 1));
         final WelcomeAnim[] self = new WelcomeAnim[1];
+        final int audioToken = Welcome.audioToken();
         welcomeAnim = new WelcomeAnim(this, carBitmap(), bundledCar(),
                 pal.floorColour(), pal.floorMode(), pal.glowColour(), carHomeBox(), Logic.introStyle(Store.prefs(this).getInt("intro style", Logic.INTRO_CURRENT)),
-                () -> { Welcome.animFinished(self[0] == null ? "" : self[0].finishReason);
+                () -> { Welcome.animFinished(audioToken, self[0] == null ? "" : self[0].finishReason);
                         if (welcomeAnim == self[0]) hideWelcomeAnim(); });
         self[0] = welcomeAnim;
         // Sound follows the picture (Johal, v1.2.5): chime on the
@@ -547,13 +548,14 @@ public class HomeActivity extends Activity {
         welcomeAnim.firstFrame = () -> {
             animFirstFrameSeen = true;
             Welcome.trace("anim-first-frame");
-            Welcome.logoShown();
+            Welcome.logoShown(audioToken);
             // No hierarchy changes during draw; the animation owns the screen.
         };
         welcomeAnim.carIn = () -> {
             Welcome.trace("anim-car-in");
-            Welcome.carShown();
+            Welcome.carShown(audioToken);
         };
+        welcomeAnim.pictureShown = () -> Welcome.videoShown(audioToken);
         welcomeAnim.drawn = () -> { animFirstFrameSeen = true; };
         welcomeAnim.glideStart = () -> frame.post(() -> {
             if (welcomeAnim != self[0]) return;
@@ -561,7 +563,7 @@ public class HomeActivity extends Activity {
             frame.setBackgroundColor(0xFF0A0D16);
         });
         welcomeAnim.landed = () -> { if (gauge != null) gauge.hideCar(false); }; // handoff crossfade, no flash
-        welcomeAnim.settled = Welcome::carSettled; // music tail = settle + 4s, actual not nominal
+        welcomeAnim.settled = () -> Welcome.carSettled(audioToken); // music tail = settle + 4s, actual not nominal
         animAttachedAt = SystemClock.elapsedRealtime();
         welcomeAnim.setElevation(24f);
         frame.addView(welcomeAnim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

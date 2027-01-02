@@ -614,6 +614,16 @@ final class Logic {
     static int effectiveWelcomeSound(int saved, int voiceChoice) {
         return voiceChoice(voiceChoice) == VOICE_SYSTEM ? welcomeSound(saved) : SOUND_MUSIC_ONLY;
     }
+    // Both the greeting snapshot and current saved choice must permit a chime.
+    static boolean mayPlayWelcomeChime(int snapshot, int saved, int voiceChoice) {
+        return snapshot == SOUND_CHIME_MUSIC
+                && effectiveWelcomeSound(saved, voiceChoice) == SOUND_CHIME_MUSIC;
+    }
+    // Kill pre-sleep audio on a real long wake, never a new session
+    // already armed by the first of two wake notifications.
+    static boolean oldAudioAfterLongSleep(long armedAt, long now, long awayMs) {
+        return awayMs >= STARTUP_DARK_MIN_MS && awayMs <= now && armedAt <= now - awayMs;
+    }
     /** Supplied Current/Vanish video audio is part of those
         intro styles and ALWAYS plays while the style plays,
         even in Music only / voice Off (Johal v1.6.42: the

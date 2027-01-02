@@ -21,6 +21,7 @@ base64 -d assets-b64/hero_reflection.webp.b64 > res/drawable-nodpi/hero_reflecti
 for f in assets-b64/ic_lucide_*.png.b64; do base64 -d "$f" > "res/drawable-nodpi/$(basename "$f" .b64)"; done
 base64 -d assets-b64/chime.mp3.b64         > res/raw/chime.mp3
 base64 -d assets-b64/music_bed.mp3.b64     > res/raw/music_bed.mp3
+base64 -d assets-b64/vanish_music_bed.mp3.b64 > res/raw/vanish_music_bed.mp3
 base64 -d assets-b64/welcome_voice.mp3.b64 > res/raw/welcome_voice.mp3
 base64 -d assets-b64/welcome_video.mp4.b64 > res/raw/welcome_video.mp4
 base64 -d assets-b64/vanish_disappear.mp4.b64 > res/raw/vanish_disappear.mp4

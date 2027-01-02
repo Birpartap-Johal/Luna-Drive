@@ -194,7 +194,7 @@ final class WelcomeAnim extends FrameLayout {
         carIn fires when the car starts fading in (welcome voice
         starts). Sound is driven by what is actually on screen, so
         a stalled frame clock keeps sound and picture together. */
-    Runnable firstFrame, carIn, glideStart, landed, settled;
+    Runnable firstFrame, carIn, glideStart, landed, settled, pictureShown;
     Runnable drawn; // every successful draw (wake cover lift, v1.6.33)
     private boolean settledFired;
     long durMs() { return durT(); } // frame timeline never shifts (watchdog cap)
@@ -729,7 +729,7 @@ final class WelcomeAnim extends FrameLayout {
     private void startPicture() {
         if (!pictureStarted) {
             pictureStarted = true;
-            Welcome.videoShown();
+            if (pictureShown != null) pictureShown.run();
         }
     }
     private void maybeStartSeqAudio(long t) {

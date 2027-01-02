@@ -171,7 +171,7 @@ final class Welcome {
     /** v1.3.0 migration, run before ANY greeting can read prefs
         (boot receiver included): old chime/music/anim switches
         become the Welcome sound toggle; animation always on. */
-    static void migrate(Context c) {
+    static synchronized void migrate(Context c) {
         Context app = c.getApplicationContext();
         // v1.6.59 (Johal): S loading/shine music removed completely.
         if (Store.prefs(app).contains("logo shine sound"))
@@ -189,7 +189,7 @@ final class Welcome {
         }
         if (Store.prefs(app).getBoolean("v130", false)) return;
         boolean chime = pref(app, "welcome chime"), music = pref(app, "welcome music");
-        int sound = Logic.migratedWelcomeSound(chime, music);
+        int sound = Store.prefs(app).contains("welcome sound") ? soundChoice(app) : Logic.migratedWelcomeSound(chime, music);
         Store.prefs(app).edit().putInt("welcome sound", sound)
                 .putBoolean("welcome anim", true)
                 .remove("welcome chime").remove("welcome music")
@@ -365,6 +365,7 @@ final class Welcome {
         // A second SCREEN_ON alone is not proof of a new sleep.
         // Keep unknown duration unknown, even when notifications arrive late.
         armStopToken++; // wake: cancel arm()'s delayed intro stop
+        stopAudioFromLongSleep(awayMs);
         wakeHandledAt = nowOn;
         decision(app, "SCREEN_ON received — " + why + ", interval "
                 + intervalLabel(app));
@@ -501,6 +502,7 @@ final class Welcome {
             decision(app, "Resume after dark pause (off ~" + (away / 1000)
                     + "s, broadcasts missed) — greeting");
             armStopToken++;
+            stopAudioFromLongSleep(away);
             if (intervalAllows(app, away, "resume after dark pause"))
                 greet(app, "resume after dark pause, off ~" + (away / 1000) + "s", false, away);
             return;
@@ -532,6 +534,11 @@ final class Welcome {
 
     /** Cancels arm()'s delayed intro stop when the screen returns. */
     private static int armStopToken;
+    private static void stopAudioFromLongSleep(long awayMs) {
+        Audio old = audio;
+        if (old != null && Logic.oldAudioAfterLongSleep(old.armedAt, SystemClock.elapsedRealtime(), awayMs))
+            old.stopNow("old audio from long sleep");
+    }
     private static void arm(Context app, String why) {
         appCtx = app;
         PowerManager pm = app.getSystemService(PowerManager.class);
@@ -571,7 +578,7 @@ final class Welcome {
         // intro and then replay it (two intro sounds). Stop only
         // if the screen is still off after the grace.
         Audio a = audio;
-        if (a != null && !a.finished) {
+        if (a != null) {
             int token = ++armStopToken;
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 if (token == armStopToken && audio == a
@@ -601,6 +608,7 @@ final class Welcome {
         wakeHandledAt = SystemClock.elapsedRealtime();
         lastInteractive = Boolean.TRUE;
         armStopToken++;
+        stopAudioFromLongSleep(away);
         decision(app, "Recorded screen-off consumed — " + why + ", off " + (away / 1000) + "s");
         if (intervalAllows(app, away, why)) greet(app, why + ", off " + (away / 1000) + "s", false, away);
         return true;
@@ -749,18 +757,19 @@ final class Welcome {
         The voice is the bundled recording (TTS fallback only). MediaPlayer.create() prepares synchronously and
         can block on the Topway unit, so prepare/play is off-main
         (on-main stalls froze the glide, v1.2.1). */
-    private static Audio audio;
+    private static volatile Audio audio;
     /** Greeting generation (v1.3.2): every beginAudio bumps it and
         stops the previous greeting first — including one still
         fading out, which finish() used to dereference while its
         looping bed kept playing under the next greeting (Johal
         heard chime and music twice, then music looping on). */
-    private static int audioGeneration;
+    private static volatile int audioGeneration;
 
     private static final class Audio {
         final Context c;
         final Runnable failed;
         final int gen;
+        final long armedAt = SystemClock.elapsedRealtime();
         final Handler main = new Handler(Looper.getMainLooper());
         AudioManager am;
         AudioAttributes attrs;
@@ -797,17 +806,23 @@ final class Welcome {
         // Arm only after the new generation is installed. No MediaPlayer
         // preparation on the render thread. Chime + Music / Music only
         // (Johal v1.6.59: S loading/shine music removed, chime back).
+        private int bedResource() {
+            return style == Logic.INTRO_VANISH ? R.raw.vanish_music_bed : R.raw.music_bed;
+        }
+        private boolean chimeAllowed() {
+            return Logic.mayPlayWelcomeChime(sound, soundChoice(c), choice(c));
+        }
         void prepare() {
             if (!Logic.welcomeMusicPlays(voiceChoice)) return;
             new Thread(() -> {
-                MediaPlayer b = createMediaPlayer(c, R.raw.music_bed);
-                MediaPlayer ch = sound == Logic.SOUND_CHIME_MUSIC
+                MediaPlayer b = createMediaPlayer(c, bedResource());
+                MediaPlayer ch = chimeAllowed()
                         ? createMediaPlayer(c, R.raw.chime) : null;
                 synchronized (this) {
                     if (!live() || musicStarted) {
                         if (b != null) b.release();
                     } else preparedBed = b;
-                    if (!live() || chimeStarted) {
+                    if (!live() || chimeStarted || !chimeAllowed()) {
                         if (ch != null) ch.release();
                     } else preparedChime = ch;
                 }
@@ -883,7 +898,7 @@ final class Welcome {
             synchronized (this) { bedReady = preparedBed != null; }
             if (bedReady) startBed(ep);
             else new Thread(() -> { focus(); startBed(ep); }, "welcome-music").start();
-            if (sound != Logic.SOUND_CHIME_MUSIC) return;
+            if (!chimeAllowed()) return;
             boolean chimeReady;
             synchronized (this) { chimeReady = preparedChime != null; }
             Runnable startChime = () -> {
@@ -901,7 +916,7 @@ final class Welcome {
                 ch.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (chime == x) chime = null; } return true; });
                 synchronized (this) {
                     if (!current(ep)) { if (chime == ch) chime = null; ch.release(); return; }
-                    if (suppressChime || SystemClock.elapsedRealtime() - logoAt > 1400) {
+                    if (!chimeAllowed() || !audible() || suppressChime || SystemClock.elapsedRealtime() - logoAt > 1400) {
                         // Chime ONLY for the S logo: a late prepare /
                         // missed-logo fallback must not chime over car.
                         if (chime == ch) chime = null; ch.release();
@@ -988,7 +1003,7 @@ final class Welcome {
             }
             MediaPlayer b;
             synchronized (this) { b = preparedBed; preparedBed = null; }
-            if (b == null) b = createMediaPlayer(c, R.raw.music_bed);
+            if (b == null) b = createMediaPlayer(c, bedResource());
             if (b == null) return;
             // v1.6.39 (Johal: singer starts at the end, wants
             // music only, perfectly looped): the old 0-23s clip
@@ -1012,7 +1027,7 @@ final class Welcome {
             b.setOnErrorListener((x, w, e) -> { x.release(); synchronized (this) { if (bed == x) bed = null; } return true; });
             boolean carAlready, tap;
             synchronized (this) {
-                if (!current(ep) || bed != null) { b.release(); return; }
+                if (!current(ep) || bed != null || !audible()) { b.release(); musicStarted = false; return; }
                 bed = b;
                 carAlready = voiceStarted;
                 tap = tapFaded;
@@ -1126,10 +1141,10 @@ final class Welcome {
                     synchronized (this) { if (bed == b) bed = null; }
                     try { b.stop(); } catch (RuntimeException ignored) {}
                     try { b.release(); } catch (RuntimeException ignored) {}
-                    synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
+                    stopNow("fade completed"); // release chime, voice and focus too
                 }, Logic.MUSIC_FADE_OUT_COS_MS); // stop/release after fade
             } else {
-                synchronized (this) { if (audio == this) { audio = null; abandonFocus(); } }
+                stopNow("finish without bed");
             }
         }
         synchronized void abandonFocus() {
@@ -1231,7 +1246,7 @@ final class Welcome {
                 return true;
             });
             synchronized (this) {
-                if (!current(ep) || voice != null) { p.release(); return false; }
+                if (!current(ep) || voice != null || !audible()) { p.release(); return false; }
                 voice = p;
                 p.start();
                 return true;
@@ -1256,7 +1271,7 @@ final class Welcome {
             TextToSpeech[] t = new TextToSpeech[1];
             t[0] = new TextToSpeech(c, status -> main.post(() -> {
                 synchronized (this) {
-                    if (!current(ep)) { t[0].shutdown(); return; }
+                    if (!current(ep) || !audible()) { t[0].shutdown(); return; }
                     tts = t[0];
                 }
                 if (status != TextToSpeech.SUCCESS || t[0].setLanguage(java.util.Locale.ENGLISH) < 0) {
@@ -1320,10 +1335,15 @@ final class Welcome {
     }
 
     /** Animation phase callbacks, wired by HomeActivity. */
-    static void logoShown() { Audio a = audio; if (a != null) a.logoShown(); }
-    static void videoShown() { Audio a = audio; if (a != null) a.videoShown(); }
-    static void carShown() { Audio a = audio; if (a != null) a.carShown(); }
-    static void carSettled() { Audio a = audio; if (a != null) a.carSettled(); }
+    static int audioToken() { Audio a = audio; return a == null ? -1 : a.gen; }
+    private static Audio audioFor(int token) {
+        Audio a = audio;
+        return a != null && a.gen == token ? a : null;
+    }
+    static void logoShown(int token) { Audio a = audioFor(token); if (a != null) a.logoShown(); }
+    static void videoShown(int token) { Audio a = audioFor(token); if (a != null) a.videoShown(); }
+    static void carShown(int token) { Audio a = audioFor(token); if (a != null) a.carShown(); }
+    static void carSettled(int token) { Audio a = audioFor(token); if (a != null) a.carSettled(); }
     /** Animation ended. Complete does NOT end the audio: the
         animation lands at 5.2s but Johal's approved music runs
         to 11.0s (fade 8.8-11.0s on the logo timeline; own
@@ -1331,9 +1351,8 @@ final class Welcome {
         end was the "too short" bug. Replaced = a newer greeting
         owns the audio; the old animation must not fire its
         callbacks. Pause-early = replay re-sounds via rearm. */
-    static void animFinished() { animFinished("complete"); }
-    static void animFinished(String reason) {
-        Audio a = audio;
+    static void animFinished(int token, String reason) {
+        Audio a = audioFor(token);
         if (a == null) return;
         if ("replaced".equals(reason)) return;
         if ("pause-early".equals(reason)) { a.rearm(); return; }
@@ -1345,10 +1364,9 @@ final class Welcome {
         if (!a.chimeStarted) return;
         if ("tap".equals(reason)) {
             a.tapSkip();
-            if (!a.voiceStarted) a.carShown();
-            if (!a.pictureStarted) a.scheduleMusicFinish(1500, a.epoch);
-        } else if (!a.voiceStarted) {
-            a.carShown(); // timeline / voice completion ends it
+            a.scheduleMusicFinish(1500, a.epoch);
+        } else if (!a.settledSeen && !a.tapFaded) {
+            a.carSettled(); // failsafe: completion still preserves the music tail
         }
     }
 

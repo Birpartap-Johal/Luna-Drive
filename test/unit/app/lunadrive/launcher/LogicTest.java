@@ -703,4 +703,14 @@ public class LogicTest {
         assertEquals(1.5f, Logic.videoCoverScale(1920, 1080, 1280, 800), .0001f);
         assertEquals(1.25f, Logic.videoCoverScale(800, 1000, 1280, 800), .0001f);
     }
+    @org.junit.Test public void wakeAudioIsolation() {
+        assertTrue(Logic.oldAudioAfterLongSleep(1000, 60000, 50000));
+        assertFalse(Logic.oldAudioAfterLongSleep(59000, 60000, 50000));
+        assertFalse(Logic.oldAudioAfterLongSleep(1000, 60000, 2000));
+        assertFalse(Logic.oldAudioAfterLongSleep(1000, 60000, -1));
+        assertFalse(Logic.mayPlayWelcomeChime(Logic.SOUND_CHIME_MUSIC, Logic.SOUND_MUSIC_ONLY, Logic.VOICE_SYSTEM));
+        assertFalse(Logic.mayPlayWelcomeChime(Logic.SOUND_MUSIC_ONLY, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_SYSTEM));
+        assertFalse(Logic.mayPlayWelcomeChime(Logic.SOUND_CHIME_MUSIC, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_OFF));
+        assertTrue(Logic.mayPlayWelcomeChime(Logic.SOUND_CHIME_MUSIC, Logic.SOUND_CHIME_MUSIC, Logic.VOICE_SYSTEM));
+    }
 }
